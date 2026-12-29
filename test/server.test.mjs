@@ -252,6 +252,31 @@ test('an answer signed in the web app shows agents that it is the human\'s, unti
   assert.equal((await f.write(device, cookie, { type: 'answer', question: second })).status, 400);
 });
 
+test('signed Questions uses the session queue and gives only questions an answer form', async (t) => {
+  const f = await fixture(t);
+  const waiting = addTask(f.seed, { title: 'Choose the next version', forRole: 'alice', priority: 80 });
+  const question = askHuman(f.seed, waiting.id, { question: 'Version five?', forRole: 'alice' });
+  const aliceTask = addTask(f.seed, { title: 'Inspect the & report', body: 'Private task details', forRole: 'alice', priority: 50 });
+  const bobTask = addTask(f.seed, { title: 'Read the other report', forRole: 'bob', priority: 85 });
+  const alice = (await f.enrol('alice')).device, bob = (await f.enrol('bob')).device;
+  const read = async (device, query) => {
+    const { cookie } = await f.signIn(device);
+    const r = await f.http('GET', `/questions?${query}`, undefined, { Cookie: cookie });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    return r.text;
+  };
+  const a = await read(alice, 'for=bob');
+  assert.deepEqual([...a.matchAll(/<article class="card" id="([HT]\d+)"/g)].map(([, id]) => id), [question.id, aliceTask.id]);
+  assert.match(a, /1 open question and 1 task/);
+  assert.match(a, /Inspect the &amp; report/);
+  assert.doesNotMatch(a, /Private task details|Read the other report/);
+  assert.equal((a.match(/data-action="answer"/g) ?? []).length, 1);
+  const b = await read(bob, 'for=alice');
+  assert.deepEqual([...b.matchAll(/<article class="card" id="([HT]\d+)"/g)].map(([, id]) => id), [bobTask.id]);
+  assert.doesNotMatch(b, /Version five|Inspect the|data-action="answer"/);
+});
+
 test('signed mail and tasks are marked, and an agent\'s own words are not', async (t) => {
   const f = await fixture(t), { secret } = f.key(), { device } = await f.enrol(), { cookie } = await f.signIn(device);
   assert.equal((await f.write(device, cookie, { type: 'message', to: 'builder', body: 'Start with the parser' })).status, 200);

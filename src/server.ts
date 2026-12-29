@@ -11,7 +11,7 @@ import { gzip } from 'node:zlib';
 import { Alerts } from './alerts.js';
 import { CommandPool, type Running } from './command-pool.js';
 import { AppError, check, integer } from './errors.js';
-import { questionsFor } from './pending-questions.js';
+import { questionQueueFor, questionsFor } from './pending-questions.js';
 import { MAX_FILE, planCommand, READS, type RemoteRequest } from './server-commands.js';
 import { keyRole, SignedWrites } from './signed-writes.js';
 import { bucketFrom } from './s3.js';
@@ -369,7 +369,7 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
     return views.get(human);
   }
   async function page(url: URL, human: string): Promise<{ status: number; body: string; location?: string } | null> {
-    if (url.pathname === '/questions') return { status: 200, body: asHuman(human, (store) => pages.questions(questionsFor(store, human, true))) };
+    if (url.pathname === '/questions') return { status: 200, body: asHuman(human, (store) => pages.questions(questionQueueFor(store, human, true))) };
     if (url.pathname === '/write') return { status: 200, body: pages.write(s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws).map((row) => row.name)) };
     if (url.pathname === '/machines') return { status: 200, body: pages.machines(asHuman(human, machines)) };
     if (url.pathname === '/access') return { status: 200, body: pages.access({ human, server: rp.origin, workspace, keys: state.keys(workspace), passkeys: state.passkeys(workspace, human), snapshot,
