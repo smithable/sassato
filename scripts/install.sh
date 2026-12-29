@@ -247,9 +247,9 @@ if ! SASSATO_DB="$into/proof.db" onws "$node_bin" "$old/bin/sassato.js" doctor >
 rm -f "$into"/proof.db*
 if [ "$dry" = 1 ]; then restart_check; : > "$into/done"; armed=0; echo "dry run: the proof passed for $sha ($new_build); nothing was installed"; exit 0; fi
 
-if [ -n "$standing_use" ]; then standing_ci=$(ci_green) || die "standing installation requires green main CI at switch time"; fi
-restart_check   # the last thing before the switch: what comes after it takes no time
+restart_check   # may wait, so before the CI result that the grant is given
 if [ -n "$standing_use" ]; then
+  standing_ci=$(ci_green) || die "standing installation requires green main CI at switch time"
   onws "$node_bin" "$old/bin/sassato.js" grant install-switch "$standing_use" "$sha" "$new_build" "$standing_ci" --as "$standing_human" --json >/dev/null || die "standing installation switch was refused"
 fi
 echo "== switch the global link"
