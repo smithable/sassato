@@ -42,6 +42,7 @@ export function parseModel(value: string): Model {
   const provider = providerOfFamily(familyOf(model));
   check(provider === 'claude' || provider === 'codex', `${model}: only Claude and Codex workers run under the supervisor`);
   check(!advisor || provider === 'claude' && providerOfFamily(familyOf(advisor)) === 'claude', 'Only a Claude model has an advisor, a Claude model too');
+  check(familyOf(advisor) !== 'fable', `${label({ model, advisor })}: Fable does not advise another model`);
   check(familyOf(model) === 'fable' || classesFor(provider, model, advisor).length, `${label({ model, advisor })} does no class of task`);
   return { model, advisor };
 }

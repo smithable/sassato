@@ -14,7 +14,7 @@ import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong,
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { changeOf, nextStartProblems, roleAtNextStart } from './role-next.js';
-import { assertGenerationPlacement, assertRecordedPlacement } from './supervisor-reads.js';
+import { assertGenerationPlacement } from './supervisor-reads.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -593,7 +593,6 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     return planned;
   };
   let effort = planEffort();
-  if (effort) assertRecordedPlacement(s, role, old, context);
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised && !idle && !transferring) supervisedRuntime(s.path, old.id, old.generation + 1);

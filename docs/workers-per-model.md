@@ -89,7 +89,7 @@ two tasks on the same files. Nothing else hangs on it.
   tier-2 work unless the task sets its own effort. A live Opus 5.6 generation counts as tier-1
   when its recorded launch effort is high. It can take tier-2 work when no eligible tier-1 task
   is ready. Fable takes only untiered business or whole-setup architecture work named for it
-  by a human or the orchestrator. Fable cannot review work.
+  by a human or the orchestrator. Fable cannot review work or advise another model.
 - No name is created by the supervisor. A human adds names (`supervise add-roles`), as today. When
   every name of a family is in use the task waits and says so.
 - Which names are under the setting is a human's list, never a pattern: a name is moved under it by

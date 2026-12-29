@@ -277,6 +277,22 @@ export function waitingTierOne(rows: Row[], role: string | undefined, eligible: 
   return rows.find(row => row.needs === 'tier-1' && (!row.owner || row.owner === role) &&
     (!row.for_role || row.for_role === role) && eligible(row));
 }
+/** The ready tier-1 task this running role could take now. A list asks it for every tier-2 row, so the answer is kept while
+ * nothing is written, for a second at most (a task may fall due with no write). */
+const tierOne = new WeakMap<Store, { key: string; row: Row | undefined }>();
+function tierOneFor(s: Store, role: string): Row | undefined {
+  const key = JSON.stringify([s.ws, role, s.get('SELECT max(id) id FROM events')!.id, Math.floor(Date.now() / 1000)]), kept = tierOne.get(s);
+  if (kept?.key === key) return kept.row;
+  const row = waitingTierOne(readyRows(s).rows, role, candidate => {
+    try { assertTakes(s, candidate, role); } catch (error) {
+      if (error instanceof AppError) return false;
+      throw error;
+    }
+    return !placementCheck(s, { act: 'take', role, task: candidate }).some(finding => finding.level === 'refuse');
+  });
+  tierOne.set(s, { key, row });
+  return row;
+}
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : s.role(role), out: Finding[] = [];
@@ -303,9 +319,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
       out.push({ level: 'refuse', rule: 'gemini-critical', text: 'Gemini cannot provide the required read for critical or core work' });
   }
   const fable = me.family === 'fable';
-  if (me.advisor_family === 'fable' && (act === 'read' || isModelTier(task.needs) || task.work_type === 'review' || task.category === 'review')) {
-    out.push({ level: 'refuse', rule: 'fable-advisor', text: 'Fable does not advise tier work or reviews' });
-  }
+  if (me.advisor_family === 'fable') out.push({ level: 'refuse', rule: 'fable-advisor', text: 'Fable does not advise another model' });
   if (fable) {
     const named = !task.for_kind && (task.for_role === role || (task.owner === role &&
       (act === 'route' || s.get('SELECT 1 FROM tasks WHERE workspace_id=? AND id=? AND owner=?', s.ws, task.id, role))));
@@ -321,14 +335,9 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${(provider === 'gemini' ? me.model : me.family) ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
     }
     if (act === 'take' && !subject && me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2' &&
-      !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND id=? AND status='doing' AND owner=?", s.ws, task.id, role)) {
-      const higher = waitingTierOne(readyRows(s).rows, role, row => {
-        try { assertTakes(s, row, role); } catch (error) {
-          if (error instanceof AppError) return false;
-          throw error;
-        }
-        return !placementCheck(s, { act: 'take', role, task: row }).some(finding => finding.level === 'refuse');
-      });
+      // What is the role's already was given to it, by a start above all: only new work waits for tier-1.
+      !s.get('SELECT 1 FROM tasks WHERE workspace_id=? AND id=? AND owner=?', s.ws, task.id, role)) {
+      const higher = tierOneFor(s, role);
       if (higher) out.push({ level: 'refuse', rule: 'opus-priority', text: `Tier-1 task T${higher.id} is ready for ${role}` });
     }
   }

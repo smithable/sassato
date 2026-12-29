@@ -17,6 +17,7 @@ import { keepUsageSample } from '../dist/usage-advisory.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { geminiModelRefusal } from '../dist/model-needs.js';
 import { startable } from '../dist/supervisor-start.js';
+import { parseModel } from '../dist/workers.js';
 import { assertFinishStart } from '../dist/supervisor-next.js';
 import { readRefused } from '../dist/supervisor-reads.js';
 import { recordMerge } from '../dist/merges.js';
@@ -357,6 +358,33 @@ test('Opus planning uses the selected tier while live admission uses only the ge
   assert.throws(() => takeTask(s, middle.id), /Tier-1 task .* is ready/);
   assert.equal(takeTask(s, high.id).owner, role);
   assert.equal(takeTask(s, middle.id).owner, role);
+});
+
+test('a tier-two task that is already the role\'s is taken while tier-one work is ready', t => {
+  const { s, dir } = fixture(t), role = 'opus-1';
+  setRole(s, role, { provider: 'claude', model: 'claude-opus-5-6', reasoning_effort: 'high' });
+  managedEffort(s, dir, role, 'high');
+  const given = addTask(s, { title: 'Given with its start', needs: 'tier-2' }), other = addTask(s, { title: 'Open to all', needs: 'tier-2' });
+  s.run('UPDATE tasks SET owner=? WHERE workspace_id=? AND id=?', role, s.ws, s.task(given.id).id);
+  const high = addTask(s, { title: 'Came later', needs: 'tier-1' });
+  s.actor = role;
+  assert.throws(() => takeTask(s, other.id), new RegExp('Tier-1 task ' + high.id + ' is ready'));
+  assert.equal(takeTask(s, given.id).status, 'doing');
+  // The kept answer does not outlive a write: once the tier-1 task is taken, the open one is free.
+  s.actor = 'human'; updateTask(s, high.id, { version: s.task(high.id).version, forRole: 'human' });
+  s.actor = role;
+  assert.equal(takeTask(s, other.id).owner, role);
+});
+
+test('Fable advises no other model, whatever the task', t => {
+  const { s } = fixture(t);
+  setRole(s, 'opus-1', { provider: 'claude', model: 'claude-opus-5-6' });
+  for (const more of [{}, { needs: 'opus' }, { needs: 'tier-2' }, { category: 'docs' }]) {
+    const task = addTask(s, { title: 'Advised work', ...more }), subject = { ...opus, family: 'opus', model: 'claude-opus-5-6', advisor_family: 'fable', effort: 'high' };
+    assert.ok(placementCheck(s, { act: 'take', role: 'opus-1', task: s.task(task.id), subject }).some(row => row.rule === 'fable-advisor' && row.level === 'refuse'), JSON.stringify(more));
+  }
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) assert.throws(() => parseModel(model + '+claude-fable-5-2'), /Fable does not advise/);
+  assert.equal(parseModel('claude-sonnet-5-6+claude-opus-5-6').advisor, 'claude-opus-5-6');
 });
 
 test('critical reviews require recorded high Opus effort and family independence', t => {

@@ -83,7 +83,7 @@ medium unless the task sets its own effort. For a live Opus generation, only rec
 on Opus 5.6 qualifies for tier-1. It can take tier-2 work when it has no eligible ready tier-1 task.
 
 Fable takes named, untiered work in the architecture and business scopes. Fable cannot review work or
-advise on a review or tier task. Critical and Sassato reviews require recorded high effort for Astra
+advise another model. Critical and Sassato reviews require recorded high effort for Astra
 or recorded high or xhigh effort for Opus 5.6. An Opus reviewer cannot review work from the Opus family at any effort.
 
 Gemini workers still need a named assignment. Carbon and unrecognized models are ineligible.

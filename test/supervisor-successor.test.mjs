@@ -1030,6 +1030,7 @@ test('an inert Codex critical read starts and hands over at recorded Astra high 
   await successorRound(f.s, Date.now(), io);
   assert.equal(kit.worker(f).generation, 2, JSON.stringify(log));
   json(await fake.ask(2, 'supervise', 'reconcile', '--session-id', fake.codexThread(2)));
+  await until(() => existsSync(lock), 'the Codex watch of the second generation started');
   const attempts = fake.codexCalls();
   for (const generation of ['1', '2']) {
     const calls = attempts.filter(record => record.generation === generation);
@@ -1039,6 +1040,28 @@ test('an inert Codex critical read starts and hands over at recorded Astra high 
   const approved = json(await fake.ask(2, 'review', authored.id, '--approve', '--expect',
     String(f.s.task(authored.id).version), '--note', 'Independent fixture verdict'));
   assert.equal(approved.reviewed_by, role);
+});
+
+test('a worker whose recorded effort no longer fits its task is replaced by one that fits', async t => {
+  const { f, fake, io, log, ask } = unstarted(t, fixture(t, false, { openTask: true }));
+  asHuman(f, () => {
+    setRole(f.s, 'builder', { model: 'claude-opus-5-6' });
+    updateTask(f.s, f.task.id, { version: f.s.task(f.task.id).version, needs: 'tier-2' });
+  });
+  json(ask());
+  await successorRound(f.s, Date.now(), io);
+  const effort = () => JSON.parse(f.s.get("SELECT detail FROM events WHERE entity='supervisor-replace' AND entity_id='builder' AND action='effort' ORDER BY id DESC LIMIT 1").detail).effort;
+  assert.equal(effort(), 'medium');
+  const { endWaiter, ready } = await handingOver({ f, fake }, 1);
+  json(await fake.ask(1, 'take', f.task.id));
+  // The task was found to be harder while the medium generation held it.
+  f.s.run("UPDATE tasks SET needs='tier-1' WHERE workspace_id=? AND id=?", f.s.ws, f.s.task(f.task.id).id);
+  await endWaiter();
+  json(await ready());
+  log.length = 0;
+  await successorRound(f.s, Date.now(), io);
+  assert.equal(worker(f).generation, 2, JSON.stringify(log));
+  assert.equal(effort(), 'high');
 });
 
 test('a stored Fable advisor cannot replace the worker on held tier-one work', async t => {
