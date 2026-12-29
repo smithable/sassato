@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-export const SHARE = 1.2, AT_LEAST = 20, ABSENT = 3;
+export const SHARE = 1.2, AT_LEAST = 20, ABSENT = 3, HELD = 4;
 const here = fileURLToPath(new URL('.', import.meta.url));
 
 /** The lines of real-db-allowed.txt: how many queries a command may ask. */
@@ -25,6 +25,15 @@ export function allowedFrom(text) {
   return allowed;
 }
 
+/** In the copy only: an install hold, which HA sets before an install, is cleared by hand, or both rounds would stop at it half-way. */
+function freed(copy) {
+  const d = new DatabaseSync(copy);
+  const last = d.prepare("SELECT id,workspace_id,actor,action FROM events WHERE entity='hold' AND entity_id='install' ORDER BY id DESC LIMIT 1").get();
+  if (last) d.prepare("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'hold','install',?,'cleared',?,?)")
+    .run(last.workspace_id, last.actor, JSON.stringify({ set: `E${last.id}`, by: 'hand', how: 'real-db-compare, in its copy' }), new Date().toISOString());
+  d.close();
+}
+
 /** What is said of one command: `fail` holds the reasons it does not pass. */
 export function judge(name, before, after, allowed = {}) {
   const fail = [], warn = [];
@@ -35,6 +44,7 @@ export function judge(name, before, after, allowed = {}) {
     const grown = after.queries >= before.queries * SHARE && after.queries - before.queries >= AT_LEAST, let_ = allowed[name];
     if (grown && !(let_ && after.queries <= let_.most)) fail.push(`asks ${after.queries} queries, ${before.queries} before${let_ ? `, and ${let_.most} are allowed` : ''}`);
     else if (grown) warn.push(`grown as allowed: ${let_.why}`);
+    else if (after.queries <= before.queries / 1.5 && before.queries - after.queries >= AT_LEAST) warn.push('asks far less: see that it still does all its work');
     if (after.cpu_ms >= before.cpu_ms * 1.5 && after.cpu_ms - before.cpu_ms >= 300) warn.push('more processor time (it varies with the machine)');
   }
   if (after?.held) {
@@ -71,7 +81,7 @@ async function measure(build, copy, folder, { workspace, role, clock }) {
       const file = join(folder, `${name}-${turn}.json`), env = { ...base, QUERY_COUNT_FILE: file, QUERY_COUNT_CLOCK: String(clock + turn * 1000), ...(name === 'round' ? { QUERY_COUNT_INERT: folder } : {}) };
       const args = typeof what === 'string' ? [join(here, 'real-db-part.mjs'), build, copy, workspace, role, what] : [cli, ...at, ...what];
       const ended = await run(['--import', join(here, 'query-count.mjs'), ...args], env);
-      if (ended.exit !== 0 || !existsSync(file)) { out[name] = { exit: ended.exit || -1, why: `ended with ${ended.exit} (${ended.lines} error lines, not shown)` }; break; }
+      if (ended.exit !== 0 || !existsSync(file)) { out[name] = { exit: ended.exit || -1, why: name === 'round' && ended.exit === HELD ? 'waits for an install, so it was not measured whole' : `ended with ${ended.exit} (${ended.lines} error lines, not shown)` }; break; }
       out[name] = { exit: 0, ...JSON.parse(readFileSync(file, 'utf8')) };
     }
   }
@@ -101,7 +111,7 @@ async function main(given) {
     const first = join(sides.installed, 'copy.db'), second = join(sides.new, 'copy.db');
     await backup(source, first, { rate: 100_000 }); source.close();
     // The same rows for both: the second is a copy of the first, which nobody has open, not of the live file a little later.
-    copyFileSync(first, second);
+    freed(first); copyFileSync(first, second);
     for (const copy of [first, second]) chmodSync(copy, 0o600);
     console.log(`copies ${((performance.now() - started) / 1000).toFixed(1)} s`);
     const clock = Date.now(), about = { workspace, role, clock };

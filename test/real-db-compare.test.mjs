@@ -11,6 +11,7 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask } from '../dist/tasks.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { setHold } from '../dist/install-hold.js';
 import { allowedFrom, judge } from '../scripts/real-db-compare.mjs';
 import { fixtureConfig } from './fixtures/team.mjs';
 
@@ -21,6 +22,7 @@ const ran = (queries, more = {}) => ({ exit: 0, queries, held: {}, cpu_ms: 100, 
 test('a fifth more and at least twenty more queries is a failure; less of either is not', () => {
   const fails = (before, after, allowed) => judge('pick', ran(before), ran(after), allowed).fail.length > 0;
   assert.deepEqual([fails(100, 120), fails(100, 119), fails(1000, 1199), fails(1000, 1200), fails(10, 29), fails(10, 30), fails(100, 50)], [true, false, false, true, false, true, false]);
+  assert.match(judge('round', ran(2690), ran(1396)).warn[0], /far less/); assert.deepEqual(judge('round', ran(2690), ran(2600)).warn, []);
   assert.match(judge('pick', ran(1135), ran(9615)).fail[0], /asks 9615 queries, 1135 before/);
   const allowed = allowedFrom('# a comment\n\npick 1500 T1 the pick reads the marks of a task\n');
   assert.deepEqual([fails(1000, 1500, allowed), fails(1000, 1501, allowed)], [false, true], 'up to the figure and no further');
@@ -80,7 +82,7 @@ function small(t) {
   initWorkspace(s, 'team', fixtureConfig); s.use('team');
   setSupervisorPolicy(s, { version: 1, controller_id: randomUUID(), controller_role: 'lead', worker_roles: ['a'], repository_ids: [], controller_lock: join(dir, 'c.lock'), maintenance_lock: join(dir, 'm.lock'), maximum_workers: 1 });
   for (let i = 0; i < 5; i++) addTask(s, { title: `Fixture ${i}` });
-  s.close();
+  setHold(s, 'install', 'as HA sets it before an install'); s.close();
   const build = (name, change) => {
     const to = join(dir, name); mkdirSync(join(to, 'bin'), { recursive: true }); mkdirSync(join(to, 'scripts'));
     for (const part of ['dist', 'package.json', 'bin']) cpSync(part, join(to, part), { recursive: true });

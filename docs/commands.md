@@ -374,6 +374,7 @@ migrates a copy of its own, then runs `context --brief`, `inbox`, `tasks`, `pick
 supervisor's round, twice each from the same clock; the second run is counted. `scripts/query-count.mjs` counts the SQL statements from outside, so the load of the
 machine does not matter and an older build needs no counter. It fails when a command asks **a fifth more and at least 20 more** queries than the installed build, and when it
 starts a program or looks at every process under the write lock more often than that build does. Processor time is shown and only noted.
+An install hold is cleared in the copies, and a round that still waits for an install fails the check, since half of it would go unmeasured.
 The round is measured where it can start, signal and reach nothing and write only beside the copy; it is not run otherwise.
 
 Growth that is wanted is let through by a line in `scripts/real-db-allowed.txt`, in the pull request that brings it and read with it:

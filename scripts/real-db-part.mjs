@@ -13,6 +13,8 @@ if (part === 'look') {
   const controller = getSupervisorPolicy(s)?.controller_role;
   if (!controller) process.exit(3); // no supervisor in this workspace: real-db-compare.mjs's ABSENT
   s.actor = controller;
-  const io = { log: () => {}, locks: [] }, now = Date.now();
+  const { holdActive, installWait } = await from('install-hold.js'), io = { log: () => {}, locks: [] }, now = Date.now();
+  // Asked of the build itself: a hold in force stops parts of the round without a word. real-db-compare.mjs's HELD.
+  if (holdActive?.(s) || installWait?.(s, now)) process.exit(4);
   runRound(s, now, io); await successorRound(s, now, io); s.close();
 }
