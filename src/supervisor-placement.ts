@@ -22,7 +22,10 @@ import { change, pendingHandoff } from './tasks.js';
 import { endReservation, WORKERS_BY } from './supervisor-next.js';
 import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js';
 import { idleBlocker } from './supervisor-idle.js';
-import { settingsNow, underWorkers, withSettings, workspaceSettings } from './workspace-settings.js';
+import { once, readOnce, type Answers } from './look.js';
+import { underWorkers, workspaceSettings } from './workspace-settings.js';
+
+export { once, readOnce };
 
 export const PLACEMENT = 'supervisor-placement';
 /** The start request's `by` for a start the placement step asked for. */
@@ -62,35 +65,19 @@ const queuedFor = (s: Store, role: string): Row | undefined => once(['queued', r
 
 /** Why a task cannot be taken up now on this machine, by the pick's own rules: heavy work beside a running job, or a
  * load at or above the cores for anything but light, not heavy work. Undefined when it can. */
-export function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined {
-  const m = machine(), heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"), high = (room?.load ?? loadavg()[0]) >= m.cores;
-  const mem = room?.mem ?? m.availableMb;
+export const noRoomNow = (s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined => noRoomOn(machineNow(s, room), row, heavyGiven);
+/** T6687: the machine now, read once for a look at many tasks. */
+export function machineNow(s: Store, room: Room | undefined): { heavyRunning: boolean; high: boolean; mem: number } {
+  const m = machine();
+  return { heavyRunning: !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"), high: (room?.load ?? loadavg()[0]) >= m.cores, mem: room?.mem ?? m.availableMb };
+}
+export function noRoomOn({ heavyRunning, high, mem }: ReturnType<typeof machineNow>, row: Row, heavyGiven: boolean): string | undefined {
   if (mem < PICK_MIN_MB) return `${mem} MB available, under ${PICK_MIN_MB} MB`;
   // One heavy task a round, as the pick shows one: none it gave this round runs yet.
   if (row.heavy === 1 && heavyGiven) return 'a heavy task was given already this round';
   if (row.heavy === 1 && (heavyRunning || high)) return high ? 'it is heavy and the load is high' : 'it is heavy and a heavy job runs';
   if (high && !LIGHT_CATEGORIES.includes(String(row.category))) return 'the load is high and it is not light work';
   return undefined;
-}
-
-/**
- * T5100: what is the same for every ready task (what a slot touched lately, whether it lives, is busy or fresh, a pick) is read once while
- * a round makes its plans, and again after something was placed. The transaction that writes a plan reads everything anew
- * (`asked` is unset there), so an answer that no longer holds places nothing.
- */
-type Answers = Map<string, unknown>;
-let asked: Answers | undefined;
-/** Readings that write nothing, each question asked once: with no memory given, for this one call. */
-export function readOnce<T>(s: Store, read: () => T, answers: Answers = new Map()): T {
-  const before = asked;
-  asked = answers;
-  try { return withSettings(s, once(['settings'], () => settingsNow(s)), read); } finally { asked = before; }
-}
-export function once<T>(question: unknown[], read: () => T): T {
-  if (!asked) return read();
-  const key = JSON.stringify(question);
-  if (!asked.has(key)) asked.set(key, read());
-  return asked.get(key) as T;
 }
 
 const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(',').filter(Boolean);
@@ -188,6 +175,8 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
 
 const slotNumber = (role: string): number => Number(/-([0-9]+)$/.exec(role)?.[1] ?? 0);
 export const bound = (s: Store, row: Row): boolean => !!s.get('SELECT 1 FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL', s.ws, row.id);
+/** T6687: the same for a look at many tasks: the ids of all that are bound. */
+export const allBound = (s: Store): Set<number> => once(['bound'], () => new Set(s.all('SELECT task_id FROM checkout_bindings WHERE workspace_id=? AND released_at IS NULL', s.ws).map((r) => Number(r.task_id))));
 
 /** T4240: the placement offers of a task, newest first. */
 const offersOf = (s: Store, task: string): Row[] =>
@@ -230,6 +219,10 @@ function offerLapsed(s: Store, o: Row, now: number): string | undefined {
 }
 /** The offer standing for the task now, if any. */
 export const standingOfferOf = (s: Store, task: string, now: number): Row | undefined => offersOf(s, task).find((o) => !offerLapsed(s, o, now));
+/** T6687: the same for a look at many tasks: the tasks with such an offer. One whose time ran out has lapsed, whatever else is true of it. */
+export const allOnOffer = (s: Store, now: number): Set<string> => once(['on-offer', now], () => new Set(
+  s.all(`SELECT id,entity_id,detail FROM events WHERE workspace_id=? AND entity=? AND action='offered' AND NOT coalesce(CAST(json_extract(detail,'$.until') AS REAL)<=?,0)`, s.ws, PLACEMENT, now)
+    .filter((e) => !offerLapsed(s, { ...JSON.parse(String(e.detail)), event: Number(e.id) }, now)).map((e) => String(e.entity_id))));
 
 /** B2: a fresh generation that holds a launch task, or has an offer standing for another task, gets no further offer. */
 function outstanding(s: Store, role: string, w: Row, task: string, now: number): boolean {
@@ -348,10 +341,12 @@ export function endUnclaimedHolds(s: Store, now: number, recovering: Set<string>
   return back;
 }
 
+/** The start requests with no outcome yet, the oldest first: which role for which task. */
+export const startsAsked = (s: Store): Row[] =>
+  once(['asked'], () => s.all(`SELECT entity_id role,json_extract(detail,'$.task') task FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
+    AND action='requested' ORDER BY id`, s.ws, START));
 /** A start request with no outcome yet names the task. */
-export const startAskedFor = (s: Store, task: string): boolean =>
-  once(['asked'], () => s.all(`SELECT json_extract(detail,'$.task') task FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
-    AND action='requested'`, s.ws, START)).some((r) => r.task === task);
+export const startAskedFor = (s: Store, task: string): boolean => startsAsked(s).some((r) => r.task === task);
 
 /** Writes one plan, after every read that decided it is made again inside this transaction. */
 function apply(s: Store, row: Row, plan: Plan, again: () => Plan | undefined, ready = true): Placed | undefined {

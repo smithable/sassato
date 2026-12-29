@@ -13,6 +13,7 @@ import { type Store, type Row, type Param } from './storage.js';
 import { AppError, check, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { checkQuestionNextSteps, humanRole, questionNextSteps } from './humans.js';
+import { once } from './look.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
@@ -75,10 +76,13 @@ export function writable(s: Store, row: Row, asking = false, attempt?: Attempt):
   return actor;
 }
 // Each disposition clears only the pending event it names.
-const unresolvedHandoffs = `SELECT p.* FROM events p WHERE p.workspace_id=? AND p.entity='task-handoff' AND p.entity_id=? AND p.action='pending'
+const handoffs = (of: string): string => `SELECT p.* FROM events p WHERE p.workspace_id=? AND p.entity='task-handoff'${of} AND p.action='pending'
   AND NOT EXISTS (SELECT 1 FROM events f WHERE f.workspace_id=p.workspace_id AND f.entity=p.entity AND f.entity_id=p.entity_id
     AND f.action IN ('finalized','cancelled','superseded') AND f.id>p.id
     AND CASE WHEN json_valid(f.detail) THEN json_extract(f.detail,'$.pending_event') END='E'||p.id)`;
+const unresolvedHandoffs = handoffs(' AND p.entity_id=?');
+/** T6687: the tasks with a hand-over open, for a look at many tasks. */
+export const allHandedOff = (s: Store): Set<string> => once(['handed-off'], () => new Set(s.all(handoffs(''), s.ws).map((e) => String(e.entity_id))));
 export function pendingHandoff(s: Store, row: Row): boolean {
   return Boolean(s.get(`${unresolvedHandoffs} LIMIT 1`, s.ws, taskId(row)));
 }

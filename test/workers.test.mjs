@@ -685,6 +685,46 @@ test('the report and the pick name what the setting decides for the names under 
   assert.match(f.run(['workers']).stdout, /no name is under the setting, so it decides nothing/);
 });
 
+/** The queries `fn` makes on this store. */
+function queries(s, fn) {
+  let n = 0; const { get, all } = s;
+  s.get = (...a) => { n += 1; return get.apply(s, a); }; s.all = (...a) => { n += 1; return all.apply(s, a); };
+  try { fn(); } finally { delete s.get; delete s.all; }
+  return n;
+}
+
+test('the pick, the report and a round ask the database no more questions when more tasks are ready (T6687)', (t) => {
+  // Two workers that finished, one name with no free place and one that is free, and ready work of every sort.
+  const f = moved(t, `${NEW}=9,${SOL}=9`, ['opus-1', 'opus-2', 'sol-1']);
+  for (const role of ['opus-1', 'opus-2']) { f.done(role, 'studio'); f.live(role, { model: NEW }); }
+  const sorts = [{}, { area: 'studio' }, { forRole: 'opus-*' }, { forRole: 'opus-1' }, { forRole: 'opus-3' }, { needs: 'tier-1', category: 'docs' }, { heavy: true }];
+  const add = () => sorts.forEach((more, i) => f.task(`Sort ${i}`, { category: 'engine', ...more }));
+  const HIGH = { load: 999, mem: 64_000 }, looks = {
+    // At a high load nothing is offered or started, so every task is looked at to the end.
+    decide: () => f.would({ room: HIGH }), 'decide, with room': () => f.would(), round: () => assert.deepEqual([...f.round({ room: HIGH })], []),
+    pick: () => pick(f.s, { load: 0, mem: 9000 }), 'pick, plain': () => pick(f.s, { load: 0, mem: 9000, plain: true }), 'pick, high load': () => pick(f.s, { load: 999, mem: 9000 }),
+    report: () => f.as('lead', () => workersReport(f.s, 5, { room: HIGH })),
+  };
+  const asks = () => Object.fromEntries(Object.entries(looks).map(([name, look]) => [name, queries(f.s, look)]));
+  add(); const few = asks();
+  for (let i = 0; i < 5; i++) add();
+  assert.ok(f.would({ room: HIGH }).length >= 30);
+  assert.deepEqual(asks(), few);
+});
+
+test('what holds one ready task back is read for all of them and holds only that one, and the next look reads it anew (T6687)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), [a, b, c] = [f.task('A'), f.task('B'), f.task('C')];
+  const start = `start ${NEW} as opus-1`, says = () => Object.values(f.says());
+  const e = f.s.event('task-handoff', a, 'pending', { from: 'opus-1', to: 'opus-2' });
+  const session = Number(f.s.run("INSERT INTO sessions(workspace_id,role,provider,external_id,started_at,last_seen_at,ended_at) VALUES(?,'sol-2','codex','x',?,?,?)", f.s.ws, ...Array(3).fill(new Date().toISOString())).lastInsertRowid);
+  f.s.run("INSERT INTO checkout_bindings VALUES('b1',?,?,'sol-2',?,'/x','0','0',?,'codex','x','coding',?,NULL)", f.s.ws, Number(b.slice(1)), f.checkout, session, new Date().toISOString());
+  const got = f.says();
+  assert.match(got[a], /a hand-over of it is open/); assert.match(got[b], /a checkout is bound to it/); assert.doesNotMatch(got[c], /hand-over|checkout is bound to it/);
+  f.s.event('task-handoff', a, 'cancelled', { pending_event: `E${e}` });
+  f.s.run("UPDATE checkout_bindings SET released_at=? WHERE id='b1'", new Date().toISOString());
+  assert.ok(f.says()[a].startsWith(start)); assert.deepEqual(says().filter((x) => /hand-over|bound to it/.test(x)), []);
+});
+
 test('a start that fails is logged once a round and takes no place from the next task (T4727)', (t) => {
   const f = moved(t, `${NEW}=1`, ['opus-1']), [a, b] = [f.task('A'), f.task('B')];
   f.s.run(`CREATE TRIGGER no_a BEFORE UPDATE ON tasks WHEN OLD.id=${a.slice(1)} BEGIN SELECT raise(ABORT,'a broken row'); END`);
