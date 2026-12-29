@@ -28,8 +28,8 @@ import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
 import { effectiveWakePolicy, scoredWake, WORKFLOW_WAKE_POINTS, type ScoredItem, type WakeScore } from './wake-policy.js';
 
-type JobResult={id:string;exit_code:number}|{id:string;released:true};
-export const jobSummary=(job:JobResult):string=>'released' in job?'released because the job runner disappeared':`exit ${job.exit_code}`;
+type JobResult={id:string;exit_code:number;reason?:string}|{id:string;released:true};
+export const jobSummary=(job:JobResult):string=>'released' in job?'released because the job runner disappeared':`exit ${job.exit_code}${job.reason ? `: ${job.reason}` : ''}`;
 export interface WaitResult {
   reason:'upgrade'|'job-finished'|'digest'|'urgent'|'reply-needed'|'own-work'|'open-work'|'spare-work'|'stop'|'timeout'|'answer'|'blocker-resolved'|'blocker-assigned'|'dependency-dropped'|'task-assigned'|'task-ready'|'review-submitted'|'review-approved'|'review-rejected'|'supervisor-ping'|'reminder'|'nudge';
   role:string; cursor:number; message?:Row; stop?:Row;
@@ -146,8 +146,8 @@ function ownTick(event:Row):boolean {
 }
 function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
   if(event.entity==='job'&&event.entity_id===actor&&event.action==='finished') {
-    const {id,exit_code,released}=JSON.parse(event.detail);
-    return {role:actor,cursor:event.id,reason:'job-finished',job:released?{id,released:true}:{id,exit_code}};
+    const {id,exit_code,released,reason}=JSON.parse(event.detail);
+    return {role:actor,cursor:event.id,reason:'job-finished',job:released?{id,released:true}:{id,exit_code,...(typeof reason==='string' && reason ? {reason} : {})}};
   }
   if(event.entity==='reminder'&&event.entity_id===actor&&event.action==='due') {
     if (s.relay) return;

@@ -1,3 +1,5 @@
+import { retryBusy } from './sqlite-busy.js';
+export { retryBusy } from './sqlite-busy.js';
 import { claimsFor, unclaimedNotice, kindMailGate } from './kind-mail.js';
 import { claimOffers } from './pending-wake.js';
 import { noticeBody } from './supervisor-notices.js';
@@ -126,18 +128,6 @@ function waiting(s: Store, actor: string, shown: Set<string>): { rows: Row[]; mo
     ORDER BY m.id DESC`, s.ws, actor, actor).filter((m) => !shown.has(`M${m.id}`));
   const rows = all.slice(0, 20).map((m) => ({ ...m, body: s.get('SELECT body FROM messages WHERE workspace_id=? AND id=?', s.ws, m.id)?.body }));
   return { rows, more: Math.max(0, all.length - 20) };
-}
-
-/** A database another process holds for longer than the busy timeout (heavy machine load, a backup, a migration) is not the waiter's end: T2512. */
-const busy = (error: unknown): boolean => /database is locked|SQLITE_BUSY|database table is locked/i.test(String((error as Error)?.message ?? error));
-/** Runs fn again after a pause while the database is busy: at most 40 tries (about ten minutes), then the error is the caller's. */
-export async function retryBusy<T>(fn: () => T | Promise<T>, pause: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms))): Promise<T> {
-  for (let tries = 1; ; tries++) {
-    try { return await fn(); } catch (error) {
-      if (!busy(error) || tries >= 40) throw error;
-      await pause(Math.min(15_000, 1000 * tries));
-    }
-  }
 }
 
 /** The boot sweep can unlink a waiter's output file. As in gate.sh, only an

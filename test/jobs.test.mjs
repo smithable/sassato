@@ -1,13 +1,15 @@
 import { fixtureConfig, stripRunnerNsSql } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { admit, enqueue, needOf, releaseLostRunners, releaseStale, jobStats, maintenancePolicy, parentOfStat, REFUSED, settleOrphans, namespaces } from '../dist/jobs.js';
+import { admit, enqueue, needOf, releaseLostRunners, releaseStale, listJobs, jobStats, maintenancePolicy, parentOfStat, REFUSED, settleOrphans, namespaces } from '../dist/jobs.js';
 import { processIdentity } from '../dist/coordination.js';
 
 test('maintenance uses current policies across workspaces, ignores obsolete corrupt rows and rejects malformed current locks',t=>{
@@ -175,6 +177,201 @@ test('job run runs the command, keeps its exit status and measures its memory', 
   assert.ok(bench.runs >= 1);
   assert.ok(bench.peak_mb >= 150, `peak ${bench.peak_mb} MB`);
   assert.equal(bench.failed, bench.runs);
+});
+
+
+async function waitForJobProbe(probe, reason) {
+  const until = Date.now() + 12000;
+  while (!probe() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(probe(), reason);
+}
+
+function samplerFixture(t, fault, scope = '0') {
+  let base, runner;
+  t.after(() => {
+    if (base && existsSync(base + '.pid')) {
+      const pid = Number(readFileSync(base + '.pid', 'utf8'));
+      if (processIdentity(pid)) try { process.kill(-pid, 'SIGKILL'); } catch { /* fixture already gone */ }
+    }
+    if (runner && runner.exitCode === null && runner.signalCode === null) runner.kill('SIGKILL');
+  });
+  const f = fixture(t);
+  base = f.db + '.sampler';
+  writeFileSync(base + '.mjs', `
+    import { writeFileSync, existsSync } from 'node:fs';
+    import { spawn } from 'node:child_process';
+    const [base, mode] = process.argv.slice(2);
+    const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},25000)'], {stdio:'ignore'});
+    child.unref();
+    writeFileSync(base+'.child',String(child.pid));
+    writeFileSync(base+'.pid',String(process.pid));
+    if(mode==='gate')process.exit(42);
+    const poll=setInterval(()=>{
+      if(!existsSync(base+'.exit'))return;
+      clearInterval(poll);
+      child.ref();
+      child.once('exit',()=>process.exit(0));
+      child.kill();
+    },25);
+    setTimeout(()=>process.exit(63),22000).unref();
+  `);
+  const script = `
+    import { Store } from ${JSON.stringify(new URL('../dist/storage.js', import.meta.url).href)};
+    import { enqueue, machine, runStartedJob } from ${JSON.stringify(new URL('../dist/jobs.js', import.meta.url).href)};
+    import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    const [db, base, mode] = process.argv.slice(1);
+    const s = new Store(db, 'a', { busyTimeout: 10 });
+    s.use('team');
+    const options = {kind:'gate',wait:false,command:[process.execPath,base+'.mjs',base,mode]};
+    const id = enqueue(s, options.kind, options.command, machine());
+    s.run("UPDATE jobs SET status='running',started_at=? WHERE id=?", new Date().toISOString(), id);
+    const tx=s.tx.bind(s), run=s.run.bind(s);
+    s.tx=(fn)=>{try{return tx(fn);}catch(e){if(e.errcode===5)appendFileSync(base+'.busy','busy');throw e;}};
+    s.run=(sql,...args)=>{
+      if(sql.startsWith('UPDATE jobs SET current_mb=') && mode==='fault' && existsSync(base+'.pid'))throw new Error('injected sampler fault');
+      return run(sql,...args);
+    };
+    writeFileSync(base+'.ready',String(id));
+    while(!existsSync(base+'.start'))await new Promise(r=>setTimeout(r,25));
+    process.exitCode = await runStartedJob(s,id,options);
+    s.close();
+  `;
+  runner = spawn(process.execPath, ['--input-type=module', '-e', script, f.db, base, fault], {
+    env: { ...f.env, SASSATO_JOB_SCOPE: scope }, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  const done = once(runner, 'close');
+  let errors = '';
+  runner.stderr.on('data', data => { errors += data; });
+  return { f, base, done, errors: () => errors };
+}
+
+test('T6541 a real SQLite write lock skips job measurements and the booking remains held', { timeout: 35000 }, async t => {
+  const { f, base, done, errors } = samplerFixture(t, 'busy');
+  await waitForJobProbe(() => existsSync(base + '.ready'), 'sampler fixture registered');
+  const lock = new DatabaseSync(f.db);
+  lock.exec('BEGIN IMMEDIATE');
+  try {
+    writeFileSync(base + '.start', '');
+    await waitForJobProbe(() => existsSync(base + '.busy') && readFileSync(base + '.busy', 'utf8').length >= 12, 'at least three samples hit SQLITE_BUSY');
+    await waitForJobProbe(() => existsSync(base + '.pid'), 'the payload is running');
+    assert.ok(processIdentity(Number(readFileSync(base + '.pid', 'utf8'))));
+  } finally { lock.exec('ROLLBACK'); lock.close(); }
+  const s = f.store('c'), id = Number(readFileSync(base + '.ready', 'utf8'));
+  const next = ask(s, 'other', f.m(16000));
+  await waitForJobProbe(() => /skipped a measurement/.test(errors()), 'sampler reports the skipped write');
+  assert.equal(s.get('SELECT status FROM jobs WHERE id=?', id).status, 'running');
+  assert.equal(admit(s, next, f.m(16000)).start, false);
+  await waitForJobProbe(() => s.get('SELECT current_mb FROM jobs WHERE id=?', id).current_mb > 0, 'measurements resume once the database unlocks');
+  writeFileSync(base + '.exit', '');
+  assert.equal((await done)[0], 0, errors());
+  assert.equal(s.get('SELECT status FROM jobs WHERE id=?', id).status, 'done');
+  assert.equal(admit(s, next, f.m(16000)).start, true);
+});
+
+test('T6541 a fatal sample failure stops its payload and records the fault before releasing the booking', { timeout: 35000 }, async t => {
+  const { f, base, done, errors } = samplerFixture(t, 'fault');
+  await waitForJobProbe(() => existsSync(base + '.ready'), 'sampler fixture registered');
+  writeFileSync(base + '.start', '');
+  await waitForJobProbe(() => existsSync(base + '.pid'), 'the payload is running');
+  assert.equal((await done)[0], 1, errors());
+  const pid = Number(readFileSync(base + '.pid', 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.throws(() => process.kill(Number(readFileSync(base + '.child', 'utf8')), 0), { code: 'ESRCH' });
+  const s = f.store('c'), id = Number(readFileSync(base + '.ready', 'utf8'));
+  const row = s.get('SELECT status,reason,orphans FROM jobs WHERE id=?', id);
+  assert.equal(row.status, 'done');
+  assert.equal(row.reason, 'job sampling failed: injected sampler fault');
+  assert.equal(row.orphans, null);
+  assert.match(errors(), /job sampling failed: injected sampler fault/);
+  const wake = s.get("SELECT id,detail FROM events WHERE entity='job' AND action='finished' AND entity_id='a'");
+  assert.equal(JSON.parse(wake.detail).reason, row.reason);
+  const delivery = f.cli('a', ['wait', '--since', String(wake.id - 1), '--timeout', '1', '--settle', '1', '--json']);
+  assert.equal(delivery.status, 0, delivery.stderr);
+  assert.match(JSON.parse(delivery.stdout).digest.entries[0].summary, /job sampling failed: injected sampler fault/);
+  const next = ask(s, 'other', f.m(16000));
+  assert.equal(admit(s, next, f.m(16000)).start, true);
+});
+
+test('T6541 a fatal sample failure stops a real disposable user scope', { timeout: 35000 }, async t => {
+  if (spawnSync('systemd-run', ['--user', '--scope', '-q', 'true']).status !== 0) {
+    t.skip('user scopes are unavailable');
+    return;
+  }
+  const { f, base, done, errors } = samplerFixture(t, 'fault', '');
+  await waitForJobProbe(() => existsSync(base + '.ready'), 'sampler fixture registered');
+  writeFileSync(base + '.start', '');
+  assert.equal((await done)[0], 1, errors());
+  const s = f.store('c'), id = Number(readFileSync(base + '.ready', 'utf8'));
+  const row = s.get('SELECT status,reason,cgroup,orphans FROM jobs WHERE id=?', id);
+  assert.match(row.cgroup, /\/app\.slice\/sassato-job-\d+-\d+\.scope$/);
+  assert.equal(row.reason, 'job sampling failed: injected sampler fault');
+  assert.equal(row.status, 'done');
+  assert.equal(row.orphans, null);
+  const scopeEvents = row.cgroup + '/cgroup.events';
+  if (existsSync(scopeEvents)) assert.match(readFileSync(scopeEvents, 'utf8'), /^populated 0$/m);
+  assert.throws(() => process.kill(Number(readFileSync(base + '.child', 'utf8')), 0), { code: 'ESRCH' });
+});
+
+test('T6541 rechecks STOP after contention before starting a scope', { timeout: 35000 }, async t => {
+  if (spawnSync('systemd-run', ['--user', '--scope', '-q', 'true']).status !== 0) {
+    t.skip('user scopes are unavailable');
+    return;
+  }
+  const { f, base, done, errors } = samplerFixture(t, 'busy', '');
+  await waitForJobProbe(() => existsSync(base + '.ready'), 'sampler fixture registered');
+  const lock = new DatabaseSync(f.db);
+  lock.exec('BEGIN IMMEDIATE');
+  try {
+    lock.prepare("INSERT INTO stop_requests(workspace_id,role,requested_at,requested_by) SELECT id,'a',?,'human' FROM workspaces WHERE name='team'").run(new Date().toISOString());
+    writeFileSync(base + '.start', '');
+    await waitForJobProbe(() => existsSync(base + '.busy'), 'scope registration hit SQLITE_BUSY');
+    lock.exec('COMMIT');
+  } finally { lock.close(); }
+  assert.notEqual((await done)[0], 0);
+  assert.match(errors(), /Stop requested for a/);
+  assert.equal(existsSync(base + '.pid'), false, 'the payload was never spawned');
+  const s = f.store('c'), id = Number(readFileSync(base + '.ready', 'utf8'));
+  assert.equal(s.get('SELECT cgroup FROM jobs WHERE id=?', id).cgroup, null);
+});
+
+test('T6541 a failed gate stops its leftover process and keeps the command exit status', { timeout: 35000 }, async t => {
+  const { f, base, done, errors } = samplerFixture(t, 'gate');
+  await waitForJobProbe(() => existsSync(base + '.ready'), 'sampler fixture registered');
+  writeFileSync(base + '.start', '');
+  assert.equal((await done)[0], 42, errors());
+  assert.throws(() => process.kill(Number(readFileSync(base + '.child', 'utf8')), 0), { code: 'ESRCH' });
+  const s = f.store('c'), id = Number(readFileSync(base + '.ready', 'utf8'));
+  assert.equal(s.get('SELECT exit_code FROM jobs WHERE id=?', id).exit_code, 42);
+  assert.match(errors(), /gate exited with status 42/);
+});
+
+test('T6541 an interrupted cleanup keeps the scoped booking until drain and job list hides a proven drained runner', t => {
+  const f = fixture(t), s = f.store('a'), root = mkdtempSync(join(tmpdir(), 'sassato-job-drain-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scope = name => {
+    const dir = join(root, name);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'cgroup.procs'), '');
+    return dir;
+  };
+  const busy = scope('busy'), empty = scope('empty');
+  const populate = (dir, n) => writeFileSync(join(dir, 'cgroup.events'), `populated ${n}\n`);
+  populate(busy, 1);
+  populate(empty, 0);
+  const lost = path => {
+    const id = ask(s, 'gate', f.m(16000));
+    set(s, id, { status: 'running', pid: 2 ** 30, process_start: processIdentity(process.pid), cgroup: path });
+    return id;
+  };
+  const blocked = lost(busy), drained = lost(empty);
+  assert.deepEqual(listJobs(s).jobs.map(row=>row.id), [`J${blocked}`]);
+  assert.equal(s.get('SELECT status FROM jobs WHERE id=?', drained).status, 'running', 'job list stays read-only');
+  const next = ask(s, 'other', f.m(16000));
+  releaseStale(s);
+  assert.match(admit(s, next, f.m(16000)).reason, new RegExp(`J${blocked} has leftover processes`));
+  populate(busy, 0);
+  releaseStale(s);
+  assert.equal(admit(s, next, f.m(16000)).start, true);
 });
 
 test('job run --no-wait is refused while there is no room, and says why', t => {
