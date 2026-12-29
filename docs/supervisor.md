@@ -1150,9 +1150,26 @@ STOP is also checked by its bootstrap because it is not atomic with SQLite.
 
 Busy checks cover gates, the configured merge lock, release steps and heavy jobs.
 Require positive idle evidence; absent configuration, errors or unknown results
-block retirement. Prevent races with a common maintenance flock: jobs hold shared
-mode for their whole duration; retirement takes
-exclusive mode nonblocking before final idle checks. Hold through retirement/startup,
+block retirement. Ordinary jobs hold the shared maintenance lock for their whole
+run. Detached jobs hold it through admission and record the reservation on the
+job row before running. A detached job is scoped only when the verified worker's
+checkout contains its working directory and it has its own systemd scope.
+The reservation protects the job's runner, owner and checkout. It does not sandbox
+the payload's filesystem access. Ordinary retirement, exit, replacement and first
+start may proceed while a live scoped job has a separate owner and checkout. The
+last guard before the signal gets those jobs by identity and reads each again under
+its write lock: a job that is new, changed or without its runner refuses the signal.
+A worker proven gone is retired, and started again, under the same rule, and waits
+for a job in its way; ending a silent one, or one resumed after a suspension, looks
+at every job.
+After any refusal that certainly came before a signal (the guard says so itself) the
+worker is ready again and the next round looks. After a signal, or in doubt, the role
+is blocked and told. A generation that wrote ready and could not be ended for half an
+hour is told once by ordinary mail, with the reason; every round goes on looking.
+Waiting jobs, unknown scopes or runners, and unresolved descendants block lifecycle
+work. Install, rebind, recovery and attended handover check the whole inventory.
+Lifecycle work takes the exclusive maintenance lock nonblocking before final idle
+checks and rechecks the inventory in the transaction. Hold through retirement/startup,
 release on blocked/stopped states while retaining the checkout reservation, and
 reacquire/recheck before any resumed retire, start or release, including after a
 block or controller crash. Until that exclusion

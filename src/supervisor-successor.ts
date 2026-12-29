@@ -8,13 +8,13 @@ import { sweepClaims } from './kind-mail.js';
 import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
-import { retireHeld, hasPendingRetirementHandoff } from './supervisor-retire.js';
+import { retireHeld, hasPendingRetirementHandoff, jobTarget } from './supervisor-retire.js';
 import { placementRound } from './supervisor-placement.js';
-import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
+import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, reportWaiting, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { changeOf, nextStartProblems, roleAtNextStart } from './role-next.js';
-import { assertGenerationPlacement } from './supervisor-reads.js';
+import { assertGenerationPlacement, readsJudged } from './supervisor-reads.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -28,10 +28,11 @@ import type { Row, Store } from './storage.js';
 import { check, name, text } from './errors.js';
 import { processIdentity, send } from './coordination.js';
 import { activeStop } from './control.js';
-import { processObservation } from './attended.js';
+import { processObservation, RefusedBeforeSignal } from './attended.js';
 import { FixtureController, pendingStoppedRecovery, type FixtureLaunchSecret } from './fixture-controller.js';
 import { positivelyGone } from './supervisor-monitor.js';
-import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
+import { acquireSupervisorLock, requireSupervisorLease, type SupervisorLease } from './supervisor-locks.js';
+import { firstBusyJob, separateJobs } from './jobs.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
 import { assertRunsOn, codexReady, launchesOn, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
@@ -361,6 +362,12 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   const reads = readNow(s, role, now, io), answer = decideReplacement(reads);
   if (answer.verdict === 'would replace' && answer.planned) return { kind: 'planned' };
   io.log({ event: 'actuation', role, step: 'none', ...answer });
+  tellWaiting(s, role, now, io, answer.because.join('; '));
+}
+/** A generation that wrote ready and cannot be ended for long is told once, while the rounds go on looking (T6554). */
+function tellWaiting(s: Store, role: string, now: number, io: RoundIo, reason: string): void {
+  const to = reportWaiting(s, role, now, reason);
+  if (to) io.log({ event: 'actuation', role, step: 'waiting', to, reason });
 }
 
 /** A generation whose launch intent is recorded: its unit, its registration, the reads again and its release. */
@@ -568,7 +575,27 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
   outcome('started', { worker_id: secret.worker_id, unit });
 }
 
-async function replace(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, controller: FixtureController, maintenance: SupervisorLease): Promise<void> {
+/**
+ * T6554: refused with certainty before any signal: the same live process is ready again and the next round looks. What
+ * comes in the last moment (a process, a job, a task, a read, a STOP) is no reason to leave the role to a human; one that
+ * stays is said once (reportWaiting). False when the process or the record is not what it was: then the role is blocked.
+ */
+function backToReady(s: Store, role: string, old: { id: string; generation: number; pid: number; process_start: string }, transition: string, locks: readonly [SupervisorLease, SupervisorLease], reason: string): boolean {
+  try {
+    return s.tx(() => {
+      // Asked with the write lock held: the process may have ended while this waited for it.
+      if (processIdentity(old.pid) !== old.process_start) return false;
+      for (const lease of locks) requireSupervisorLease(lease, 'exclusive');
+      const at = new Date().toISOString(), one = (sql: string, ...values: (string | number)[]) => check(s.run(sql, at, ...values).changes === 1, 'The record changed', 4);
+      one("UPDATE managed_workers SET state='ready',updated_at=? WHERE id=? AND generation=? AND state='retiring' AND pid=? AND process_start=?", old.id, old.generation, old.pid, old.process_start);
+      one("UPDATE managed_transitions SET state='ready',updated_at=? WHERE id=? AND worker_id=? AND generation=? AND state='retiring'", transition, old.id, old.generation);
+      s.event('supervisor-replace', role, 'unchanged', { reason, back_to_ready: true });
+      return true;
+    });
+  } catch { return false; }
+}
+
+async function replace(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, controller: FixtureController, lock: SupervisorLease, maintenance: SupervisorLease): Promise<void> {
   if (holdActive(s) || installTransition(s, now)) return;
   const settings = workspaceSettings(s), w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)!;
   const drain = readyDrain(s, w);
@@ -607,7 +634,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
 
-  let phase = 'ready';
+  let phase = 'ready', untouched = true;
   record(s, role, 'started', { worker_id: w.id, generation: w.generation, transition: drain.id });
   try {
     await controller.prepareFixtureRetirement(drain.id, maintenance);
@@ -618,12 +645,17 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
     check(enrolled(s, role) && allowedKind(s, role, context), SWITCHED_OFF, 4);
     effort = planEffort();
-    io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
-    const gone = processObservation({ ...w, signal_guards: {
+    // T6554: read before the signal is logged; the guard takes no other job, and each of these only as it is here.
+    const reads = idle ? readsJudged(s, role) : undefined, target = jobTarget(s, w), separate = target ? separateJobs(s, target) : [];
+    const guarded = { ...w, signal_guards: {
+      separate_jobs: separate, reads,
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
       idle_shutdown: idle, ready_event: readyEvent(s, w), task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,
-    } }, true, codex);
+    } };
+    io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
+    untouched = false;
+    const gone = processObservation(guarded, true, codex);
     if (gone.codex_steps) io.log({ event: 'actuation', role, step: 'helpers ended', generation: old.generation, ...gone.codex_steps });
     check(gone.exited, 'Exit is not conclusive', 4);
     // The helper ran while our event loop stood still: a child of this process is reaped only once it turns again.
@@ -638,7 +670,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
       // T3577: the next task and its start are asked for in the retirement's own transaction, so neither is lost between the two.
       const next: { asked?: ReturnType<typeof startNext> } = {};
       const reason = transferring ? 'Worker declared ready with a pending task handoff' : 'Worker declared ready after finishing its assignments';
-      retireHeld(s, role, reason, { log: io.log, units }, transferring ? 'handoff' : 'idle', () => {
+      retireHeld(s, role, reason, { log: io.log, units }, [lock, maintenance], transferring ? 'handoff' : 'idle', () => {
         next.asked = startNext(s, role, w.checkout_id as string, io.room, { worker_id: old.id, generation: old.generation });
       });
       if (next.asked) io.log({ event: 'actuation', role, step: next.asked.task ? 'next-start-asked' : 'no-next-start', ...next.asked });
@@ -666,6 +698,10 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
       if (s.get('SELECT state FROM managed_workers WHERE id=?', w.id)?.state === 'ready') { record(s, role, 'unchanged', { reason }); throw error; } // an ordinary stand-down
       phase = 'retiring';
     }
+    if (phase === 'retiring' && (untouched || error instanceof RefusedBeforeSignal) && backToReady(s, role, old, drain.id, [lock, maintenance], reason)) {
+      io.log({ event: 'actuation', role, step: 'back to ready', reason });
+      throw error; // an ordinary stand-down from here
+    }
     // The controller's own record is suspended where it can be. An exited generation it cannot suspend: the block holds it.
     blockRole(s, io, role, phase, reason, { transition: drain.id }, { controller: () => controller, maintenance });
   }
@@ -677,7 +713,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
  * and the restart takes over, as a try. A protected job or a STOP stands down; anything else that fails blocks and tells.
  * Never a second generation beside a live one: nothing is started here.
  */
-async function endSilent(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, marker: string): Promise<void> {
+async function endSilent(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, marker: string, locks: readonly [SupervisorLease, SupervisorLease]): Promise<void> {
   const settings = workspaceSettings(s), w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
   if (!w || scopeMarker(w.id, w.generation) !== marker) return void io.log({ event: 'restart', role, step: 'stand-down', reason: 'the generation changed' });
   // What the silence is read from, taken before it is read: the role's last write and its last ping, compared again when
@@ -689,6 +725,8 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
   if (!still.silent) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `no longer silent: ${still.why}` });
   const held = heldLocks(io.locks, '/proc/locks', true);
   if (held.length) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `a protected job holds ${held.join(', ')}` });
+  const job = firstBusyJob(s);
+  if (job) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `Running or unknown job inventory (${job})` });
   const base = { role, worker_id: w.id, generation: w.generation };
   try {
     check(settings.stop_file !== null, 'A stop file must be configured before the supervisor signals anything', 4);
@@ -707,6 +745,8 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     // wrote nothing and its ping did not change since the silence was read: a retiring generation makes no write of its
     // own, so the tasks it holds and its cursor, taken here, are what the guard compares just before the signal.
     const frozen = s.tx(() => {
+      for (const lease of locks) requireSupervisorLease(lease, 'exclusive');
+      if (firstBusyJob(s)) return undefined;
       if (io.clock && (Date.now() - now >= PING_DEADLINE_MS || !silence(s, w, now, io).silent)) return undefined;
       if (Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND actor=?', s.ws, role)!.n) !== mark || pingNow() !== ping) return undefined;
       if (s.run("UPDATE managed_workers SET state='retiring',updated_at=? WHERE id=? AND generation=? AND state='running' AND pid=? AND process_start=?", new Date().toISOString(), w.id, w.generation, old.pid, old.process_start).changes !== 1) return undefined;
@@ -731,7 +771,7 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     // Gone now, its record still says retiring, which no later round reads as dead: the restart takes over here, under the
     // locks this round holds, as a try like any dead generation's.
     const ended = s.get('SELECT * FROM managed_workers WHERE id=? AND generation=?', w.id, w.generation);
-    if (ended) restartDead(s, ended, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+    if (ended) restartDead(s, ended, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) }, locks);
   } catch (error) {
     const reason = String((error as Error).message ?? error).slice(0, 1500);
     io.log({ event: 'restart', ...base, step: 'stand-down', reason });
@@ -767,9 +807,11 @@ function endedOnce(s: Store, w: Row, recovered = false): void {
  * and the restart takes over. The same process alive: back to running (a TERM it got still ends it, and the next round
  * finds it dead). Anything that cannot be read: blocked and told.
  */
-function finishCutEnding(s: Store, role: string, now: number, io: RoundIo, marker: string): void {
+function finishCutEnding(s: Store, role: string, now: number, io: RoundIo, marker: string, locks: readonly [SupervisorLease, SupervisorLease]): void {
   const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
   if (!w || scopeMarker(w.id, w.generation) !== marker || w.state !== 'retiring' || !openEnding(s, w)) return;
+  for (const lease of locks) requireSupervisorLease(lease, 'exclusive');
+  if (firstBusyJob(s)) return;
   const base = { role, worker_id: w.id, generation: w.generation };
   if (w.pid && w.process_start && positivelyGone(w.pid, w.process_start)) {
     // Its terminal holder outlives it by a moment: the next round, not a block.
@@ -777,7 +819,7 @@ function finishCutEnding(s: Store, role: string, now: number, io: RoundIo, marke
     if (holder && !positivelyGone(holder.pid, holder.start)) return void io.log({ event: 'restart', ...base, step: 'waiting', reason: 'the terminal holder has not ended yet' });
     endedOnce(s, w, true);
     io.log({ event: 'restart', ...base, step: 'ended-silent', recovered: true });
-    restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+    restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) }, locks);
   } else if (w.pid && processIdentity(w.pid as number) === w.process_start
     && s.tx(() => s.run("UPDATE managed_workers SET state='running',updated_at=? WHERE id=? AND generation=? AND state='retiring'", new Date().toISOString(), w.id, w.generation).changes === 1 && (s.event(RESTART, role, 'back-to-running', { ...base, reason: 'an ending cut off, the process alive' }), true))) {
     io.log({ event: 'restart', ...base, step: 'back to running', reason: 'an ending cut off, the process alive' });
@@ -866,14 +908,14 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     // A verified dead generation can complete a pending handoff. Ordinary restarts still require restart_roles.
     const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
     if (w && scopeMarker(w.id, w.generation) === found.marker && (hasPendingRetirementHandoff(s, w) || restartable(s, w)))
-      restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+      restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) }, [lock, maintenance]);
     else blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
   }
   else if (found?.kind === 'hung') blockHung(s, io, role, found.marker);
-  else if (found?.kind === 'silent') await endSilent(s, role, now, io, policy, found.marker);
-  else if (found?.kind === 'ending cut') finishCutEnding(s, role, now, io, found.marker);
+  else if (found?.kind === 'silent') await endSilent(s, role, now, io, policy, found.marker, [lock, maintenance]);
+  else if (found?.kind === 'ending cut') finishCutEnding(s, role, now, io, found.marker, [lock, maintenance]);
   else if (found) {
-    await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance, io, role), maintenance);
+    await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance, io, role), lock, maintenance);
   }
 });
 
@@ -984,7 +1026,9 @@ async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
         });
         if (!first) continue;
       }
-      io.log({ event: 'actuation', role, step: 'stand-down', reason: String((error as Error).message ?? error) });
+      const reason = String((error as Error).message ?? error);
+      io.log({ event: 'actuation', role, step: 'stand-down', reason });
+      tellWaiting(s, role, now, io, reason);
     }
   }
 }

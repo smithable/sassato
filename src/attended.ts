@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { linkCli } from './runtime-link.js';
 import { createInterface } from 'node:readline/promises';
 import { Store,type Row } from './storage.js';
-import { check,id,name,now,safe,text } from './errors.js';
+import { AppError,check,id,name,now,safe,text } from './errors.js';
 import { recordTaskRuntime } from './task-runtime.js';
 import { activeStop } from './control.js';
 import { workspaceSettings } from './workspace-settings.js';
@@ -114,10 +114,20 @@ export function settled(s:Store,role:string):void {
 /** `codex`: a supervised Codex generation's recorded app server, whose own two helpers the helper then proves and ends in order (T3159). */
 /** How long the helper may take to read the process table; one that hangs still ends as unknown. Five seconds were too few beside a busy loop on every core (T3161). */
 const OBSERVE_MS=20_000;
+/** The helper refused and says that no signal had been sent, or it never started (T6554). Any other failure is in doubt. */
+export class RefusedBeforeSignal extends AppError {}
 export function processObservation(w:Row,retire=false,codex?:{app_server:{pid:number;start:string}}):Row {
   check(w.pid && w.process_start,'Process identity is missing; do not signal or launch',4);
   const result=spawnSync('python3',['-B',processHelper,retire?'retire':'observe',String(w.pid),w.process_start],{env:{...process.env,SASSATO_ATTENDED_SIGNAL_GUARDS:retire?JSON.stringify(w.signal_guards):'',SASSATO_ATTENDED_CODEX:codex?JSON.stringify({...codex,role:w.role,generation:w.generation}):''},encoding:'utf8',timeout:retire?50000:OBSERVE_MS,maxBuffer:1_048_576,shell:false});
-  check(!result.error && result.status===0,`Attended process observation failed: ${result.stdout.trim()||'unknown identity/membership'}`,4);
+  if(result.error || result.status!==0){
+    // Only these two say for certain that no program ran: it was not found, or its arguments were too large. Another error
+    // without a pid can come after the start.
+    const code=(result.error as NodeJS.ErrnoException|undefined)?.code,unstarted=!result.pid&&(code==='ENOENT'||code==='E2BIG');
+    const said=result.stdout?.trim(),message=`Attended process observation failed: ${said||(unstarted?`the helper did not start (${code})`:'unknown identity/membership')}`;
+    let signalled:unknown;try{signalled=JSON.parse(said).signalled;}catch{/* in doubt */}
+    if(retire && (result.error ? unstarted : result.status===4 && signalled===false))throw new RefusedBeforeSignal(message,4);
+    check(false,message,4);
+  }
   return JSON.parse(result.stdout);
 }
 export function sameWorker(s:Store,w:Row,read:ReadWorker=worker):void {

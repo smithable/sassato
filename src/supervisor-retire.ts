@@ -4,12 +4,13 @@
 // positively gone first: whatever cannot be read is a refusal. What was removed stays in the events.
 import { readFileSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
-import { check, name, now, text } from './errors.js';
+import { AppError, check, name, now, text } from './errors.js';
 import { activeStop } from './control.js';
 import { processIdentity } from './coordination.js';
+import { firstBusyJob, type LifecycleJobTarget } from './jobs.js';
 import { bootedAt, CLOCK_MARGIN_S, sessionsGone } from './supervisor-sessions.js';
 import { positivelyGone } from './supervisor-monitor.js';
-import { acquireSupervisorLock } from './supervisor-locks.js';
+import { acquireSupervisorLock, requireSupervisorLease, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { openStart, START } from './supervisor-start.js';
 import { blockedRole, scanScope, scopeMarker } from './supervisor-successor.js';
@@ -124,6 +125,16 @@ export const RETIRE_WAIT_SECONDS = 10;
 
 export interface RetireIo { log: (entry: Row) => void; units?: UnitHost; read?: (path: string) => string; lockWaitSeconds?: number }
 
+/** A job is in the way. That passes by itself, so a caller that can wait looks again (T6554). */
+export class JobInTheWay extends AppError {}
+const noJob = (job: unknown, message: string): void => { if (job) throw new JobInTheWay(message, 4); };
+/** T6554: the worker beside which a separate job does not count; none after a suspension was resumed. The controller asks the
+ * same of the same transition, so a generation it let go is not refused here once it is gone. */
+export function jobTarget(s: Store, w: Row): LifecycleJobTarget | undefined {
+  const latest = s.get("SELECT json_extract(payload,'$.resumed_from_suspension') resumed FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid DESC LIMIT 1", w.id, w.generation);
+  return latest?.resumed ? undefined : { role: w.role, checkout: w.checkout_id, worker: w.id };
+}
+
 export function retireGeneration(s: Store, role: string, reason: string, io: RetireIo): Row {
   s.requireHuman(true); name(role); text(reason, 'reason', 2000);
   const policy = getSupervisorPolicy(s);
@@ -133,7 +144,7 @@ export function retireGeneration(s: Store, role: string, reason: string, io: Ret
   const controller = acquireSupervisorLock(policy.controller_lock, 'exclusive', io.lockWaitSeconds ?? RETIRE_WAIT_SECONDS);
   try {
     const maintenance = acquireSupervisorLock(policy.maintenance_lock, 'exclusive', io.lockWaitSeconds ?? RETIRE_WAIT_SECONDS);
-    try { return retireHeld(s, role, reason, io); } finally { maintenance.close(); }
+    try { return retireHeld(s, role, reason, io, [controller, maintenance]); } finally { maintenance.close(); }
   } finally { controller.close(); }
 }
 
@@ -142,7 +153,7 @@ export function retireGeneration(s: Store, role: string, reason: string, io: Ret
  * restart of a dead generation (T2425 slice 3), which proves the same things before it asks for a new start. `by`
  * says which in the event.
  */
-export function retireHeld(s: Store, role: string, reason: string, io: RetireIo, by?: string, also?: (handoff?: RetiredHandoff) => void): Row {
+export function retireHeld(s: Store, role: string, reason: string, io: RetireIo, locks: readonly [SupervisorLease, SupervisorLease], by?: string, also?: (handoff?: RetiredHandoff) => void): Row {
   const look = () => {
     const worker = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
     check(worker, 'The role has no managed record', 4);
@@ -154,10 +165,12 @@ export function retireHeld(s: Store, role: string, reason: string, io: RetireIo,
   proveGone(seen.worker, seen.transitions, io.units ?? systemdUnits, io.read);
   let settings: Applied | undefined;
   const removed = s.tx(() => {
+    for (const lease of locks) requireSupervisorLease(lease, 'exclusive');
     const { worker, transitions } = look();
     check(JSON.stringify({ worker, transitions }) === JSON.stringify(seen), 'The record changed while it was being looked at; ask again', 4);
     check(sessionsGone(s, role), 'The role has a live or unknown session', 4);
-    check(!s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')", s.ws, role), 'The role has a job waiting or running', 4);
+    noJob(s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')", s.ws, role), 'The role has a job waiting or running');
+    noJob(firstBusyJob(s, jobTarget(s, worker)), 'Running or unknown job inventory blocks worker retirement');
     for (const waiter of s.all('SELECT pid,process_start FROM supervisor_waiters WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role)) goneProcess(waiter.pid, waiter.process_start, 'A waiter of the role');
     if (by === 'restart') {
       const wake = s.get("SELECT id,action,detail FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);

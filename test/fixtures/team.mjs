@@ -16,7 +16,13 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 /** Takes migration 49 away (T4251): the archive of mail to a kind, the members' kinds and the run's counts as migration 31 made them. */
 const stripWriterGuards = [...principalWriteGuards.matchAll(/CREATE TRIGGER (principal_writer_\w+)/g)]
   .map(([,name]) => 'DROP TRIGGER '+name+'; ').join('');
-export const stripCheckoutRebindSql = `
+export const stripJobScopeSql = `
+ALTER TABLE jobs DROP COLUMN scoped_worker_id;
+ALTER TABLE jobs DROP COLUMN scoped_generation;
+ALTER TABLE jobs DROP COLUMN scoped_checkout_id;
+DELETE FROM schema_migrations WHERE version=59;
+`;
+export const stripCheckoutRebindSql = stripJobScopeSql + `
 DROP TABLE task_runtime_attempts;
 ALTER TABLE tasks DROP COLUMN expected_machine_demand;
 ALTER TABLE tasks DROP COLUMN expected_active_minutes;

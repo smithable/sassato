@@ -5,6 +5,7 @@ import { CHECKOUT_REBIND, registeredCheckout } from './checkouts.js';
 import { activeStop } from './control.js';
 import { check, id, name, now, text } from './errors.js';
 import { holdActive } from './install-hold.js';
+import { firstBusyJob } from './jobs.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { assertPhysicalIdentity, checkoutFingerprint, insideCheckout, probeRepositoryIdentity, repositoryFingerprint, type RepositoryIdentity } from './repository-identity.js';
 import type { Store } from './storage.js';
@@ -138,6 +139,7 @@ export function rebindCheckout(s: Store, requested: string, approval: Approval, 
         s.requireHuman();
         requireSupervisorLease(controller, 'exclusive');
         requireSupervisorLease(maintenance, 'exclusive');
+        check(!firstBusyJob(s), 'Running or unknown job inventory blocks checkout rebind', 4);
         check(JSON.stringify(retiredCheckout(s, role)) === JSON.stringify(before),
           'The role, checkout or retirement changed during rebinding', 4);
         assertWorktreeLinks(next);

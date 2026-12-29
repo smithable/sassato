@@ -211,24 +211,42 @@ def observe(pid, identity):
     return result
 
 
-def read_held(connection, workspace, role, worker_id):
-    """The read a name under the workers setting still has to give (T6609, readHeld in src/supervisor-reads.ts): a task in
-    review with no verdict whose latest submission names the role, or asks a kind when the role gave its last verdict or
-    was started for it. A worker asked to finish is given no other read of a kind."""
-    context = json.loads(connection.execute('SELECT context FROM managed_workers WHERE id=?', (worker_id,)).fetchone()[0])
-    started = context.get('task_id') if context.get('read') else None
-    latest = "SELECT {} FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ({}) ORDER BY id DESC LIMIT 1"
-    for (number,) in connection.execute("SELECT id FROM tasks WHERE workspace_id=? AND status='review' AND reviewed_by IS NULL AND human_only=0 AND coalesce(owner,'')!=?", (workspace, role)).fetchall():
-        task = f'T{number}'
-        submitted = connection.execute(latest.format('detail', "'submitted'"), (workspace, task)).fetchone()
-        asked = json.loads(submitted[0]) if submitted else {}
-        if role in (asked.get('reviewers') or []):
+def read_asked(connection, workspace, role, judged):
+    """A read that may be this role's, asked for since the round judged them all (T6609, T6690; readsJudged in
+    src/supervisor-reads.ts): the submission names the role, or asks the kind it is a slot of. Whether it is the role's to
+    give is not worked out here: nothing is signalled, and the next round judges it by its own rules."""
+    # The same when who is a slot of what may have changed, or whether the role is under the workers setting at all.
+    if connection.execute("SELECT 1 FROM events WHERE workspace_id=? AND id>? AND (entity='workspace' AND action='settings-updated' OR entity='supervisor-policy' OR entity='role' AND entity_id=?) LIMIT 1", (workspace, judged['upto'], role)).fetchone():
+        raise RuntimeError('The settings or the role changed before signal')
+    for (detail,) in connection.execute("SELECT detail FROM events WHERE workspace_id=? AND id>? AND entity='task' AND action='submitted'", (workspace, judged['upto'])):
+        asked = json.loads(detail)
+        if role in (asked.get('reviewers') or []) or set(asked.get('reviewer_kinds') or []) & set(judged['kinds']):
             return True
-        if asked.get('reviewer_kinds'):
-            verdict = connection.execute(latest.format('actor', "'review-approved','review-rejected'"), (workspace, task)).fetchone()
-            if task == started or (verdict and verdict[0] == role):
-                return True
     return False
+
+
+# Whether a signal may have been sent. A failure says so, and only a plain "no" lets the caller treat it as a refusal (T6554).
+SIGNALLED = False
+
+
+def terminate(fd):
+    global SIGNALLED
+    SIGNALLED = True
+    signal.pidfd_send_signal(fd, signal.SIGTERM)
+
+
+def separate_job(row, known):
+    """T6554: a job of another role, worker and checkout, judged so before the signal and unchanged since, its runner alive."""
+    if row["status"] != "running" or row["orphans"] not in (None, "[]") or not any(all(row[key] == job[key] for key in job) for job in known):
+        return False
+    boot, start = row["process_start"].split(":")
+    runner = record(row["pid"], scanning=True)
+    if not runner or runner["state"] in ("Z", "X") or runner["start"] != start or Path("/proc/sys/kernel/random/boot_id").read_text().strip() != boot:
+        return False
+    try:
+        return " ".join(os.readlink(f"/proc/{row['pid']}/ns/{kind}") for kind in ("pid", "cgroup")) == row["runner_ns"]
+    except OSError:  # it ended between the two reads
+        return False
 
 
 def signal_guards(fd):
@@ -265,7 +283,7 @@ def signal_guards(fd):
             targeted = connection.execute("SELECT 1 FROM tasks WHERE workspace_id=? AND owner IS NULL AND for_role=? AND status NOT IN ('done','dropped',?) LIMIT 1", (guards['workspace'], role, parked)).fetchone()
             # T6609: mail sent after ready waits for the next generation; without a ready event all of it counts.
             mail = connection.execute("SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1", (guards['workspace'], role, guards.get('ready_event'))).fetchone()
-            if working or targeted or mail or (moved and read_held(connection, guards['workspace'], role, guards['worker_id'])):
+            if working or targeted or mail or read_asked(connection, guards['workspace'], role, guards['reads']):
                 raise RuntimeError('Work arrived before idle shutdown')
         progress = connection.execute("SELECT id,detail FROM events WHERE workspace_id=? AND entity='notification-progress' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1", (guards['workspace'], guards['roles'][0])).fetchone()
         expected = guards['notification_progress']
@@ -273,11 +291,13 @@ def signal_guards(fd):
             raise RuntimeError('Handled notification progress changed before signal')
         if connection.execute('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role IN (?,?) AND cleared_at IS NULL', (guards['workspace'], *guards['roles'])).fetchone():
             raise RuntimeError('STOP arrived before signal')
-        if connection.execute("SELECT 1 FROM jobs WHERE status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]')").fetchone():
+        jobs = connection.execute("SELECT * FROM jobs WHERE status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]')")
+        columns = [column[0] for column in jobs.description]
+        if not all(separate_job(dict(zip(columns, row)), guards.get('separate_jobs', [])) for row in jobs):
             raise RuntimeError('A running/unknown protected job arrived before signal')
         if os.path.lexists(guards['stop_file']):
             raise RuntimeError('STOP arrived immediately before signal')
-        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        terminate(fd)
 
 
 def await_exit(fd, pid, identity, seconds=30):
@@ -348,7 +368,7 @@ def end_helper(helper, deadline):
                 return "ended by itself"
             time.sleep(0.01)
         raise
-    signal.pidfd_send_signal(fd, signal.SIGTERM)
+    terminate(fd)
     while time.monotonic() < deadline:
         if gone(fd):
             return "TERM"
@@ -425,5 +445,5 @@ if __name__ == "__main__":
     try:
         print(json.dumps(main()))
     except Exception as error:
-        print(json.dumps({"error": str(error)}))
+        print(json.dumps({"error": str(error), "signalled": SIGNALLED}))
         sys.exit(4)
