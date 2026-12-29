@@ -661,11 +661,12 @@ test('a review asked of the role after ready still stops the end of a name under
 
 test('a reviewer that wrote ready ends when the reread is asked of another kind, and stays for one of its own (T6690)',async t=>{
   const role='opus-1',kit=successorKit(role);
-  for(const [name,when,kind,ends] of [
+  for(const [name,when,kind,ends,archived] of [
     ['another kind, after ready','round','astra-*',true],
     ['another kind, just before the signal','signal','astra-*',true],
     ['its own kind, after ready','round','opus-*',false],
     ['its own kind, just before the signal','signal','opus-*',false],
+    ['its own kind, just before the signal, its verdict archived','signal','opus-*',false,true],
   ])await t.test(name,async t=>{
     const as=(f,actor,act)=>{const was=f.s.actor;f.s.actor=actor;try{return act();}finally{f.s.actor=was;}};
     // A real slot under the workers setting that gave a real verdict; its author asks again once it wrote ready.
@@ -682,6 +683,10 @@ test('a reviewer that wrote ready ends when the reread is asked of another kind,
       return id;
     }});
     const {pid}=kit.worker(f),arrive=()=>as(f,'first',()=>submitTask(f.s,made,'Mended',[kind]));
+    if(archived){
+      const columns=f.s.all("SELECT name FROM pragma_table_info('events')").map(c=>c.name).join(),which="FROM events WHERE entity='task' AND entity_id=? AND action='review-rejected'";
+      f.s.run(`INSERT INTO archive_events(${columns}) SELECT ${columns} ${which}`,made);f.s.run('DELETE '+which,made);
+    }
     if(when==='round')arrive();else atSignal(io,arrive);
     await retire();
     if(ends){assert.equal(kit.worker(f),undefined,JSON.stringify(log));return assert.equal(fake.termed(2),true);}
@@ -689,6 +694,20 @@ test('a reviewer that wrote ready ends when the reread is asked of another kind,
     assert.equal(kit.worker(f).state,'ready');assert.equal(blockedRole(f.s,role),false);
     assert.equal(kit.worker(f).pid,pid);assert.equal(fake.termed(2),false);
   });
+});
+
+test('a read of its kind that comes before the signal and is another slot\'s costs one round, no more (T6690)',async t=>{
+  const role='opus-1',kit=successorKit(role),as=(f,actor,act)=>{const was=f.s.actor;f.s.actor=actor;try{return act();}finally{f.s.actor=was;}};
+  const {f,io,log,fake,made,retire}=await kit.finished(t,{model:'claude-opus-5-6',arrange:({f})=>{
+    asHuman(f,()=>{setRole(f.s,'first',{model:'claude-sonnet-5-5'});setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:[role],workers:[{model:'claude-opus-5-6',advisor:null,number:1}]});});
+    const id=newTask(f,'Read by nobody yet');as(f,'first',()=>takeTask(f.s,id));return id;
+  }});
+  let once=false;atSignal(io,()=>{if(!once){once=true;as(f,'first',()=>submitTask(f.s,made,'Ready to read',['opus-*']));}});
+  await retire();
+  assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/Work arrived before idle shutdown/,JSON.stringify(log));
+  assert.equal(kit.worker(f).state,'ready');assert.equal(fake.termed(2),false);
+  await retire();
+  assert.equal(kit.worker(f),undefined,JSON.stringify(log));assert.equal(fake.termed(2),true);
 });
 
 test('mail from before ready that is not done still stops the end (T6609)',async t=>{

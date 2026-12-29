@@ -122,7 +122,8 @@ export const readHeld = (s: Store, role: string): string | undefined => !underWo
   : openReads(s).find((read) => read.named.includes(role) ? mayGive(s, read, role) : read.kinds.some((kind) => readerOf(s, read, kind)?.role === role))?.task;
 
 /** For the last guard before a signal (T6690): every read asked for up to this event is judged here, by the rules above and
- * the slots there are, and none is the role's. The guard looks only at what came after it, and of a kind only at these. */
+ * the slots there are, and none is the role's. The guard refuses on a later one that names the role or asks one of these
+ * kinds, whoever it is for, and the next round judges it here. */
 export const readsJudged = (s: Store, role: string): { upto: number; kinds: string[] } => s.snapshot(() => {
   const read = readHeld(s, role);
   check(!read, `The read of ${read} arrived before the signal`, 4);
