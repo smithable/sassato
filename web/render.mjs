@@ -1,3 +1,4 @@
+import { ReadTimeout } from "./read.mjs";
 import { escape, foldedMarkdown, linked, markdown } from "./markdown.mjs";
 
 const date = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
@@ -208,7 +209,8 @@ export function tasksPage({ at, value: tasks }, query, { human, asking, off } = 
   ).join("");
   const form = `<nav class="views" aria-label="Ready filters">${views.map(({ id, label, keep }) =>
     `<a href="/tasks?view=${id}"${view?.id === id ? ' aria-current="page"' : ""}>${escape(label)} <span class="badge">${tasks.filter(keep).length}</span></a>`).join("")}</nav>
-${view?.id === "waiting" && !asking ? `<p class="caption lead subtle">Tasks with an open question are not counted: ${off ? "reading the questions is not switched on yet" : "the questions could not be read just now"}.</p>` : ""}
+${view?.id === "waiting" && !asking ? `<p class="caption lead subtle">Tasks with an open question are not counted: ${off instanceof ReadTimeout ? "the read timed out" : off ? "reading the questions is not switched on yet" : "the questions could not be read just now"}.</p>` : ""}
+${off instanceof ReadTimeout ? slowRead(off) : ""}
 <form class="filter" action="/tasks" method="get">
 <label class="search">Search<input name="q" value="${escape(search)}" placeholder="Task title or ID" maxlength="200"></label>
 <label>Status<select name="status">${options([["", "All statuses"], ...statuses.map((x) => [x, x])], status)}</select></label>
@@ -514,8 +516,12 @@ ${coverage.merged.bugs_of_unrecorded ? `<li>${coverage.merged.bugs_of_unrecorded
     : hidden ? ` ${hidden} ${hidden === 1 ? "session" : "sessions"} without work in this time ${hidden === 1 ? "is" : "are"} hidden. <a href="${address(days, true)}">Show all</a>` : ""}</p>`, at, shown);
 }
 
-/** `off`: the page was refused its data, as a human never allowed it; a reload does not help that. */
+export const slowRead = ({ read }) =>
+  `<p class="notice">The computer is responding slowly. The <code>${escape(read)}</code> read timed out. Reload the page to try again.</p>`;
+
+/** `off` is a read timeout or the setting needed to allow a refused read. */
 export function errorPage(active, off, shown) {
+  if (off instanceof ReadTimeout) return layout(active, "Sassato is slow", slowRead(off), undefined, shown);
   return off
     ? layout(active, "Not switched on yet", `<p>This page may not read its data until a human allows it. ${off.question
       ? `Question <a href="/questions#${escape(off.question)}">${escape(off.question)}</a> asks for that.` : "Reloading does not change that."}</p>${off.setting ? `<p class="caption">To allow it: <code>${escape(off.setting)}</code></p>` : ""}`, undefined, shown)

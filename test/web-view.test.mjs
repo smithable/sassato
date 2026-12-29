@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { request } from "node:http";
 import test from "node:test";
+import { readSassato } from "../web/read.mjs";
 import { webView } from "../web/server.mjs";
 
 const stamp = "2026-01-02T03:04:00.000Z";
@@ -144,8 +145,31 @@ test("a failed CLI read shows a safe error and can be retried", async (t) => {
   });
   const result = await send(port, "/sessions");
   assert.equal(result.status, 503);
-  assert.doesNotMatch(result.text, /private diagnostic/);
+  assert.match(result.text, /Sassato unavailable/);
+  assert.match(result.text, /Could not read the latest data/);
+  assert.doesNotMatch(result.text, /private diagnostic|timed out/);
   assert.equal((await send(port, "/sessions")).status, 200);
+});
+
+test("a read stopped by its deadline names the read without exposing CLI diagnostics", async (t) => {
+  const script = `
+    if (process.argv[1] === "supervise") {
+      console.error("private diagnostic");
+      setInterval(() => {}, 1_000);
+    } else {
+      console.log(JSON.stringify({ items: [{ id: "T1", title: "Work still visible", status: "doing" }] }));
+    }
+  `;
+  const read = readSassato("team", [process.execPath, "-e", script, "--"], process.env, 1_000);
+  const port = await start(t, read);
+  const [sessions, now] = await Promise.all([send(port, "/sessions"), send(port, "/")]);
+  assert.equal(sessions.status, 503);
+  assert.equal(now.status, 200);
+  assert.match(now.text, /Work still visible/);
+  for (const { text } of [sessions, now]) {
+    assert.match(text, /The computer is responding slowly[.] The <code>supervise status<\/code> read timed out/);
+    assert.doesNotMatch(text, /private diagnostic|Sassato unavailable/);
+  }
 });
 
 const said = (id, fields = {}) => ({ id, said_at: stamp, by: "human", to: "helper", state: "kept", text: `Words ${id}`, question: false, reply: "none", replies: [], unanswered: null, led_to: [], open: false, ...fields });

@@ -1,6 +1,7 @@
 // The first page: what waits for the human, what is stuck, and what is being worked on.
 import { escape, linked, markdown } from "./markdown.mjs";
-import { ago, choices, commandsNote, layout, readyViews, withheld } from "./render.mjs";
+import { ReadTimeout } from "./read.mjs";
+import { ago, choices, commandsNote, layout, readyViews, slowRead, withheld } from "./render.mjs";
 
 const day = 24 * 60 * 60_000;
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -73,21 +74,22 @@ ${item.withheld ? withheld : `<div class="words markdown">${markdown(item.questi
 ${line ? `<p class="answer subtle">Its number is ${escape(item.id)}.</p>` : `<p class="answer"><span class="subtle">${index >= 0 ? "To answer with the suggested choice" : "To answer"}:</span> <code>${escape(command)}</code></p>`}</article>`;
 }
 
-/** Each of `off`'s reads that gave nothing: "refused" when a human has not allowed it, "failed" when it can be tried again. */
+/** Each missing read is a timeout, a permission refusal, or another failure. */
 export function nowPage({ at, tasks, sessions, questions, line, waits, off = {} }, { human, workspace, allow } = {}) {
   const parts = nowParts({ at, tasks, sessions, questions, human });
   const { older, yours, workers, blocked, reviews, working } = parts;
   const said = summary(parts), known = !off.questions && !off.sessions;
   const lead = said ?? (known ? "Nothing waits for you and nothing is stuck" : "As far as can be seen, nothing waits for you");
-  const noQuestions = off.questions === "failed" ? "Your questions could not be read just now. Reload the page to try again."
+  const noQuestions = off.questions instanceof ReadTimeout ? "" : off.questions === "failed" ? "Your questions could not be read just now. Reload the page to try again."
     : off.questions === "nobody" ? "Questions are not shown: the page does not know whose they are. Start it with <code>SASSATO_WEB_HUMAN</code> set to your name, or set the workspace’s default human."
       : off.questions ? `Questions are not shown: this page may not read them until you allow it with <code>${escape(allow)}</code>` : "";
   const waiting = [
+    off.questions instanceof ReadTimeout && slowRead(off.questions),
     noQuestions && `<p class="notice">${noQuestions}</p>`,
     parts.questions.length && line && `<p class="subtle">${escape(line)}</p>`,
     parts.questions.length && `<div class="said">${parts.questions.map((item) => questionCard(item, { human, workspace, line, waited: waits?.questions.has(item.id) && since(waits.questions.get(item.id), at) })).join("\n")}</div>`,
     yours.length && `${parts.questions.length ? "<h3>Tasks only you can do</h3>" : '<p class="subtle">Only you can do these:</p>'}${rows(yours.map((task) => row(taskLink(task))))}`,
-    !parts.questions.length && !yours.length && none(noQuestions ? "No task waits for you." : "Nothing waits for you."),
+    !parts.questions.length && !yours.length && none(off.questions ? "No task waits for you." : "Nothing waits for you."),
     older && `<p class="caption subtle"><a href="/questions">${plural(older, "older question")}</a> came with an import.</p>`,
   ];
   const titles = new Map(tasks.map((task) => [task.id, task]));
@@ -102,7 +104,7 @@ export function nowPage({ at, tasks, sessions, questions, line, waits, off = {} 
   const start = tasks.length ? "" : `<p class="caption">There are no tasks yet. An agent or you add the first: <code>sassato add "WHAT TO DO"${workspace ? ` --workspace ${escape(workspace)}` : ""} --as ${escape(human ?? "ROLE")}</code></p>`;
   return layout("/", "Now", `<p class="sum">${escape(lead)}.</p>
 <section><h2>Waiting for you</h2>${waiting.filter(Boolean).join("\n")}</section>
-<section><h2>Stuck</h2>${off.sessions ? '<p class="notice">Whether the workers answer could not be read just now. Reload the page to try again.</p>' : ""}${stuck.length ? rows(stuck) : none("Nothing is stuck.")}</section>
+<section><h2>Stuck</h2>${off.sessions instanceof ReadTimeout ? slowRead(off.sessions) : off.sessions ? '<p class="notice">Whether the workers answer could not be read just now. Reload the page to try again.</p>' : ""}${off.waits instanceof ReadTimeout ? slowRead(off.waits) : ""}${stuck.length ? rows(stuck) : none("Nothing is stuck.")}</section>
 <section><h2>Being worked on</h2>${inWork.length ? rows(inWork) : none("Nobody works on anything right now.")}
 <p class="caption"><a href="/tasks?view=finished">${parts.finished} finished today</a>, <a href="/tasks?view=next">${parts.next} next</a>. <a href="/sessions">All sessions</a></p>${start}</section>`, at);
 }

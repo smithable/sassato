@@ -8,13 +8,26 @@ const roleName = /^[a-z][a-z0-9_-]*$/i;
 export const refused = (error) => error?.code === 3;
 const taskId = /^T[1-9]\d*$/;
 
+export class ReadTimeout extends Error {
+  constructor(command) {
+    super("Sassato read timed out");
+    this.read = ["supervise", "checkpoint", "said"].includes(command[0]) ? command.slice(0, 2).join(" ") : command[0];
+  }
+}
+
 /** Reads as the viewer role, with the `sassato` on PATH or the program and first arguments given. */
-export function readSassato(workspace, [program, ...first] = ["sassato"], env = process.env) {
+export function readSassato(workspace, [program, ...first] = ["sassato"], env = process.env, timeout = 30_000) {
   return async (...command) => {
-    const { stdout } = await exec(program, [
-      ...first, ...command, "--workspace", workspace, "--as", "web-viewer", "--json",
-    ], { timeout: 5000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8", env });
-    return JSON.parse(stdout);
+    try {
+      const { stdout } = await exec(program, [
+        ...first, ...command, "--workspace", workspace, "--as", "web-viewer", "--json",
+      ], { timeout, maxBuffer: 8 * 1024 * 1024, encoding: "utf8", env });
+      return JSON.parse(stdout);
+    } catch (error) {
+      // execFile marks a child it terminated at the deadline as killed, with no exit code.
+      if (error.killed && error.code === null && error.signal === "SIGTERM") throw new ReadTimeout(command);
+      throw error;
+    }
   };
 }
 
