@@ -37,9 +37,10 @@ const placementRole = (s: Store, role: string): boolean => !underWorkers(s, role
 /** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
 function free(s: Store, role: string, room: Room, starting = false): { lines: PickLine[]; reason: string } {
   const got = pick(s, { ...room, slots: 1000, needs: roleClasses(s, role, starting) });
+  const canStart = (row: Row) => got.picked.some((p) => p.to === 'new worker' && p.task === `T${row.id}`);
   // T4155: work for a kind only for a slot of it that its placement takes.
   const fits = (p: PickLine) => (!p.kind || slotOf(s, role, p.kind)) &&
-    ((!p.kind && !isModelTier(p.needs)) || !placementCheck(s, { act: 'take', role, task: s.task(p.task), starting }).some((f) => f.level === 'refuse'));
+    ((!p.kind && !isModelTier(p.needs)) || !placementCheck(s, { act: 'take', role, task: s.task(p.task), starting, canStart }).some((f) => f.level === 'refuse'));
   return { lines: got.picked.filter((p) => p.to === 'new worker' && fits(p)), reason: got.reason ?? 'no open task fits' };
 }
 

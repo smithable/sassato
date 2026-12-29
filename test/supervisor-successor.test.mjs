@@ -823,9 +823,9 @@ test('a start after a finish goes to ready tier-one work before an explicit high
   await retire();
   assert.deepEqual(starts(f).map(e=>[e.action,e.task]),[['requested',made.top]]);assert.equal(f.s.task(made.middle).owner,null);
   // The rule itself for a role about to start, which has no session yet.
-  const refused=()=>f.s.tx(()=>placementCheck(f.s,{act:'take',role:'builder',task:f.s.task(made.middle),starting:true})).filter(x=>x.level==='refuse').map(x=>x.rule);
-  assert.deepEqual(refused(),['opus-priority']);
-  f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(made.top).id);assert.deepEqual(refused(),[]);
+  const refused=can=>f.s.tx(()=>placementCheck(f.s,{act:'take',role:'builder',task:f.s.task(made.middle),starting:true,canStart:()=>can})).filter(x=>x.level==='refuse').map(x=>x.rule);
+  assert.deepEqual(refused(true),['opus-priority']);assert.deepEqual(refused(false),[],'a tier-one task that cannot be started now holds nothing back');
+  f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(made.top).id);assert.deepEqual(refused(true),[]);
 });
 
 test('a finished worker is retired with nothing started when the list, the pick or a STOP says so (T3577)',async t=>{
@@ -1277,7 +1277,7 @@ test('a worker whose recorded effort no longer fits its task is replaced by one 
   assert.equal(effort(), 'high');
 });
 
-for (const [work, needs] of [['tier-one work', 'tier-1'], ['ordinary work', null]]) for (const when of ['before ready', 'at the last look before the signal', 'after the signal'])
+for (const [work, needs] of [['tier-one work', 'tier-1'], ['ordinary work', null]]) for (const when of ['before ready', 'before the last look', 'after the last look', 'after the exit'])
   test(`a Fable advisor stored ${when} starts no successor on held ${work} (T6615)`, async t => {
     const { f, fake, io, log } = unstarted(t, fixture(t, false, { openTask: true }));
     asHuman(f, () => {
@@ -1293,16 +1293,25 @@ for (const [work, needs] of [['tier-one work', 'tier-1'], ['ordinary work', null
     await endWaiter();
     json(await ready());
     log.length = 0;
-    // The effort is logged once, between the first look at the plan and the last one.
-    const step = when === 'before ready' ? undefined : when === 'after the signal' ? entry => entry.step === 'signal' : entry => entry.event === 'effort', write = io.log;
-    let stored = !step;
-    io.log = entry => { write(entry); if (!stored && step(entry)) { stored = true; store(); } };
+    // The effort is logged between the first look at the plan and the last one; the signal just before the guard that sends it.
+    const step = { 'before the last look': entry => entry.event === 'effort', 'after the last look': entry => entry.step === 'signal' }[when], write = io.log;
+    let stored = when === 'before ready';
+    const once = () => { if (!stored) { stored = true; store(); } };
+    if (step) io.log = entry => { write(entry); if (step(entry)) once(); };
+    if (when === 'after the exit') io.look = (...args) => { if (log.some(entry => entry.step === 'signal')) once(); return lookAt(...args); };
     await successorRound(f.s, Date.now(), io);
     assert.ok(stored);
+    if (when === 'after the last look') {
+      // The guard refused with the predecessor untouched; the next round reads the new plan and refuses that.
+      assert.match(log.find(entry => entry.step === 'back to ready')?.reason ?? '', /What the successor would start with changed before signal/, JSON.stringify(log));
+      assert.equal(worker(f).pid, before.pid);
+      log.length = 0;
+      await successorRound(f.s, Date.now(), io);
+    }
     assert.ok(log.some(entry => /Fable does not advise/.test(entry.reason)), JSON.stringify(log));
     assert.equal(worker(f).generation, before.generation);
     assert.ok(!log.some(entry => ['spawned', 'released'].includes(entry.step)), JSON.stringify(log));
-    const signalled = when === 'after the signal';
+    const signalled = when === 'after the exit';
     assert.equal(log.some(entry => entry.step === 'signal'), signalled);
     // Refused at admission the predecessor is gone already: the role is blocked and says so, and nothing is started.
     assert.equal(blockedRole(f.s, 'builder'), signalled, JSON.stringify(log));

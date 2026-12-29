@@ -252,6 +252,10 @@ test('specialists, advisor, repeated models, and reserved routes', t => {
   assert.deepEqual(choices()[2].first, { model: 'sonnet', advisor: 'opus', usage: 'unknown' });
   setRole(s, 'second', { provider: 'claude', model: 'claude-opus-5-5' });
   assert.equal(choices()[3].alternate.model, 'opus');
+  // A final look is work for Opus, whoever wrote what it looks at: no authorship is asked.
+  one('Look', { ui: 'final-look', type: 'review', category: 'review', priority: 80 });
+  const look = choices()[0];
+  assert.deepEqual([look.first?.model, look.effort], ['opus', 'high'], look.reason);
 });
 
 test('new work respects provider holds and known headroom, with no route changes', t => {

@@ -265,7 +265,8 @@ const fits = (e: Entry, who: Who & { role: string }, f: Facts): boolean =>
   (!e.role || e.role === who.role) && (!e.family || e.family === who.family) && (!e.advisor || e.advisor === who.advisor_family) && (!e.when || holds(e.when, f, who.role));
 
 /** A new launch is checked with its planned effort. Live claims and verdicts use the generation's recorded effort. */
-export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who; starting?: boolean }
+/** `canStart`: for a choice of a fresh start, which other ready tasks could be started now; tier-1 among them goes first. */
+export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who; starting?: boolean; canStart?: (row: Row) => boolean }
 
 /** A running generation or a session: else the role is judged by its next start (T6615). */
 export const roleRuns = (s: Store, role: string): boolean => once(s, ['runs', role], () => !!s.get(`SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'
@@ -285,15 +286,17 @@ export function waitingTierOne(rows: Row[], role: string | undefined, eligible: 
     (!row.for_role || row.for_role === role) && eligible(row));
 }
 /** The ready tier-1 task this running role could take now: a list asks it for every tier-2 row, so once in a look. */
-const tierOneFor = (s: Store, role: string, starting: boolean): Row | undefined => once(s, ['tier-one', role, starting], () => waitingTierOne(readyRows(s).rows, role, candidate => {
-  // A role about to start has no session to claim with yet: only what its start would be asked counts.
-  if (starting) { if (candidate.for_kind && !slotOf(s, role, candidate.for_kind)) return false; }
-  else try { assertTakes(s, candidate, role); } catch (error) {
+const tierOneFor = (s: Store, role: string): Row | undefined => once(s, ['tier-one', role], () => waitingTierOne(readyRows(s).rows, role, candidate => {
+  try { assertTakes(s, candidate, role); } catch (error) {
     if (error instanceof AppError) return false;
     throw error;
   }
-  return !placementCheck(s, { act: 'take', role, task: candidate, starting }).some(finding => finding.level === 'refuse');
+  return !placementCheck(s, { act: 'take', role, task: candidate }).some(finding => finding.level === 'refuse');
 }));
+/** The one a fresh start of the role should take first. */
+const tierOneToStart = (s: Store, role: string, canStart: (row: Row) => boolean): Row | undefined => waitingTierOne(readyRows(s).rows, role, candidate =>
+  canStart(candidate) && (!candidate.for_kind || !!slotOf(s, role, candidate.for_kind)) &&
+  !placementCheck(s, { act: 'take', role, task: candidate, starting: true }).some(finding => finding.level === 'refuse'));
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : once(s, ['role', role], () => s.role(role)), out: Finding[] = [];
@@ -336,7 +339,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${(provider === 'gemini' ? me.model : me.family) ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
     }
     if (act === 'take' && !input.subject && me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2') {
-      const higher = tierOneFor(s, role, !!subject);
+      const higher = !subject ? tierOneFor(s, role) : input.canStart && tierOneToStart(s, role, input.canStart);
       // What is the role's already was given to it, by a start above all: only new work waits for tier-1.
       if (higher && !s.get('SELECT 1 FROM tasks WHERE workspace_id=? AND id=? AND owner=?', s.ws, task.id, role)) out.push({ level: 'refuse', rule: 'opus-priority', text: `Tier-1 task T${higher.id} is ready for ${role}` });
     }

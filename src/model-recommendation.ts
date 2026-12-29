@@ -40,13 +40,13 @@ export interface Recommendation {
 /** Advice for new work only. Never feed this back into pick, a role offer or the supervisor. */
 export function recommend(s: Store, task: Row, roles: Row[], settings: WorkspaceSettings, usage: Usage, now: number): Recommendation | undefined {
   if (!task.category || !task.size) return;
-  const review = task.category === 'review' || task.work_type === 'review';
+  // A final look is work of its own, not the read of a change (T6615).
+  const ui = isUiSpecialistWork(task.ui, task.work_type), review = !ui && (task.category === 'review' || task.work_type === 'review');
   const authors = review ? authorsOf(s, task) : [];
   const providers = new Set(authors.map(a => providerOfFamily(a.family)));
   const authorTiers = authors.map(a => modelTier(providerOfFamily(a.family) ?? null, a.family, a.advisor_family, a.model ?? null, a.effort ?? null));
   const category = review ? `review-${providers.values().next().value}` : task.category;
   const row = preference(category, task.size);
-  const ui = isUiSpecialistWork(task.ui, task.work_type);
   const effort = ui || review && isCritical(task) || task.needs === 'tier-1' ? 'high' : task.effort ?? row?.effort ?? 'medium';
   const result = (reason: string, choices: Choice[] = []): Recommendation => ({
     version: 3, first: choices[0] ?? null, alternate: choices[1] ?? null, effort,
@@ -55,9 +55,9 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
   if (review && (!row || providers.size !== 1 || authorTiers.includes(undefined) || authors.some(a => a.advisor_unknown || (a.advisor_family && !providerOfFamily(a.advisor_family))))) {
     return result('Wait for a verified review pairing. Authorship is missing, mixed or unknown.');
   }
-  if (!row) return;
+  if (!row && !ui) return;
   if (effort === 'low' && task.needs !== 'tier-2') return result('Explicit low effort conflicts with the medium minimum.');
-  let models: string[] = row.models, reason = `${category} ${task.size}`;
+  let models: string[] = row?.models ?? [], reason = `${category} ${task.size}`;
   if (isFableScope(task.scope)) {
     models = review ? [] : ['fable']; reason = `${task.scope} decision with a named assignment`;
   } else if (ui) {
@@ -74,7 +74,7 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
       if (used.has(role.name) || familyOf(role.model) !== model || role.provider !== providerOfFamily(model)) continue;
       const advisor = roleAdvisor(settings, role.name), family = familyOf(advisor);
       if ((advisor && !family) || (model === 'sonnet' && family !== 'opus')) continue;
-      const subject = startSubject(s, role.name, task, review && !ui);
+      const subject = startSubject(s, role.name, task, review);
       if (task.needs && !classesFor(role.provider, role.model, advisor, subject.effort).includes(task.needs) && !(review && isCritical(task))) continue;
       if (!ui && !task.needs?.startsWith('tier-') && !(review && isCritical(task)) && (task.effort || role.reasoning_effort) && role.reasoning_effort !== 'ultra' &&
           EFFORTS.indexOf(role.reasoning_effort) < EFFORTS.indexOf(effort)) continue;
@@ -83,7 +83,7 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
       if ([...sources].some(p => !p || providerHold(s, p, now))) continue;
       const states = [...sources].map(p => usage.find(u => u.provider === p)?.placement ?? 'unknown');
       if (states.some(state => state === 'out' || state === 'reserve')) continue;
-      if ((!review || ui) && placementCheck(s, { act: 'take', role: role.name, task, subject }).some(f => f.level === 'refuse')) continue;
+      if (!review && placementCheck(s, { act: 'take', role: role.name, task, subject }).some(f => f.level === 'refuse')) continue;
       if (review) {
         const tier = modelTier(role.provider, model, family, role.model, subject.effort);
         if (!tier || authors.some(a => a.role === role.name)) continue;
