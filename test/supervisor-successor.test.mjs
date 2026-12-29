@@ -2126,15 +2126,18 @@ for(const status of ['doing','review'])test('a hand-over cancelled between exit 
   assert.equal(f.s.get('SELECT released_at FROM checkout_bindings WHERE id=?',old.binding_id).released_at,null);
 });
 
-test('a hand-over cancelled before the signal leaves the ready worker alive for its ordinary replacement (T6682)',async t=>{
+for(const moment of ['before the last look','as the signal is logged'])test('a hand-over cancelled '+moment+' leaves the ready worker alive for its ordinary replacement (T6682)',async t=>{
   const run=await readyToTransfer(t),{f,io,fake,units,log,cancel,old}=run;
-  const look=io.look??lookAt;let cancelled=false;
-  io.look=(...args)=>{if(!cancelled&&worker(f)?.state==='retiring'){cancelled=true;cancel();}return look(...args);};
+  const look=io.look??lookAt,write=io.log;let cancelled=false;
+  const once=()=>{if(!cancelled){cancelled=true;cancel();}};
+  if(moment==='before the last look')io.look=(...args)=>{if(worker(f)?.state==='retiring')once();return look(...args);};
+  else io.log=entry=>{write(entry);if(entry.step==='signal')once();};
   await successorRound(f.s,Date.now(),io);
   assert.ok(cancelled,JSON.stringify(log));
   assert.equal(fake.termed(1),false,'no signal');
   assert.deepEqual([worker(f).state,worker(f).generation],['ready',old.generation],JSON.stringify(log));
-  delete io.look;
+  assert.equal(blockedRole(f.s,'builder'),false);
+  delete io.look;io.log=write;
   await successorRound(f.s,Date.now()+1000,io);
   assert.equal(worker(f).generation,old.generation+1,JSON.stringify(log));
   assert.equal(f.s.task(f.task.id).owner,'builder');
