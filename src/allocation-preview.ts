@@ -116,7 +116,7 @@ export function previewAllocation(s: AllocationSnapshot): Decision {
       (advisor !== null && (provider !== 'claude' || !['opus', 'sonnet'].includes(advisor))))
     return refuse('unsupported model, advisor or task class');
   if (tier && (task.ui === 'draft' || (task.ui === 'final-look' && task.workType === 'review')) && model !== 'astra') return refuse('UI drafts and final look are reserved for Astra');
-  if (task.scope === 'architecture' || task.scope === 'business') return refuse('Fable decisions require a named assignment');
+  if (task.scope === 'architecture' || task.scope === 'business') return refuse('Fable decisions need a named assignment');
   const prefix = advisor === null ? model : model + '-' + advisor;
   if (task.kind !== null && task.kind !== prefix + '-*') return refuse('preserve kind route');
   if (s.supervised >= 16 || s.policyRoles >= 32) return wait('enrollment limit');
