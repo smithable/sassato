@@ -30,7 +30,8 @@ import { activeStop } from './control.js';
 import { processObservation } from './attended.js';
 import { FixtureController, pendingStoppedRecovery, type FixtureLaunchSecret } from './fixture-controller.js';
 import { positivelyGone } from './supervisor-monitor.js';
-import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
+import { acquireSupervisorLock, requireSupervisorLease, type SupervisorLease } from './supervisor-locks.js';
+import { firstBusyJob } from './jobs.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
 import { assertRunsOn, codexReady, launchesOn, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
@@ -567,7 +568,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
   outcome('started', { worker_id: secret.worker_id, unit });
 }
 
-async function replace(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, controller: FixtureController, maintenance: SupervisorLease): Promise<void> {
+async function replace(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, controller: FixtureController, lock: SupervisorLease, maintenance: SupervisorLease): Promise<void> {
   if (holdActive(s) || installTransition(s, now)) return;
   const settings = workspaceSettings(s), w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)!;
   const drain = readyDrain(s, w);
@@ -629,7 +630,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
       // T3577: the next task and its start are asked for in the retirement's own transaction, so neither is lost between the two.
       const next: { asked?: ReturnType<typeof startNext> } = {};
       const reason = transferring ? 'Worker declared ready with a pending task handoff' : 'Worker declared ready after finishing its assignments';
-      retireHeld(s, role, reason, { log: io.log, units }, transferring ? 'handoff' : 'idle', () => {
+      retireHeld(s, role, reason, { log: io.log, units }, [lock, maintenance], transferring ? 'handoff' : 'idle', () => {
         next.asked = startNext(s, role, w.checkout_id as string, io.room, { worker_id: old.id, generation: old.generation });
       });
       if (next.asked) io.log({ event: 'actuation', role, step: next.asked.task ? 'next-start-asked' : 'no-next-start', ...next.asked });
@@ -668,7 +669,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
  * and the restart takes over, as a try. A protected job or a STOP stands down; anything else that fails blocks and tells.
  * Never a second generation beside a live one: nothing is started here.
  */
-async function endSilent(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, marker: string): Promise<void> {
+async function endSilent(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, marker: string, locks: readonly [SupervisorLease, SupervisorLease]): Promise<void> {
   const settings = workspaceSettings(s), w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
   if (!w || scopeMarker(w.id, w.generation) !== marker) return void io.log({ event: 'restart', role, step: 'stand-down', reason: 'the generation changed' });
   // What the silence is read from, taken before it is read: the role's last write and its last ping, compared again when
@@ -680,6 +681,8 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
   if (!still.silent) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `no longer silent: ${still.why}` });
   const held = heldLocks(io.locks, '/proc/locks', true);
   if (held.length) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `a protected job holds ${held.join(', ')}` });
+  const job = firstBusyJob(s);
+  if (job) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `Running or unknown job inventory (${job})` });
   const base = { role, worker_id: w.id, generation: w.generation };
   try {
     check(settings.stop_file !== null, 'A stop file must be configured before the supervisor signals anything', 4);
@@ -698,6 +701,8 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     // wrote nothing and its ping did not change since the silence was read: a retiring generation makes no write of its
     // own, so the tasks it holds and its cursor, taken here, are what the guard compares just before the signal.
     const frozen = s.tx(() => {
+      for (const lease of locks) requireSupervisorLease(lease, 'exclusive');
+      if (firstBusyJob(s)) return undefined;
       if (io.clock && (Date.now() - now >= PING_DEADLINE_MS || !silence(s, w, now, io).silent)) return undefined;
       if (Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND actor=?', s.ws, role)!.n) !== mark || pingNow() !== ping) return undefined;
       if (s.run("UPDATE managed_workers SET state='retiring',updated_at=? WHERE id=? AND generation=? AND state='running' AND pid=? AND process_start=?", new Date().toISOString(), w.id, w.generation, old.pid, old.process_start).changes !== 1) return undefined;
@@ -722,7 +727,7 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     // Gone now, its record still says retiring, which no later round reads as dead: the restart takes over here, under the
     // locks this round holds, as a try like any dead generation's.
     const ended = s.get('SELECT * FROM managed_workers WHERE id=? AND generation=?', w.id, w.generation);
-    if (ended) restartDead(s, ended, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+    if (ended) restartDead(s, ended, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) }, locks);
   } catch (error) {
     const reason = String((error as Error).message ?? error).slice(0, 1500);
     io.log({ event: 'restart', ...base, step: 'stand-down', reason });
@@ -758,9 +763,11 @@ function endedOnce(s: Store, w: Row, recovered = false): void {
  * and the restart takes over. The same process alive: back to running (a TERM it got still ends it, and the next round
  * finds it dead). Anything that cannot be read: blocked and told.
  */
-function finishCutEnding(s: Store, role: string, now: number, io: RoundIo, marker: string): void {
+function finishCutEnding(s: Store, role: string, now: number, io: RoundIo, marker: string, locks: readonly [SupervisorLease, SupervisorLease]): void {
   const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
   if (!w || scopeMarker(w.id, w.generation) !== marker || w.state !== 'retiring' || !openEnding(s, w)) return;
+  for (const lease of locks) requireSupervisorLease(lease, 'exclusive');
+  if (firstBusyJob(s)) return;
   const base = { role, worker_id: w.id, generation: w.generation };
   if (w.pid && w.process_start && positivelyGone(w.pid, w.process_start)) {
     // Its terminal holder outlives it by a moment: the next round, not a block.
@@ -768,7 +775,7 @@ function finishCutEnding(s: Store, role: string, now: number, io: RoundIo, marke
     if (holder && !positivelyGone(holder.pid, holder.start)) return void io.log({ event: 'restart', ...base, step: 'waiting', reason: 'the terminal holder has not ended yet' });
     endedOnce(s, w, true);
     io.log({ event: 'restart', ...base, step: 'ended-silent', recovered: true });
-    restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+    restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) }, locks);
   } else if (w.pid && processIdentity(w.pid as number) === w.process_start
     && s.tx(() => s.run("UPDATE managed_workers SET state='running',updated_at=? WHERE id=? AND generation=? AND state='retiring'", new Date().toISOString(), w.id, w.generation).changes === 1 && (s.event(RESTART, role, 'back-to-running', { ...base, reason: 'an ending cut off, the process alive' }), true))) {
     io.log({ event: 'restart', ...base, step: 'back to running', reason: 'an ending cut off, the process alive' });
@@ -857,14 +864,14 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     // A verified dead generation can complete a pending handoff. Ordinary restarts still require restart_roles.
     const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
     if (w && scopeMarker(w.id, w.generation) === found.marker && (hasPendingRetirementHandoff(s, w) || restartable(s, w)))
-      restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+      restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) }, [lock, maintenance]);
     else blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
   }
   else if (found?.kind === 'hung') blockHung(s, io, role, found.marker);
-  else if (found?.kind === 'silent') await endSilent(s, role, now, io, policy, found.marker);
-  else if (found?.kind === 'ending cut') finishCutEnding(s, role, now, io, found.marker);
+  else if (found?.kind === 'silent') await endSilent(s, role, now, io, policy, found.marker, [lock, maintenance]);
+  else if (found?.kind === 'ending cut') finishCutEnding(s, role, now, io, found.marker, [lock, maintenance]);
   else if (found) {
-    await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance, io, role), maintenance);
+    await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance, io, role), lock, maintenance);
   }
 });
 

@@ -12,6 +12,8 @@ import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { startNext, type Room } from './supervisor-next.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
+import { firstBusyJob } from './jobs.js';
+import type { SupervisorLease } from './supervisor-locks.js';
 import { inspectCheckout, isOwnedUnblockedOpenTask } from './checkouts.js';
 
 export const RESTART = 'supervisor-restart';
@@ -75,10 +77,12 @@ export interface RestartIo extends RetireIo { room?: Room; block(phase: string, 
  * round acts on it), or it waits for the gap, or the role holds nothing and its record is only retired, or the role is
  * blocked and the chain told: never two of them.
  */
-export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void {
+export function restartDead(s: Store, w: Row, now: number, io: RestartIo, locks: readonly [SupervisorLease, SupervisorLease]): void {
   const role = w.role as string, generation = w.generation as number, context = JSON.parse(w.context as string);
   const { tries, last, lived_ms } = triesOf(s, w);
   const base = { role, worker_id: w.id, generation };
+  const job = firstBusyJob(s);
+  if (job) return void io.log({ event: 'restart', ...base, step: 'stand-down', reason: `Running or unknown job inventory (${job})` });
   // Once per dead generation: a STOP or a refused retirement holds it here round after round.
   const resetDone = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='tries-reset' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? LIMIT 1", s.ws, RESTART, role, w.id, generation);
   if (lived_ms >= RESTART_RESET_MS && !resetDone) {
@@ -134,7 +138,7 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
     askStart(s, role, { task, checkout, by: 'restart', try: tries + 1, ...(ending?.action === 'ending-silent' ? { silent_record: ending.id } : {}) });
     s.event(RESTART, role, 'asked', { ...base, try: tries + 1, task, checkout, reason });
   };
-  try { retireHeld(s, role, reason, io, 'restart', ask); }
+  try { retireHeld(s, role, reason, io, locks, 'restart', ask); }
   catch (error) {
     const said = String((error as Error).message ?? error).slice(0, 1000);
     io.log({ event: 'restart', ...base, step: 'stand-down', reason: said });

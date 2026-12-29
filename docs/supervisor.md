@@ -1146,9 +1146,17 @@ STOP is also checked by its bootstrap because it is not atomic with SQLite.
 
 Busy checks cover gates, the configured merge lock, release steps and heavy jobs.
 Require positive idle evidence; absent configuration, errors or unknown results
-block retirement. Prevent races with a common maintenance flock: jobs hold shared
-mode for their whole duration; retirement takes
-exclusive mode nonblocking before final idle checks. Hold through retirement/startup,
+block retirement. Ordinary jobs hold the shared maintenance lock for their whole
+run. Detached jobs hold it through admission and record the reservation on the
+job row before running. A detached job is scoped only when the verified worker's
+checkout contains its working directory and its own systemd scope is running.
+The reservation protects the job's runner, owner and checkout. It does not sandbox
+the payload's filesystem access. Ordinary retirement, exit, replacement and first
+start may proceed while a live scoped job has a separate owner and checkout.
+Waiting jobs, unknown scopes or runners, and unresolved descendants block lifecycle
+work. Install, rebind, recovery and attended handover check the whole inventory.
+Lifecycle work takes the exclusive maintenance lock nonblocking before final idle
+checks and rechecks the inventory in the transaction. Hold through retirement/startup,
 release on blocked/stopped states while retaining the checkout reservation, and
 reacquire/recheck before any resumed retire, start or release, including after a
 block or controller crash. Until that exclusion
