@@ -133,7 +133,7 @@ export function layout(active, heading, content, at, shows = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(heading)} · Sassato</title><style>${styles}</style></head>
 <body><header><nav aria-label="Main"><strong>Sassato</strong>${link("/", "Now")}${link("/tasks?view=all", "All tasks")}${link("/history", "History")}</nav></header>
-<main><div class="heading"><h1>${escape(heading)}</h1>${at ? `<p class="subtle">Updated ${time(at)}</p>` : ""}</div>${parts}${shows.timeout ? slowRead(shows.timeout) : ""}${content}</main></body></html>`;
+<main><div class="heading"><h1>${escape(heading)}</h1>${at ? `<p class="subtle">Updated ${time(at)}</p>` : ""}</div>${parts}${content}</main></body></html>`;
 }
 
 function sessionCard(session) {
@@ -531,6 +531,6 @@ export function errorPage(active, off, shown) {
 
 /** The history when none of its parts may be read. `settings`: the command that allows each. */
 export function noHistoryPage(settings, shown) {
-  return layout("/history", "History", `<p class="lead">${shown?.timeout ? "Statistics and what was said are not switched on yet." : "No part of the history is switched on yet."} A human allows each:</p><ul class="rows">${settings.map(([path, command]) =>
+  return layout("/history", "History", `<p class="lead">${shown?.timedOut ? "Statistics and what was said are not switched on yet." : "No part of the history is switched on yet."} A human allows each:</p><ul class="rows">${settings.map(([path, command]) =>
     `<li><span>${history[path]}</span><code>${escape(command)}</code></li>`).join("")}</ul>`, undefined, shown);
 }

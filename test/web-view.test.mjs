@@ -218,16 +218,18 @@ test("a checkpoint timeout keeps the sessions visible and the next request retri
 test("a slow changes menu probe starts alongside the requested history read and can be retried", async () => {
   const probe = Promise.withResolvers();
   let called = 0, saidStarted = false;
-  const { render } = pages(async (...command) => {
-    if (command[0] === "changes-page") {
-      called++;
-      if (called === 1) return probe.promise;
-      return {};
-    }
+  const read = async (...command) => {
     assert.equal(command[0], "said");
     saidStarted = true;
     return { items: [], total: 0, page: 1, pages: 1, repeated: 0 };
-  });
+  };
+  read.short = async (...command) => {
+    assert.equal(command[0], "changes-page");
+    called++;
+    if (called === 1) return probe.promise;
+    return {};
+  };
+  const { render } = pages(read);
   const url = new URL("http://localhost/said");
   const pending = render(url);
   const startedBeforeProbeFinished = saidStarted;
@@ -236,7 +238,8 @@ test("a slow changes menu probe starts alongside the requested history read and 
   assert.ok(startedBeforeProbeFinished);
   assert.equal(first.status, 200);
   assert.match(first.body, /What was said/);
-  assert.match(first.body, /The <code>changes-page<\/code> read timed out/);
+  assert.match(first.body, /href="\/changes"/);
+  assert.doesNotMatch(first.body, /read timed out/);
   const next = await render(url);
   assert.equal(next.status, 200);
   assert.equal(called, 2);
@@ -245,11 +248,16 @@ test("a slow changes menu probe starts alongside the requested history read and 
 });
 
 test("a refused page keeps its permission help when the question lookup times out", async (t) => {
-  const port = await start(t, async (...command) => {
-    if (command[0] === "changes-page") return {};
-    if (command[0] === "pending-questions") throw new ReadTimeout(command);
+  const read = async (...command) => {
+    assert.equal(command[0], "stats-page");
     throw Object.assign(new Error("not allowed"), { code: 3 });
-  }, "human");
+  };
+  read.short = async (...command) => {
+    if (command[0] === "changes-page") return {};
+    assert.equal(command[0], "pending-questions");
+    throw new ReadTimeout(command);
+  };
+  const port = await start(t, read, "human");
   const result = await send(port, "/stats");
   assert.equal(result.status, 503);
   assert.match(result.text, /Not switched on yet/);

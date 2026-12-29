@@ -15,7 +15,7 @@ export class ReadTimeout extends Error {
 
 /** Reads as the viewer role, with the `sassato` on PATH or the program and first arguments given. */
 export function readSassato(workspace, [program, ...first] = ["sassato"], env = process.env, timeout = 30_000) {
-  return async (...command) => {
+  const reader = (limit) => async (...command) => {
     const stdout = await new Promise((resolve, reject) => {
       const child = execFile(program, [
         ...first, ...command, "--workspace", workspace, "--as", "web-viewer", "--json",
@@ -30,10 +30,11 @@ export function readSassato(workspace, [program, ...first] = ["sassato"], env = 
         // Close our pipes even if another process inherited them.
         child.stdout.destroy();
         child.stderr.destroy();
-      }, timeout);
+      }, limit);
     });
     return JSON.parse(stdout);
   };
+  return Object.assign(reader(timeout), { short: reader(Math.min(timeout, 3_000)) });
 }
 
 /**

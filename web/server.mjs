@@ -31,11 +31,12 @@ export function pages(read, human, prices, workspace, line) {
   const everySession = sessionCache(true);
   const tasks = cached(() => readTasks(read));
   const workers = sessionCache(false, ({ stuck }) => stuck);
+  const shortRead = read.short ?? read;
   // Whether the changes are set up, which only decides if the menu names them: the page itself asks at every request.
-  const changesOn = cached(() => readChanges(read, 1).then(
+  const changesOn = cached(() => readChanges(shortRead, 1).then(
     () => ({ changes: true }),
-    (error) => error instanceof ReadTimeout ? { timeout: error } : { changes: !refused(error) },
-  ), undefined, ({ timeout }) => !timeout);
+    (error) => error instanceof ReadTimeout ? { changes: true, timedOut: true } : { changes: !refused(error) },
+  ), undefined, ({ timedOut }) => !timedOut);
   async function nowView() {
     const off = {};
     const part = (name, load) => load.catch((error) => {
@@ -72,7 +73,7 @@ export function pages(read, human, prices, workspace, line) {
       }
     }
     const menu = await shown;
-    if (menu?.changes) {
+    if (menu?.changes && !menu.timedOut) {
       try {
         return await changesView(query);
       } catch (error) {
@@ -92,7 +93,7 @@ export function pages(read, human, prices, workspace, line) {
   // The open question that asks for a page's setting, when there is one and it may be read.
   async function asked(setting) {
     try {
-      const question = (await readQuestions(read, human)).value.find((item) => item.question?.includes(setting))?.id;
+      const question = (await readQuestions(shortRead, human)).value.find((item) => item.question?.includes(setting))?.id;
       return { question };
     } catch (error) {
       return error instanceof ReadTimeout ? { timeout: error } : {};
