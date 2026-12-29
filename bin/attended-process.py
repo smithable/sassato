@@ -290,6 +290,9 @@ def signal_guards(fd):
             raise RuntimeError('A placement rule began or ended before signal')
         if plan and connection.execute("SELECT 1 FROM events WHERE workspace_id=? AND id>? AND (entity IN ('workspace','rule') OR entity IN ('role','role-next') AND entity_id=? OR entity='task' AND entity_id=?) LIMIT 1", (guards['workspace'], plan['since'], role, plan['task'])).fetchone():
             raise RuntimeError('What the successor would start with changed before signal')
+        handoff = guards.get('handoff')
+        if handoff and connection.execute("SELECT 1 FROM events WHERE workspace_id=? AND id>? AND entity='task-handoff' AND entity_id=? LIMIT 1", (guards['workspace'], handoff['since'], handoff['task'])).fetchone():
+            raise RuntimeError('The pending handoff changed before signal')
         progress = connection.execute("SELECT id,detail FROM events WHERE workspace_id=? AND entity='notification-progress' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1", (guards['workspace'], guards['roles'][0])).fetchone()
         expected = guards['notification_progress']
         if not progress or 'E' + str(progress[0]) != expected['id']:

@@ -611,7 +611,8 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   const old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
   // T3133: the successor's effort, from the task the worker holds now; one the provider does not know refuses before the signal.
   const idle = !!idleRequest(s,w);
-  const transferring = hasPendingRetirementHandoff(s, w);
+  // A person may cancel the hand-over at any moment, so it is read again before the signal and in the retirement (T6682).
+  let transferring = hasPendingRetirementHandoff(s, w);
   const arrived = idle ? idleBlocker(s, w) : undefined;
   check(!arrived, `Work arrived after the idle handover request: ${arrived}`, 4);
   const planEffort = () => {
@@ -623,15 +624,17 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   };
   let effort = planEffort();
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
-  // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
-  if (supervised && !idle && !transferring) supervisedRuntime(s.path, old.id, old.generation + 1);
-  // T4624: before the signal, while the generation still runs: the successor's model and advisor, a stored change
-  // included, must be full ids, and its Claude Code must take the --effort it would be given.
-  if (supervised && !idle && !transferring) {
+  const startable = () => {
+    if (!supervised || idle || transferring) return;
+    // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
+    supervisedRuntime(s.path, old.id, old.generation + 1);
+    // T4624: before the signal, while the generation still runs: the successor's model and advisor, a stored change
+    // included, must be full ids, and its Claude Code must take the --effort it would be given.
     const problems = nextStartProblems(s, role);
     check(!problems.length, problems.join(' '), 4);
     verifySupervisedOptions(context.configuration, effort?.effort);
-  }
+  };
+  startable();
   const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
@@ -649,11 +652,14 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     // What the plan was read from may not change until the signal: the guard looks, with the write lock held.
     // The event first: a rule approved after it is refused by its event, and one before it is in the times read next.
     const planned = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws)!.n), until = Date.parse(nextRuleChange(s) ?? '');
+    check(hasPendingRetirementHandoff(s, w) === transferring, 'The pending handoff changed before the signal', 4);
     effort = planEffort();
     // T6554: read before the signal is logged; the guard takes no other job, and each of these only as it is here.
     const reads = idle ? readsJudged(s, role) : undefined, target = jobTarget(s, w), separate = target ? separateJobs(s, target) : [];
     const guarded = { ...w, signal_guards: {
       separate_jobs: separate, reads, ...(effort ? { plan: { since: planned, task: context.task_id, until: until || null } } : {}),
+      // T6682: a hand-over that is cancelled or asked for after this look decides which checks the plan needed.
+      handoff: { since: planned, task: context.task_id },
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
       idle_shutdown: idle, ready_event: readyEvent(s, w), task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,
@@ -675,11 +681,25 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
       // T3577: the next task and its start are asked for in the retirement's own transaction, so neither is lost between the two.
       const next: { asked?: ReturnType<typeof startNext> } = {};
       const reason = transferring ? 'Worker declared ready with a pending task handoff' : 'Worker declared ready after finishing its assignments';
-      retireHeld(s, role, reason, { log: io.log, units }, [lock, maintenance], transferring ? 'handoff' : 'idle', () => {
-        next.asked = startNext(s, role, w.checkout_id as string, io.room, { worker_id: old.id, generation: old.generation });
-      });
-      if (next.asked) io.log({ event: 'actuation', role, step: next.asked.task ? 'next-start-asked' : 'no-next-start', ...next.asked });
-      return;
+      let withdrawn = false;
+      try {
+        retireHeld(s, role, reason, { log: io.log, units }, [lock, maintenance], transferring ? 'handoff' : 'idle', (handoff) => {
+          withdrawn = transferring && !idle && !handoff;
+          check(!withdrawn, 'The pending handoff was cancelled before the retirement', 4);
+          next.asked = startNext(s, role, w.checkout_id as string, io.room, { worker_id: old.id, generation: old.generation });
+        });
+      } catch (error) { if (!withdrawn) throw error; }
+      if (!withdrawn) {
+        if (next.asked) io.log({ event: 'actuation', role, step: next.asked.task ? 'next-start-asked' : 'no-next-start', ...next.asked });
+        return;
+      }
+      // T6682: nothing was retired and the task is still the role's: it gets the successor it would have had without the
+      // hand-over, after the checks that were left out for one.
+      transferring = false;
+      io.log({ event: 'actuation', role, step: 'handoff-withdrawn', task: context.task_id, generation: old.generation });
+      effort = planEffort();
+      check(effort, 'No effort is planned for the successor', 4);
+      startable();
     }
     mustStillHold(s, role, now, io, context, old);
     const secret = await controller.startReplacement(drain.id, maintenance);
