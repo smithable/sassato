@@ -54,6 +54,7 @@ export const onOffer = (s: Store, row: Row, now: number): boolean => allOnOffer(
 function refusedTwice(s: Store, task: string, now: number): boolean {
   // T6687: read once for all tasks.
   return once(s, ['refused-twice', now, s.actor], () => {
+    const me = getSupervisorPolicy(s)?.controller_role ?? s.requireActor();
     const refused = s.all(`SELECT r.id,json_extract(q.detail,'$.task') task FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
     WHERE r.workspace_id=? AND r.entity=? AND r.action='refused' AND json_extract(q.detail,'$.by')=? AND r.created_at>=?
       AND r.id>coalesce((SELECT max(id) FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'),0)`,
@@ -61,7 +62,7 @@ function refusedTwice(s: Store, task: string, now: number): boolean {
     const tasks = [...new Set(refused.map((r) => String(r.task)))].filter((id) => of(id).length >= 2);
     if (!tasks.length) return new Set<string>();
     const changed = new Map(s.all("SELECT entity_id,max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id IN (SELECT value FROM json_each(?)) AND actor<>? GROUP BY entity_id",
-      s.ws, JSON.stringify(tasks), getSupervisorPolicy(s)?.controller_role ?? s.requireActor()).map((e) => [String(e.entity_id), Number(e.id)]));
+      s.ws, JSON.stringify(tasks), me).map((e) => [String(e.entity_id), Number(e.id)]));
     return new Set(tasks.filter((id) => of(id).filter((r) => Number(r.id) > (changed.get(id) ?? 0)).length >= 2));
   }).has(task);
 }

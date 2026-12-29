@@ -8,15 +8,20 @@ import { settingsNow, withSettings } from './workspace-settings.js';
  * (`look` is unset there), so an answer that no longer holds places nothing.
  */
 export type Answers = Map<string, unknown>;
-let look: { s: Store; ws: number; answers: Answers } | undefined;
+interface Look { s: Store; ws: number; answers: Answers }
+let look: Look | undefined;
+/** The look a memory was first used for: another store or workspace begins with an empty one. */
+const first = new WeakMap<Answers, Look>();
+const about = (l: Look | undefined, s: Store): l is Look => l?.s === s && l.ws === s.ws;
 /** Readings that write nothing, each question asked once: with no memory given, for this one call. */
 export function readOnce<T>(s: Store, read: () => T, answers: Answers = new Map()): T {
-  const before = look;
-  look = { s, ws: s.ws, answers };
+  const before = look, kept = first.has(answers) && !about(first.get(answers), s) ? new Map<string, unknown>() : answers;
+  look = { s, ws: s.ws, answers: kept };
+  first.set(kept, look);
   try { return withSettings(s, once(s, ['settings'], () => settingsNow(s)), read); } finally { look = before; }
 }
 /** T6687: a look holds for one store at one workspace; a question about another is read anew. */
-const within = (s: Store): Answers | undefined => look?.s === s && look.ws === s.ws ? look.answers : undefined;
+const within = (s: Store): Answers | undefined => about(look, s) ? look.answers : undefined;
 /** The same for a reading that may be part of a larger look: then it shares that one's answers. */
 export const inLook = <T>(s: Store, read: () => T): T => within(s) ? read() : readOnce(s, read);
 /** The question names everything its answer depends on beside the records, such as a time or a machine given. */

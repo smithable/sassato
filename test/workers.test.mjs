@@ -738,6 +738,10 @@ test('two readings in one look share no answer that a time, a machine, a check o
     f.s.use('team'); assert.equal(ask('again'), 'team');
   });
   assert.equal(ask('later'), 'later');
+  // A memory given is kept for the workspace it was first used for.
+  const kept = new Map(), given = (answer) => readOnce(f.s, () => plain(answer), kept);
+  assert.equal(given('team'), 'team'); assert.equal(given('again'), 'team');
+  f.s.use('other'); assert.equal(given('other'), 'other'); f.s.use('team'); assert.equal(given('back'), 'team');
 });
 
 test('what holds one ready task back is read for all of them and holds only that one, and the next look reads it anew (T6687)', (t) => {
