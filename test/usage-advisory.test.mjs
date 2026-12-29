@@ -262,6 +262,25 @@ test('a provider that is also a role is warned about, and a warning that cannot 
   assert.equal(mails('hassist').length, 2);
 });
 
+test('a pace warning that could not be sent is tried again on the same reading, and told once (T6740)', (t) => {
+  const { store } = fixture(t), hour = 60 * minute, logs = [];
+  setRole(store, 'hassist', { kind: 'agent' });
+  const round = (now, at, used_percent) => usageRound(store, now, entry => logs.push(entry), () => ({ sample: { provider: 'codex', at, windows: { weekly: {
+    provider: 'codex', window: 'weekly', used_percent, resets_at: (start + 48 * hour) / 1000, read_at: iso(at), source: 'fixture' } } } }), 'lead');
+  const count = (sql) => store.get(`SELECT count(*) AS n FROM ${sql}`).n;
+  round(start, start, 60);
+  const run = store.run;
+  store.run = function (sql, ...params) { if (/INSERT INTO messages/.test(sql)) throw Error('disk is full'); return run.call(this, sql, ...params); };
+  round(start + 2 * hour, start + 2 * hour, 80);
+  store.run = run;
+  assert.equal(logs.filter(l => /usage warning: disk is full/.test(l.error)).length, 1);
+  assert.equal(count("events WHERE entity='usage-pace'"), 0);
+  for (let i = 1; i < 4; i++) round(start + 2 * hour + i * minute, start + 2 * hour, 80);
+  assert.equal(count("messages WHERE body LIKE 'Usage of codex, weekly: 20%'||'%'"), 1);
+  assert.equal(count("events WHERE entity='usage-pace'"), 1);
+  assert.equal(count("events WHERE entity='usage-advisory'"), 2, 'the reading is kept once');
+});
+
 test('pace that lasts or lacks a known reset gives no advice, and a reset clears an alert', (t) => {
   const { store } = fixture(t);
   setRole(store, 'hassist', { kind: 'agent' });

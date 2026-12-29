@@ -173,14 +173,18 @@ export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: 
       }
     }
   }
-  for (const sample of samples) if (keepUsageSample(s, sample, now)) tell(() => {
-    const advice = usagePaceTransition(s, sample.provider, now);
-    if (advice === null) s.event('usage-pace', sample.provider, 'cleared', {});
-    if (!advice) return;
-    if (s.get("SELECT 1 FROM roles WHERE workspace_id=? AND name='hassist' AND viewer=0", s.ws)) {
-      const mail = send(s, ['hassist'], advice.text, { watcher: true });
-      log({ event: 'usage-pace-warned', provider: sample.provider, mail: mail.id });
-    }
-    s.event('usage-pace', sample.provider, 'warned', advice);
-  });
+  for (const sample of samples) {
+    keepUsageSample(s, sample, now);
+    // Also when this reading was kept before: a warning that could not be sent then is due still, and one that was is not told again.
+    tell(() => {
+      const advice = usagePaceTransition(s, sample.provider, now);
+      if (advice === null) s.event('usage-pace', sample.provider, 'cleared', {});
+      if (!advice) return;
+      if (s.get("SELECT 1 FROM roles WHERE workspace_id=? AND name='hassist' AND viewer=0", s.ws)) {
+        const mail = send(s, ['hassist'], advice.text, { watcher: true });
+        log({ event: 'usage-pace-warned', provider: sample.provider, mail: mail.id });
+      }
+      s.event('usage-pace', sample.provider, 'warned', advice);
+    });
+  }
 }
