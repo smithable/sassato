@@ -464,9 +464,9 @@ test('a ready task gets a fresh start of the first model with a free place, on t
   assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='role' AND action='updated' AND json_extract(detail,'$.by_workers') IS NOT NULL").n, 2, 'a model that is right already is not written again');
 });
 
-test('tier-one work that a rule keeps from an unnamed start holds back no tier-two work of the same slot (T6615)', (t) => {
+for (const [whom, clause] of [['an unnamed start', { allow: [{ role: 'opus-1' }] }], ['the slot', { deny: [{ role: 'opus-1' }] }]]) test(`tier-one work that a rule keeps from ${whom} holds back no tier-two work of the same slot (T6615)`, (t) => {
   const f = moved(t, `${NEW}=1`, ['opus-1']), middle = f.task('Tier two', { effort: 'high', priority: 9 }), top = f.task('Tier one', { needs: 'tier-1', priority: 1 });
-  const question = f.as('lead', () => proposeRule(f.s, 'placement.one-slot', JSON.stringify({ act: 'take', level: 'refuse', match: { needs: ['tier-1'] }, allow: [{ role: 'opus-1' }] }))).question_id;
+  const question = f.as('lead', () => proposeRule(f.s, 'placement.one-slot', JSON.stringify({ act: 'take', level: 'refuse', match: { needs: ['tier-1'] }, ...clause }))).question_id;
   const first = f.waits();
   assert.ok(first.some((x) => x.startsWith(`${middle} `) && x.includes(top)), first.join(' | '));
   answerQuestion(f.s, question, 'approve');
