@@ -50,6 +50,14 @@ function fixture(t) {
   return { s, as, wait, running, later, keys, doing, mail };
 }
 
+/** The SQL of one stall look. */
+function asked(s) {
+  const found = [], own = { all: s.all, get: s.get };
+  for (const op of ['all', 'get']) s[op] = function (sql, ...params) { found.push(sql); return own[op].call(this, sql, ...params); };
+  try { findStalls(s, Date.now()); } finally { delete s.all; delete s.get; }
+  return found;
+}
+
 test('a stall look reads mail and session ends once for all roles, and more ready tasks, mail and session ends ask no more (T6688)', (t) => {
   const f = fixture(t);
   f.doing('b', 'Held'); f.running('b'); f.running('c'); f.running('lead');
@@ -59,18 +67,28 @@ test('a stall look reads mail and session ends once for all roles, and more read
     f.as('lead', () => send(f.s, ['b'], 'About it', { task: id }));
     f.s.event('session', String(900 + i), 'ended', { role: i % 2 ? 'b' : 'lead' });
   } };
-  const asks = () => {
-    const found = [], own = { all: f.s.all, get: f.s.get };
-    for (const op of ['all', 'get']) f.s[op] = function (sql, ...params) { found.push(sql); return own[op].call(this, sql, ...params); };
-    try { findStalls(f.s, Date.now()); } finally { delete f.s.all; delete f.s.get; }
-    return found;
-  };
-  add(20); f.later(30); const few = asks(); add(40); f.later(30); const many = asks();
+  add(20); f.later(30); const few = asked(f.s); add(40); f.later(30); const many = asked(f.s);
   assert.equal(many.length, few.length);
   assert.equal(many.filter((sql) => /entity='session' AND action IN/.test(sql)).length, 1, 'the session ends of all roles are read once');
   assert.equal(many.filter((sql) => /FROM messages WHERE workspace_id=\? AND task_id/.test(sql)).length, 1, 'and so is the mail about all doing tasks');
   const released = many.find((sql) => /action='released'/.test(sql));
   assert.match(f.s.all(`EXPLAIN QUERY PLAN ${released}`, f.s.ws, '["T1"]', 'c', '2026').map((r) => r.detail).join(' | '), /event_entity \(workspace_id=\? AND entity=\? AND entity_id=\?\)/);
+});
+
+test('roles that wrote nothing for long share one walk back through the log, and their last write counts from when it was (T6688)', (t) => {
+  const f = fixture(t);
+  for (const role of ['b', 'c']) { f.as('lead', () => addTask(f.s, { title: `For ${role}`, forRole: role })); f.running(role); }
+  f.later(3);
+  f.as('b', () => send(f.s, ['lead'], 'My last write')); f.as('c', () => send(f.s, ['lead'], 'Mine'));
+  // What another role wrote since, and what c only read and renewed: no write of its own.
+  f.s.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+    INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) SELECT ${f.s.ws},'task','T1',CASE i%3 WHEN 0 THEN 'c' ELSE 'a' END,CASE i%3 WHEN 0 THEN 'renewed' ELSE 'note' END,'{}','${new Date().toISOString()}' FROM n`);
+  const idle = () => f.keys().filter((key) => key.startsWith('idle:'));
+  f.later(1); assert.deepEqual(idle(), [], 'three hours ready, one hour since the last write');
+  f.later(1); assert.deepEqual(idle(), ['idle:b', 'idle:c']);
+  // Steps of 2000, 4000 and 8000 events reach the start of the log; one walk for each role would be six.
+  assert.equal(asked(f.s).filter((sql) => /GROUP BY actor/.test(sql)).length, 3);
+  f.as('c', () => send(f.s, ['lead'], 'Back')); assert.deepEqual(idle(), ['idle:b']);
 });
 
 test('a doing task with no write for the stall time is found, counting only the time its owner ran', (t) => {
