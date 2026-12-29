@@ -1,8 +1,6 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { promisify } from "node:util";
 
-const exec = promisify(execFile);
 const roleName = /^[a-z][a-z0-9_-]*$/i;
 /** Sassato's exit code for a caller that may not do what it asked. */
 export const refused = (error) => error?.code === 3;
@@ -18,16 +16,25 @@ export class ReadTimeout extends Error {
 /** Reads as the viewer role, with the `sassato` on PATH or the program and first arguments given. */
 export function readSassato(workspace, [program, ...first] = ["sassato"], env = process.env, timeout = 30_000) {
   return async (...command) => {
-    try {
-      const { stdout } = await exec(program, [
+    const stdout = await new Promise((resolve, reject) => {
+      let timedOut = false;
+      const child = execFile(program, [
         ...first, ...command, "--workspace", workspace, "--as", "web-viewer", "--json",
-      ], { timeout, maxBuffer: 8 * 1024 * 1024, encoding: "utf8", env });
-      return JSON.parse(stdout);
-    } catch (error) {
-      // execFile marks a child it terminated at the deadline as killed, with no exit code.
-      if (error.killed && error.code === null && error.signal === "SIGTERM") throw new ReadTimeout(command);
-      throw error;
-    }
+      ], { killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024, encoding: "utf8", env }, (error, output) => {
+        clearTimeout(deadline);
+        if (timedOut) reject(new ReadTimeout(command));
+        else if (error) reject(error);
+        else resolve(output);
+      });
+      const deadline = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+        // Close our pipes even if another process inherited them.
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, timeout);
+    });
+    return JSON.parse(stdout);
   };
 }
 

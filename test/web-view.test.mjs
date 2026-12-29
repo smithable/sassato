@@ -151,23 +151,28 @@ test("a failed CLI read shows a safe error and can be retried", async (t) => {
   assert.equal((await send(port, "/sessions")).status, 200);
 });
 
-test("a read stopped by its deadline names the read without exposing CLI diagnostics", async (t) => {
-  const script = 'console.error("private diagnostic"); setInterval(() => {}, 1_000);';
-  const read = readSassato("team", [process.execPath, "-e", script, "--"], process.env, 1_000);
-  let stalled;
-  const port = await start(t, (command, ...args) => {
-    if (command === "supervise") return stalled ??= read(command, ...args);
-    return { items: [{ id: "T1", title: "Work still visible", status: "doing" }] };
+for (const [description, onTerm] of [
+  ["ignores SIGTERM", "() => {}"],
+  ["exits like a permission refusal on SIGTERM", "() => process.exit(3)"],
+]) {
+  test(`a timed-out read names the command when the child ${description}`, async (t) => {
+    const script = `process.on("SIGTERM", ${onTerm}); console.error("private diagnostic"); setInterval(() => {}, 1_000);`;
+    const read = readSassato("team", [process.execPath, "-e", script, "--"], process.env, 1_000);
+    let stalled;
+    const port = await start(t, (command, ...args) => {
+      if (command === "supervise") return stalled ??= read(command, ...args);
+      return { items: [{ id: "T1", title: "Work still visible", status: "doing" }] };
+    });
+    const [sessions, now] = await Promise.all([send(port, "/sessions"), send(port, "/")]);
+    assert.equal(sessions.status, 503);
+    assert.equal(now.status, 200);
+    assert.match(now.text, /Work still visible/);
+    for (const { text } of [sessions, now]) {
+      assert.match(text, /The computer is responding slowly[.] The <code>supervise status<\/code> read timed out/);
+      assert.doesNotMatch(text, /private diagnostic|Sassato unavailable|Not switched on yet/);
+    }
   });
-  const [sessions, now] = await Promise.all([send(port, "/sessions"), send(port, "/")]);
-  assert.equal(sessions.status, 503);
-  assert.equal(now.status, 200);
-  assert.match(now.text, /Work still visible/);
-  for (const { text } of [sessions, now]) {
-    assert.match(text, /The computer is responding slowly[.] The <code>supervise status<\/code> read timed out/);
-    assert.doesNotMatch(text, /private diagnostic|Sassato unavailable/);
-  }
-});
+}
 
 const said = (id, fields = {}) => ({ id, said_at: stamp, by: "human", to: "helper", state: "kept", text: `Words ${id}`, question: false, reply: "none", replies: [], unanswered: null, led_to: [], open: false, ...fields });
 
