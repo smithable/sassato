@@ -95,8 +95,9 @@ function finalizeRetirementHandoff(s: Store, worker: Row): RetiredHandoff | unde
   const asked = reassigned(s, worker, task);
   if (asked) {
     check(!activeStop(s, [worker.role, s.requireActor()]), 'A STOP came while the generation was looked at', 4);
-    const open = pendingBoundHandoffEvents(s, task), brief = s.get('SELECT id FROM task_briefs WHERE workspace_id=? AND task_id=? AND role=? AND binding_id=? ORDER BY rowid DESC LIMIT 1', s.ws, Number(task.slice(1)), worker.role, worker.binding_id);
-    const after = settleReassign(s, s.task(task), { retired_generation: worker.generation, worker_id: worker.id, note: brief ? `Handed over by ${worker.role} in brief ${brief.id}` : `${worker.role}'s session is gone without a hand-over` })!;
+    // This generation's own brief, written with its ready: an earlier one's on the same checkout is no hand-over of this one.
+    const open = pendingBoundHandoffEvents(s, task), brief = s.get('SELECT brief_id id FROM managed_transitions WHERE worker_id=? AND generation=? AND idempotency_key=?', worker.id, worker.generation, `ready-${worker.generation}`);
+    const after = settleReassign(s, s.task(task), { retired_generation: worker.generation, worker_id: worker.id, note: brief?.id ? `Handed over by ${worker.role} in brief ${brief.id}` : `${worker.role}'s session is gone without a hand-over` })!;
     for (const prior of open) s.event('task-handoff', task, 'superseded', { pending_event: `E${prior.id}`, superseded_by: `E${asked.event}` });
     return { task, to: after.for_role ?? after.for_kind ?? 'any worker' };
   }

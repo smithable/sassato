@@ -10,6 +10,7 @@ import { providerOfFamily } from './model-needs.js';
 import { doesTask, familyOf, isCritical, placementCheck } from './placement.js';
 import type { Row, Store } from './storage.js';
 import { bound, startAskedFor } from './supervisor-placement.js';
+import { askerRoles } from './supervisor-policy.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { MARK_EFFORTS, meets, mustOf, parseMust } from './task-levels.js';
 import { blocking, change, human, kindWork, NOW, notify, nowRule, pendingHandoff, placed, placedKind, priorityValue, taskId, taskView, terminal, workOnly } from './tasks.js';
@@ -112,8 +113,8 @@ export function reassign(s: Store, task: string, options: ReassignOptions): Row 
     const event = s.event('task', id, 'reassign-asked', { from: holder, to: free.for_role, kind: free.for_kind, marks: patch, reason, waits: why });
     // Not a new version: the one who holds it goes on with the version it knows until it hands over.
     s.run('UPDATE tasks SET reassign_event=? WHERE workspace_id=? AND id=?', event, s.ws, row.id);
-    if (holder) tellHolder(s, row, holder, free.for_role ?? free.for_kind ?? 'another worker', reason);
-    return { ...taskView(s.task(task)), reassigned: `waits: ${why}` };
+    const more = holder && tellHolder(s, row, holder, free.for_role ?? free.for_kind ?? 'another worker', reason);
+    return { ...taskView(s.task(task)), reassigned: `waits: ${why}${more ? `. ${more}` : ''}` };
   });
 }
 
@@ -131,16 +132,20 @@ function move(s: Store, row: Row, to: Pick<Asked, 'from' | 'to' | 'kind' | 'mark
   return after;
 }
 
-/** A session started for the task ends with it, by the ordinary hand-over request; any other is asked to release it. */
-function tellHolder(s: Store, row: Row, holder: string, to: string, reason: string): void {
+/** A session started for the task ends with it, by the ordinary hand-over request; any other is asked to release it. Answers
+ * with what the one who asks must still do: a role that may not ask for a hand-over still reassigns. */
+function tellHolder(s: Store, row: Row, holder: string, to: string, reason: string): string | undefined {
   const id = taskId(row), safe = 'Stop at the next safe point, never inside a merge, a gate or an install, then commit and push.';
   const w = s.get("SELECT context FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, holder);
-  if (!w && sessionsGone(s, holder)) return;
+  if (!w && sessionsGone(s, holder)) return undefined;
   const other = s.get("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND id<>? AND status IN ('doing','review') LIMIT 1", s.ws, holder, row.id);
   if (w && bound(s, row) && JSON.parse(String(w.context)).task_id === id) {
-    if (!other) send(s, [holder], `${id} goes to ${to}: ${reason}\n${safe} Then hand over as your start prompt says; ${id} changes hands when your session has ended.`, { task: id, handover: true, seenSession: true });
-    else send(s, [holder], `${id} goes to ${to}: ${reason}\nDo no more on it: commit and push what you have, and note where it stands (sassato note ${id} NOTE). It changes hands when your session ends; go on with T${other.id}.`, { task: id, urgent: true });
+    const askers = askerRoles(s, holder), may = askers.includes(s.requireActor());
+    if (!other && may) send(s, [holder], `${id} goes to ${to}: ${reason}\n${safe} Then hand over as your start prompt says; ${id} changes hands when your session has ended.`, { task: id, handover: true, seenSession: true });
+    else send(s, [holder], `${id} goes to ${to}: ${reason}\nDo no more on it: commit and push what you have, and note where it stands (sassato note ${id} NOTE). It changes hands when your session ends${other ? `; go on with T${other.id}` : ''}.`, { task: id, urgent: true });
+    if (!other && !may) return `Its session ends only when it is asked to hand over, by ${askers.join(' or ')}: sassato send ${holder} --handover TEXT --re ${id}`;
   } else send(s, [holder], `${id} goes to ${to}: ${reason}\n${safe} Then give it up with your hand-over note: sassato release ${id} NOTE (what is done, the branch and commit, the next step).`, { task: id, urgent: true });
+  return undefined;
 }
 
 /** A waiting reassignment takes effect: at the holder's release, at a proved retirement, or when nobody works on the task any more. */
