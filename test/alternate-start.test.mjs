@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { bindCheckout } from '../dist/checkouts.js';
 import { processIdentity, registerSession, setRole } from '../dist/coordination.js';
 import { assertNoOrdinaryLauncher, launchLockPath } from '../dist/launch-admission.js';
@@ -37,7 +39,7 @@ function setup(t) {
   function write(value) { writeFileSync(file, JSON.stringify(value)); }
   write(profile);
   t.after(() => assert.equal(existsSync(called), false, 'An offline check ran the provider'));
-  return { ...f, stop, profile, provider, run, preview, write };
+  return { ...f, stop, profile, provider, run, preview, write, env, file };
 }
 
 function passed(result) {
@@ -168,4 +170,54 @@ test('the current-session interface verifies the reconciled process, session and
   refused(f.preview(), /managed generation/);
   f.s.run('UPDATE checkout_bindings SET provider_session_id=? WHERE id=?', randomUUID(), binding.id);
   refused(inspect(), /checkout binding differs/);
+});
+
+/** Starts a check whose first Git call waits, lets `meanwhile` happen while it does, and gives the check's answer. */
+async function during(f, meanwhile, digest) {
+  const probing = join(f.dir, 'probing'), go = join(f.dir, 'go');
+  for (const path of [probing, go]) if (existsSync(path)) unlinkSync(path);
+  const git = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(join(f.dir, 'git'), `#!/bin/sh\nif [ ! -e '${go}' ]; then touch '${probing}'; while [ ! -e '${go}' ]; do sleep 0.02; done; fi\nexec '${git}' "$@"\n`, { mode: 0o700 });
+  const child = spawn(process.execPath, [cli, 'supervise', 'alternate-check', '--file', f.file, '--as', 'human', '--workspace', 'demo', '--db', f.db, '--json',
+    ...(digest ? ['--profile-digest', digest] : [])],
+    { env: f.env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const out = { stdout: '', stderr: '' };
+  for (const key of ['stdout', 'stderr']) child[key].on('data', part => { out[key] += part; });
+  const closed = once(child, 'close');
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(probing)) { assert.equal(child.exitCode, null, out.stderr); assert.ok(Date.now() < deadline, 'Git was not asked'); await delay(10); }
+    meanwhile();
+  } finally { writeFileSync(go, ''); }
+  const [status] = await closed;
+  return { status, ...out };
+}
+
+test('a slow probe holds no writer lock, and the launch lock stays (T6683)', async t => {
+  const f = setup(t), other = new DatabaseSync(f.db, { timeout: 0 });
+  t.after(() => other.close());
+  const answer = passed(await during(f, () => {
+    other.exec('BEGIN IMMEDIATE'); other.exec('ROLLBACK');
+    assert.throws(() => assertNoOrdinaryLauncher(f.s, f.role), /pending ordinary launcher/);
+  }));
+  assert.deepEqual(answer, passed(f.preview(answer.configuration_digest)));
+  assert.equal(existsSync(launchLockPath(f.s, f.role)), false);
+});
+
+test('another codex on PATH during the probe is the one the digest is made of (T6683)', async t => {
+  const f = setup(t), digest = passed(f.preview()).configuration_digest;
+  refused(await during(f, () => { unlinkSync(f.provider); writeFileSync(f.provider, '#!/bin/sh\nexit 98\n', { mode: 0o700 }); }, digest), /configuration changed after review/);
+});
+
+const changes = {
+  'STOP': [f => writeFileSync(f.stop, ''), /STOP/],
+  'a new task version': [f => f.s.run('UPDATE tasks SET version=version+1 WHERE id=?', Number(f.task.id.slice(1))), /task, owner or version changed/],
+  'a registered session': [f => { const at = new Date().toISOString(); f.s.run('INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,?,?,?,?)', f.s.ws, f.role, 'claude', at, at); }, /live or uncertain registered session/],
+  'another working folder': [f => { mkdirSync(join(f.root, 'inner')); setRole(f.s, f.role, { working_dir: join(f.root, 'inner') }); }, /role or checkout changed during the check/],
+  'a removed launch lock': [f => unlinkSync(launchLockPath(f.s, f.role)), /launch lock was removed or replaced/],
+};
+for (const [what, [change, reason]] of Object.entries(changes)) test(`${what} during the probe refuses the check (T6683)`, async t => {
+  const f = setup(t);
+  refused(await during(f, () => change(f)), reason);
+  assert.equal(existsSync(launchLockPath(f.s, f.role)), false);
 });

@@ -21,10 +21,16 @@ export function coordinationIdentity(file: string): string {
 
 export interface InstalledSassato { root: string; commit: string; build: string; coordination?: string }
 
-export function installedSassato(): InstalledSassato {
+/** Where the installed package stands. It asks npm, which can take seconds: never inside a transaction. */
+export function installedPackage(): string {
   const prefix = execFileSync('npm', ['prefix', '-g'], { encoding: 'utf8', env: installerEnvironment(), timeout: 5000 }).trim();
   check(isAbsolute(prefix), 'Cannot identify the installed Sassato package', 4);
-  const root = realpathSync(join(prefix, 'lib/node_modules/sassato'));
+  return join(prefix, 'lib/node_modules/sassato');
+}
+
+/** The build that stands there now, from its own small files. */
+export function readInstalled(path: string): InstalledSassato {
+  const root = realpathSync(path);
   const commit = readFileSync(join(root, 'INSTALLED_COMMIT'), 'utf8').trim();
   const info = JSON.parse(readFileSync(join(root, 'dist/build-info.json'), 'utf8'));
   check(INSTALL_COMMIT.test(commit) && typeof info.build === 'string' && INSTALL_BUILD.test(info.build),
@@ -34,4 +40,8 @@ export function installedSassato(): InstalledSassato {
   const coordination = registered?.isFile() && registered.size <= 65 ? readFileSync(marker,'utf8').trim() : undefined;
   check(coordination === undefined || /^[a-f0-9]{64}$/.test(coordination),'Installed coordination identity is invalid',4);
   return { root, commit, build: info.build, coordination };
+}
+
+export function installedSassato(): InstalledSassato {
+  return readInstalled(installedPackage());
 }
