@@ -15,6 +15,7 @@ import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck, roleClasses } from './placement.js';
 import { isModelTier } from './model-needs.js';
 import { coordinators, nudgeChain, underWorkers, workspaceSettings } from './workspace-settings.js';
+import { configuredCheckout } from './supervisor-checkout.js';
 
 /** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
 export const SAME_FILES_MS = 8 * 3_600_000;
@@ -92,6 +93,9 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
     if (held) return { reason: holdReason(held) };
     const full = noPlace(s, role);
     if (full) return { reason: full };
+    const configured = configuredCheckout(s, role, checkout);
+    if (!configured) return { reason: `no unique registered checkout matches ${role}'s configured start folder` };
+    checkout = configured;
     startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); });
     // Work that came for the role after the last guard goes first: there is no session left to see it.
     const arrived = s.get(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?)) AND t.status NOT IN ('done','dropped') AND ${TASK_DUE_SQL} ORDER BY t.priority DESC,t.id LIMIT 1`, s.ws, role, role, instantNow());
@@ -103,6 +107,7 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
       if (!lines[0]) return { reason: none };
       row = s.task(lines[0].task); reason = lines[0].why;
     }
+    if (configuredCheckout(s, role, checkout) !== checkout) return { reason: `${role}'s configured checkout changed during start selection` };
   } catch (error) { return { reason: String((error as Error).message ?? error).slice(0, 1000) }; }
   const task = `T${row.id}`;
   if (row.for_kind && !row.owner) {

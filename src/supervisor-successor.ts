@@ -429,7 +429,7 @@ export function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, 
     if (action === 'refused' && !detail.transition) returnPicked(s, role, asked, String(detail.reason ?? 'no reason'));
     return action === 'started' && open?.id === asked.id ? open : undefined;
   });
-  io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
+  io.log({ event: 'actuation', role, step: `start-${action}`, checkout: asked.checkout, ...detail });
   if (report) {
     try { reportSilentRestart(s, role, report); }
     catch (error) {
@@ -457,7 +457,7 @@ function closeStale(s: Store, role: string, now: number, io: RoundIo): void {
     const made = intentOf(s, role, asked);
     const reason = !made ? tooOld(asked, now) ? TOO_OLD : undefined : blockedRole(s, role) ? 'it was cut off; the role is blocked' : undefined;
     if (!reason) return;
-    const detail = { reason, ...(made ? { transition: made.id } : {}) };
+    const detail = { reason, checkout: asked.checkout, ...(made ? { transition: made.id } : {}) };
     s.event(START, role, 'refused', { request: asked.id, ...detail });
     if (!made) returnPicked(s, role, asked, reason);
     return detail;

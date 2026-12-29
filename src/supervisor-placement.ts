@@ -7,7 +7,7 @@
 // transaction.
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
-import { CHECKOUT_REBIND } from './checkouts.js';
+import { freshCheckout } from './supervisor-checkout.js';
 import { send } from './coordination.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { placementCheck, roleClasses } from './placement.js';
@@ -135,19 +135,6 @@ const saidWait = (s: Store, task: string, version: number, reason: string): bool
   !!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='waiting'
     AND json_extract(detail,'$.version')=? AND json_extract(detail,'$.reason')=? LIMIT 1`, s.ws, PLACEMENT, task, version, reason);
 
-/** The checkout the role's last generation worked in: a fresh start goes back to it. */
-export function lastCheckout(s: Store, role: string): string | undefined {
-  const e = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired' ORDER BY id DESC LIMIT 1", s.ws, role);
-  if (!e) return;
-  const id = JSON.parse(e.detail).checkout_id;
-  if (typeof id !== 'string') return;
-  const rebound = s.get(`SELECT json_extract(detail,'$.checkout') AS checkout FROM events
-    WHERE workspace_id=? AND entity=? AND entity_id=? AND action='rebound' AND id>?
-      AND json_extract(detail,'$.retirement')=? AND json_extract(detail,'$.previous_checkout')=?
-    ORDER BY id DESC LIMIT 1`, s.ws, CHECKOUT_REBIND, role, e.id, e.id, id);
-  return rebound?.checkout ?? id;
-}
-
 interface Plan { outcome: Outcome; reason: string; role?: string; worker?: Row; evidence?: Row; checkout?: string; /** T4240: work for this kind */ kind?: string; until?: number }
 
 /** One task's plan, read only. */
@@ -180,7 +167,11 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
     // T4268: no third request after two the start refused, until the task or the role changes or a day passes.
     if (refusedStarts(s, `T${row.id}`, role, now) >= 2) { reasons.push(`a fresh start of ${role} for it was refused twice`); continue; }
     const no = fresh(role, `T${row.id}`);
-    if (!no) return { outcome: 'fresh-start', reason: 'no live context; a fresh generation', role, checkout: lastCheckout(s, role) };
+    if (!no) {
+      const checkout = freshCheckout(s, role);
+      if (checkout) return { outcome: 'fresh-start', reason: 'no live context; a fresh generation', role, checkout };
+      reasons.push(`${role}'s configured checkout could not be rechecked`); continue;
+    }
     reasons.push(no);
   }
   return { outcome: 'waiting', reason: reasons.join('; ') };
@@ -312,7 +303,11 @@ function planKind(s: Store, row: Row, now: number, round: Round, start: (role: s
     if (failedHolds(s, task, role, now) >= 2) { reasons.push(`${role} was started for it twice and did not take it`); continue; }
     if (refusedStarts(s, task, role, now) >= 2) { reasons.push(`a fresh start of ${role} for it was refused twice`); continue; }
     const no = start(role, row);
-    if (!no) return { outcome: 'fresh-start', reason: `a fresh ${kind} slot`, role, checkout: lastCheckout(s, role), kind };
+    if (!no) {
+      const checkout = freshCheckout(s, role);
+      if (checkout) return { outcome: 'fresh-start', reason: `a fresh ${kind} slot`, role, checkout, kind };
+      reasons.push(`${role}'s configured checkout could not be rechecked`); continue;
+    }
     reasons.push(no);
   }
   if (!fits.some((r) => startRoles(s).includes(r))) reasons.push(`no fitting slot of ${kind} is in placement_start_roles`);
@@ -362,6 +357,7 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan | undefined, re
     if (current.version !== row.version) return undefined;
     // A start asked for this task since the read is that start's to finish.
     if (startAskedFor(s, `T${row.id}`)) return undefined;
+    if (plan.outcome === 'fresh-start' && (!plan.role || !plan.checkout || startBlock(s, plan.role, plan.checkout))) return undefined;
     // Still ready: a dependency reopened or a blocker added since the read changes no version of this task.
     if (ready && !readyRows(s).rows.some((r) => r.id === row.id)) return undefined;
     const now = again();
@@ -417,7 +413,7 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan | undefined, re
 
 /** Why the role may not be started now, before room: the policy, its list and limit (every unanswered start counts), the
  * checkout and startable. Undefined when it may. */
-export function startBlock(s: Store, role: string): string | undefined {
+export function startBlock(s: Store, role: string, expectedCheckout?: string, checked?: (checkout: string) => void): string | undefined {
   const policy = getSupervisorPolicy(s);
   if (!policy) return 'there is no supervisor policy';
   if (!policy.worker_roles.includes(role)) return `${role} is not in the policy's worker_roles`;
@@ -426,13 +422,17 @@ export function startBlock(s: Store, role: string): string | undefined {
   // Every start asked for and not answered counts, whoever asked for it.
   const full = noPlace(s, role);
   if (full) return full;
-  const checkout = lastCheckout(s, role);
-  if (!checkout) return `no checkout is known for ${role}`;
+  const checkout = freshCheckout(s, role);
+  if (!checkout) return s.role(role).working_dir
+    ? `no unique registered checkout matches ${role}'s configured start folder, or no verified retirement exists; register the checkout and verify retirement`
+    : `no checkout is known for ${role}`;
+  if (expectedCheckout && checkout !== expectedCheckout) return `${role}'s configured checkout changed during start selection`;
   // T4268: the launch's own reservation check (supervisor-check's checkout-reservation), which startable does not make.
   if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
     || s.get('SELECT 1 FROM managed_workers WHERE checkout_id=?', checkout)) return `${role}'s checkout is bound or reserved by a launch`;
   try { startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); }); }
   catch (error) { return `${role} cannot be started: ${String((error as Error).message ?? error).slice(0, 300)}`; }
+  checked?.(checkout);
   return undefined;
 }
 
