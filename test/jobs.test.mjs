@@ -312,6 +312,34 @@ test('T6541 a fatal sample failure stops a real disposable user scope', { timeou
   assert.throws(() => process.kill(Number(readFileSync(base + '.child', 'utf8')), 0), { code: 'ESRCH' });
 });
 
+test('T6554 a job whose scope systemd refuses never runs its command', { timeout: 60000 }, async t => {
+  // The test run drops the runtime directory that finds the user manager; the job gets a process of its own, with it.
+  const env = { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}` };
+  delete env.SASSATO_JOB_SCOPE;
+  if (spawnSync('systemd-run', ['--user', '--scope', '-q', 'true'], { env }).status !== 0) return t.skip('user scopes are unavailable');
+  const f = fixture(t), s = f.store('a'), id = ask(s, 'other', f.m(16000)), marker = f.db + '.ran';
+  s.run("UPDATE jobs SET status='running' WHERE id=?", id);
+  // Another process has the unit's name, so the real systemd-run refuses the scope.
+  const runner = `
+    const { spawn, spawnSync } = await import('node:child_process');
+    const { Store } = await import(${JSON.stringify(resolve('dist/storage.js'))}), { runStartedJob } = await import(${JSON.stringify(resolve('dist/jobs.js'))});
+    const unit = 'sassato-job-${id}-' + process.pid + '.scope';
+    const taken = spawn('systemd-run', ['--user', '--scope', '-q', '--slice=app.slice', '--unit=' + unit, '/usr/bin/sleep', '60'], { stdio: 'ignore' });
+    try {
+      while (spawnSync('systemctl', ['--user', 'is-active', '-q', unit]).status !== 0) await new Promise(done => setTimeout(done, 50));
+      const s = new Store(${JSON.stringify(f.db)}, 'a'); s.use('team');
+      const code = await runStartedJob(s, ${id}, { kind: 'other', command: ['/usr/bin/touch', ${JSON.stringify(marker)}], log: () => {} });
+      console.log(JSON.stringify({ code, unit }));
+    } finally { taken.kill('SIGKILL'); spawnSync('systemctl', ['--user', 'stop', unit], { stdio: 'ignore' }); }`;
+  const ran = spawnSync(process.execPath, ['--input-type=module', '-e', runner], { env, encoding: 'utf8', timeout: 50000 });
+  assert.equal(ran.status, 0, ran.stderr);
+  const { code, unit } = JSON.parse(ran.stdout);
+  assert.notEqual(code, 0);
+  assert.match(ran.stderr, /already (loaded|exists)/, 'systemd-run itself refused the scope');
+  assert.ok(s.get('SELECT cgroup FROM jobs WHERE id=?', id).cgroup.endsWith(unit), 'the scope was written down before the start');
+  assert.equal(existsSync(marker), false, 'the command ran without its scope');
+});
+
 test('T6541 rechecks STOP after contention before starting a scope', { timeout: 35000 }, async t => {
   if (spawnSync('systemd-run', ['--user', '--scope', '-q', 'true']).status !== 0) {
     t.skip('user scopes are unavailable');

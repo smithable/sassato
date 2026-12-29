@@ -251,6 +251,8 @@ const enrolled = (s: Store, role: string): boolean => {
   return !!settings.actuate_roles?.includes(role) && !!settings.replace_roles?.includes(role);
 };
 const SWITCHED_OFF = 'The role was taken out of actuate_roles';
+/** What bin/attended-process.py says when a job stops it, always before the signal. */
+const JOB_AT_SIGNAL = 'A running/unknown protected job arrived before signal';
 
 const unreadable = <T>(fn: () => T): T | 'unreadable' => { try { return fn(); } catch { return 'unreadable'; } };
 const lockReads = (io: RoundIo): string[] | 'unreadable' => io.locks.length ? unreadable(() => heldLocks(io.locks, '/proc/locks', true)) : 'unreadable';
@@ -568,6 +570,25 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
   outcome('started', { worker_id: secret.worker_id, unit });
 }
 
+/**
+ * T6554: the last guard refused for a job, so before any signal: the same live process is ready again and the next round
+ * looks. A job may end or lose its runner at any moment, which is no reason to leave the role to a human. False when the
+ * process or the record is not what it was, and then the role is blocked as for any other failure.
+ */
+function backToReady(s: Store, old: { id: string; generation: number; pid: number; process_start: string }, transition: string, locks: readonly [SupervisorLease, SupervisorLease], reason: string): boolean {
+  if (processIdentity(old.pid) !== old.process_start) return false;
+  try {
+    return s.tx(() => {
+      for (const lease of locks) requireSupervisorLease(lease, 'exclusive');
+      const at = new Date().toISOString(), one = (sql: string, ...values: (string | number)[]) => check(s.run(sql, at, ...values).changes === 1, 'The record changed', 4);
+      one("UPDATE managed_workers SET state='ready',updated_at=? WHERE id=? AND generation=? AND state='retiring' AND pid=? AND process_start=?", old.id, old.generation, old.pid, old.process_start);
+      one("UPDATE managed_transitions SET state='ready',updated_at=? WHERE id=? AND generation=? AND state='retiring'", transition, old.generation);
+      s.event('supervisor-replace', s.get('SELECT role FROM managed_workers WHERE id=?', old.id)!.role as string, 'unchanged', { reason, back_to_ready: true });
+      return true;
+    });
+  } catch { return false; }
+}
+
 async function replace(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, controller: FixtureController, lock: SupervisorLease, maintenance: SupervisorLease): Promise<void> {
   if (holdActive(s) || installTransition(s, now)) return;
   const settings = workspaceSettings(s), w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)!;
@@ -661,6 +682,8 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
       if (s.get('SELECT state FROM managed_workers WHERE id=?', w.id)?.state === 'ready') { record(s, role, 'unchanged', { reason }); throw error; } // an ordinary stand-down
       phase = 'retiring';
     }
+    if (phase === 'retiring' && reason.includes(JOB_AT_SIGNAL) && backToReady(s, old, drain.id, [lock, maintenance], reason))
+      return void io.log({ event: 'actuation', role, step: 'back to ready', reason });
     // The controller's own record is suspended where it can be. An exited generation it cannot suspend: the block holds it.
     blockRole(s, io, role, phase, reason, { transition: drain.id }, { controller: () => controller, maintenance });
   }

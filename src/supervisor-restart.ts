@@ -81,7 +81,8 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo, locks:
   const role = w.role as string, generation = w.generation as number, context = JSON.parse(w.context as string);
   const { tries, last, lived_ms } = triesOf(s, w);
   const base = { role, worker_id: w.id, generation };
-  const job = firstBusyJob(s);
+  // T6554: a generation proven gone is retired like any other: a separate job of another role is not in its way.
+  const job = firstBusyJob(s, { role, checkout: w.checkout_id as string, worker: w.id as string });
   if (job) return void io.log({ event: 'restart', ...base, step: 'stand-down', reason: `Running or unknown job inventory (${job})` });
   // Once per dead generation: a STOP or a refused retirement holds it here round after round.
   const resetDone = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='tries-reset' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? LIMIT 1", s.ws, RESTART, role, w.id, generation);

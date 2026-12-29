@@ -539,12 +539,14 @@ test('a task or a job that comes after ready still stops the end (T6609)',async 
     toAll(f);
     await successorRound(f.s,Date.now(),io);
     assert.equal(log.some(e=>e.step==='signal'),when!=='after ready',JSON.stringify(log));
-    if(when!=='after ready')assert.match(log.find(e=>e.step==='blocked').reason,/before (signal|idle shutdown)/);
+    if(when!=='after ready')assert.match(log.find(e=>e.step===(name==='a job'?'back to ready':'blocked')).reason,/before (signal|idle shutdown)/);
     assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
   });
 });
 
-// T6554: a detached job of another role, in a checkout of its own, with a live runner.
+// T6554: the record of a detached job of another role, in a checkout of its own. Only its runner is a real process; the
+// scope is a name, so these tests show what a supervisor round does with such a record, not that a scope holds the
+// payload: that is in scoped-job-lifecycle.test.mjs, and the scope systemd refuses in jobs.test.mjs.
 function separateJob(t,f,over={}) {
   const directory=join(f.dir,'first-checkout'),actor=f.s.actor;
   execFileSync('git',['-C',f.root,'worktree','add','--detach',directory],{stdio:'pipe'});
@@ -595,8 +597,14 @@ test('only a separate job as it was judged lets the signal through (T6554)',asyn
     assert.equal(log.some(e=>e.step==='signal'),signal,JSON.stringify(log));
     if(ends)return assert.equal(worker(f),undefined,JSON.stringify(log));
     assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
-    if(signal)assert.match(log.find(e=>e.step==='blocked').reason,/job arrived before signal/);
-    else assert.match(log.find(e=>e.step==='stand-down').reason,/job inventory/);
+    if(signal){
+      // Nothing was signalled: ready again, nobody told, and the end goes through once the job is out of the way.
+      assert.match(log.find(e=>e.step==='back to ready').reason,/job arrived before signal/);
+      assert.equal(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),false);
+      f.s.run("UPDATE jobs SET status='done',orphans=NULL");io.log=entry=>log.push(entry);
+      await successorRound(f.s,Date.now(),io);
+      assert.equal(worker(f),undefined,JSON.stringify(log));
+    }else assert.match(log.find(e=>e.step==='stand-down').reason,/job inventory/);
   });
 });
 
@@ -1764,6 +1772,22 @@ test('a dead Codex generation of a role in restart_roles is retired and started 
   await successorRound(f.s,Date.now(),io);
   assert.equal(outcome().at(-1).action,'refused',JSON.stringify(log));assert.match(outcome().at(-1).reason,/no longer in restart_roles or whose provider changed/);
   assert.equal(worker(f),undefined);assert.equal(blockedRole(f.s,'builder'),true);
+});
+
+test("a worker proven gone is retired and started again beside another role's scoped job, and waits for any other job (T6554)",async t=>{
+  for(const [name,over,goes] of [['a separate job',{},true],['a job without a scope of its own',{scoped_worker_id:null},false]])await t.test(name,async t=>{
+    const {f,log,io,outcome}=await deadGeneration(t);asCodex(f,false);
+    const running=separateJob(t,f,over);
+    await successorRound(f.s,Date.now(),io);
+    if(!goes){
+      assert.match(log.find(e=>e.event==='restart').reason,/job inventory/);
+      assert.ok(worker(f));return assert.equal(blockedRole(f.s,'builder'),false);
+    }
+    assert.equal(outcome().at(-1).by,'restart',JSON.stringify(log));
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(outcome().at(-1).action,'started',JSON.stringify(outcome()));
+    assert.equal(running.row().status,'running');assert.equal(running.runner.exitCode,null);
+  });
 });
 
 test('an enrolled dead Claude worker starts again with the same provider',async t=>{

@@ -179,6 +179,11 @@ test('a detached scoped booking protects its owner while another checkout starts
     git('worktree', 'add', '--detach', second);
     assert.throws(() => rebindCheckout(f.s, 'other-worker', { ...previewCheckoutRebind(f.s, 'other-worker'), reason: 'Inert rebind fixture' }), /job inventory blocks checkout rebind/i);
 
+    // The target's own checkout back in its place: from here on only the runner's end can make the job count.
+    git('worktree', 'remove', '--force', second);
+    git('worktree', 'move', join(f.dir, 'old-checkout'), second);
+    assert.equal(firstBusyJob(f.s, target), undefined);
+
     process.kill(job.pid, 'SIGKILL');
     await ended;
     assert.equal(processIdentity(payload), payloadStart, 'the payload is still alive after its runner died');
