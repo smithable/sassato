@@ -8,7 +8,7 @@ import { sweepClaims } from './kind-mail.js';
 import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
-import { retireHeld } from './supervisor-retire.js';
+import { retireHeld, hasPendingRetirementHandoff } from './supervisor-retire.js';
 import { placementRound } from './supervisor-placement.js';
 import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
@@ -582,14 +582,15 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   const old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
   // T3133: the successor's effort, from the task the worker holds now; one the provider does not know refuses before the signal.
   const idle = !!idleRequest(s,w);
+  const transferring = hasPendingRetirementHandoff(s, w);
   if (idle) check(idleWorkFinished(s,w), 'Work arrived after the idle handover request', 4);
-  let effort = idle ? undefined : startEffort(s, role, context.task_id as string, roleAtNextStart(s, role));
+  let effort = idle || transferring ? undefined : startEffort(s, role, context.task_id as string, roleAtNextStart(s, role));
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
-  if (supervised && !idle) supervisedRuntime(s.path, old.id, old.generation + 1);
+  if (supervised && !idle && !transferring) supervisedRuntime(s.path, old.id, old.generation + 1);
   // T4624: before the signal, while the generation still runs: the successor's model and advisor, a stored change
   // included, must be full ids, and its Claude Code must take the --effort it would be given.
-  if (supervised && !idle) {
+  if (supervised && !idle && !transferring) {
     const problems = nextStartProblems(s, role);
     check(!problems.length, problems.join(' '), 4);
     verifySupervisedOptions(context.configuration, effort?.effort);
@@ -627,7 +628,10 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     if (!effort) {
       // T3577: the next task and its start are asked for in the retirement's own transaction, so neither is lost between the two.
       const next: { asked?: ReturnType<typeof startNext> } = {};
-      retireHeld(s, role, 'Worker declared ready after finishing its assignments', { log: io.log, units }, 'idle', () => { next.asked = startNext(s, role, w.checkout_id as string, io.room, { worker_id: String(w.id), generation: Number(w.generation) }); });
+      const reason = transferring ? 'Worker declared ready with a pending task handoff' : 'Worker declared ready after finishing its assignments';
+      retireHeld(s, role, reason, { log: io.log, units }, transferring ? 'handoff' : 'idle', () => {
+        next.asked = startNext(s, role, w.checkout_id as string, io.room, { worker_id: old.id, generation: old.generation });
+      });
       if (next.asked) io.log({ event: 'actuation', role, step: next.asked.task ? 'next-start-asked' : 'no-next-start', ...next.asked });
       return;
     }
@@ -718,7 +722,7 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     // Gone now, its record still says retiring, which no later round reads as dead: the restart takes over here, under the
     // locks this round holds, as a try like any dead generation's.
     const ended = s.get('SELECT * FROM managed_workers WHERE id=? AND generation=?', w.id, w.generation);
-    if (ended) restartDead(s, ended, now, { log: io.log, units: io.units, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+    if (ended) restartDead(s, ended, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
   } catch (error) {
     const reason = String((error as Error).message ?? error).slice(0, 1500);
     io.log({ event: 'restart', ...base, step: 'stand-down', reason });
@@ -764,7 +768,7 @@ function finishCutEnding(s: Store, role: string, now: number, io: RoundIo, marke
     if (holder && !positivelyGone(holder.pid, holder.start)) return void io.log({ event: 'restart', ...base, step: 'waiting', reason: 'the terminal holder has not ended yet' });
     endedOnce(s, w, true);
     io.log({ event: 'restart', ...base, step: 'ended-silent', recovered: true });
-    restartDead(s, w, now, { log: io.log, units: io.units, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+    restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
   } else if (w.pid && processIdentity(w.pid as number) === w.process_start
     && s.tx(() => s.run("UPDATE managed_workers SET state='running',updated_at=? WHERE id=? AND generation=? AND state='retiring'", new Date().toISOString(), w.id, w.generation).changes === 1 && (s.event(RESTART, role, 'back-to-running', { ...base, reason: 'an ending cut off, the process alive' }), true))) {
     io.log({ event: 'restart', ...base, step: 'back to running', reason: 'an ending cut off, the process alive' });
@@ -850,10 +854,10 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
       }
     });
   } else if (found?.kind === 'dead') {
-    // T2425 slice 3: for a role in restart_roles the dead generation is retired and started again, at most three times.
+    // A verified dead generation can complete a pending handoff. Ordinary restarts still require restart_roles.
     const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
-    if (w && scopeMarker(w.id, w.generation) === found.marker && restartable(s, w))
-      restartDead(s, w, now, { log: io.log, units: io.units, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+    if (w && scopeMarker(w.id, w.generation) === found.marker && (hasPendingRetirementHandoff(s, w) || restartable(s, w)))
+      restartDead(s, w, now, { log: io.log, units: io.units, room: io.room, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
     else blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
   }
   else if (found?.kind === 'hung') blockHung(s, io, role, found.marker);

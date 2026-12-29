@@ -381,9 +381,9 @@ let reported: string[] = [];
 export function drainReported(): string[] { const out = reported; reported = []; return out; }
 /** A line for the command line to say beside the placement findings (T4155: a named slot without context). */
 export function reportLine(line: string): void { reported.push(line); }
-export function enforcePlacement(s: Store, input: CheckInput, reason?: string): Row | undefined {
+export function enforcePlacement(s: Store, input: CheckInput, reason?: string, allowHumanOverride = true): Row | undefined {
   const findings = placementCheck(s, input), refusals = findings.filter(x => x.level === 'refuse');
-  if (refusals.length && !s.acts(s.requireActor())) {
+  if (refusals.length && !(allowHumanOverride && s.acts(s.requireActor()))) {
     const why = refusals.map(x => x.text).join('; ');
     throw new AppError(`Placement refused (${input.act} T${input.task.id} for ${input.role}): ${why}. A refusal has no override; a human decides, or the task goes to a role that fits (sassato placement check T${input.task.id} ROLE).`, 3, `placement ${input.act} T${input.task.id} ${input.role}: ${refusals.map(x => x.rule).join(', ')}`);
   }

@@ -7,6 +7,7 @@ import { getNotificationProgress } from './notification-progress.js';
 import { assertWorkAllowed } from './control.js';
 import { assertPhysicalIdentity } from './repository-identity.js';
 import { CaptureBudget } from './capture-budget.js';
+import { human, pendingBoundHandoffEvents } from './tasks.js';
 
 export interface BriefInput {
   version:1; objective:string; acceptance:string[]; decisions:{decision:string;source:string}[];
@@ -45,7 +46,7 @@ export function validateBriefInput(value:unknown):BriefInput {
   return v as BriefInput;
 }
 const digest=(value:unknown):string=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-function captureAndSaveBrief(s:Store,taskId:string,input:unknown,expectedVersion:number,intent?:{to:string;summary:string}):Row {
+function captureAndSaveBrief(s:Store,taskId:string,input:unknown,expectedVersion:number,intent?:{to:string;summary:string;context?:string}):Row {
   const reported=validateBriefInput(input),actor=s.requireActor(),binding=currentBinding(s,taskId);
   const budget=new CaptureBudget();
   const identity=inspectCheckout(s,binding.checkout_id,binding.working_dir,budget),manifest=dirtyManifest(identity.checkout_root,budget);
@@ -63,8 +64,9 @@ function captureAndSaveBrief(s:Store,taskId:string,input:unknown,expectedVersion
     check(!s.get("SELECT id FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')",s.ws,actor),'Active jobs block handover',4);
     assertPhysicalIdentity(identity);
     if(intent) {
-      const target=s.role(intent.to);check(!task.human_only || target.kind==='human','Human-only work cannot be handed to an agent',3);
+      const target=s.workRole(intent.to);check(!task.human_only || target.kind==='human','Human-only work cannot be handed to an agent',3);
       check(intent.to!==actor,'Task already belongs to this role',4);text(intent.summary,'handoff summary');
+      if(intent.context!==undefined)text(intent.context,'handoff context',2000);
     }
     const progress=getNotificationProgress(s);check(progress,'Save a safely handled notification cursor before the brief',4);
     const taskVersions=s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id",s.ws,actor).map(row=>({...row,id:`T${row.id}`}));
@@ -90,8 +92,24 @@ export function showTaskBrief(s:Store,taskId:string):Row|null {
   const row=s.get('SELECT * FROM task_briefs WHERE workspace_id=? AND task_id=? ORDER BY rowid DESC LIMIT 1',s.ws,id(taskId,'T'));
   return row?{...row,body:JSON.parse(row.body)}:null;
 }
-export function pendingBoundHandoff(s:Store,taskId:string,to:string,summary:string,input:unknown,expectedVersion:number):Row {
+export function pendingBoundHandoff(s:Store,taskId:string,to:string,summary:string,input:unknown,expectedVersion:number,context?:string):Row {
   // This is a durable request, never evidence that the current worker is quiescent.
   // Ownership and checkout reservations remain with the old role until verified retirement.
-  return captureAndSaveBrief(s,taskId,input,expectedVersion,{to,summary});
+  return captureAndSaveBrief(s,taskId,input,expectedVersion,{to,summary,context});
+}
+
+export function cancelBoundHandoff(s: Store, task: string, pendingEvent: string, reason: string): Row {
+  const eventId = id(pendingEvent, 'E');
+  text(reason, 'cancellation reason', 2000);
+  return s.tx(() => {
+    const actor = s.requireActor(), row = s.task(task), canonicalTask = `T${row.id}`;
+    assertWorkAllowed(s, actor);
+    const pending = pendingBoundHandoffEvents(s, canonicalTask).find(event => event.id === eventId);
+    check(pending, `${canonicalTask} has no pending bound handoff ${pendingEvent}`, 4);
+    check(human(s) || (row.owner === actor && pending.actor === actor),
+      'Only the current owner who requested this handoff or a human may cancel it', 3);
+    const detail = { pending_event: pendingEvent, reason };
+    const event = s.event('task-handoff', canonicalTask, 'cancelled', detail);
+    return { id: `E${event}`, task_id: canonicalTask, ...detail, state: 'cancelled' };
+  });
 }

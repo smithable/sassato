@@ -4,7 +4,7 @@ import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart,placesTaken } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
+import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,takeTask,noteTask,updateTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
 import { acknowledgeStop,requestStop,resumeWork,stopStatus } from '../dist/control.js';
 import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
@@ -1485,7 +1485,7 @@ test('a start is refused, with the closing command, while the role has an open w
 // as the fixture's provider again for the new start, which the round carries out under every check of a first start.
 const restartEvents=f=>f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-restart' ORDER BY id").map(row=>({action:row.action,...JSON.parse(row.detail)}));
 const asCodex=(f,on)=>{f.s.run('UPDATE roles SET provider=? WHERE name=?',on?'codex':'claude','builder');f.s.run('UPDATE managed_workers SET provider=? WHERE role=?',on?'codex':'claude','builder');};
-async function deadGeneration(t,{restart=true,enrollment}={}){
+async function deadGeneration(t,{restart=true,enrollment,beforeExit}={}){
   const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
   await successorRound(f.s,Date.now(),io);
   await until(()=>existsSync(run.fake.seen),'the provider started');
@@ -1499,6 +1499,7 @@ async function deadGeneration(t,{restart=true,enrollment}={}){
       thread:enrollment==='other thread'?'unrelated':w.external_id,stopGeneration:0,
     });
   }
+  await beforeExit?.(run);
   const actor=f.s.actor;f.s.actor='human';
   if(restart)setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['builder']});
   f.s.event('checkpoint','builder','saved',{format:2});f.s.actor=actor;
@@ -1508,6 +1509,97 @@ async function deadGeneration(t,{restart=true,enrollment}={}){
   asCodex(f,true);log.length=0;
   return {...run,id};
 }
+
+async function pendingTransfer(run,assignment){
+  const {f,fake}=run;
+  const {configuration_digest:digest,handled_cursor:cursor}=assignment??json(await fake.ask(1,'supervise','assignment'));
+  if(!assignment)json(await fake.ask(1,'supervise','reconcile','--session-id','conversation-1'));
+  json(await fake.ask(1,'progress','save','--cursor',String(cursor),'--expect','0'));
+  const brief=join(fake.bin,'task-brief.json');
+  writeFileSync(brief,JSON.stringify({version:1,objective:'Finish the original task',acceptance:['The recipient owns the task'],decisions:[],open_issues:[],validation:[],artifacts:[],next_action:'Continue from the saved evidence',configuration:{digest,provenance:['Supervisor assignment']},jobs:[]}));
+  const request=()=>fake.ask(1,'handoff',f.task.id,'first','Take over the original task','--brief-file',brief,'--expect',String(f.s.task(f.task.id).version));
+  const pending=[json(await request()),json(await request())];
+  assert.equal(f.s.task(f.task.id).owner,'builder');
+  return pending;
+}
+
+test('T6477 verifies retirement and transfers the task before picking different work',async t=>{
+  let pending;
+  const run=await deadGeneration(t,{beforeExit:async run=>{pending=await pendingTransfer(run);}});
+  const {f,io,outcome,units,log}=run;
+  const binding=worker(f).binding_id;
+  asCodex(f,false);
+  pickStart(run);
+  const next=newTask(f,'Next available work',{forRole:'builder'});
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(f.s.task(f.task.id).owner,'first',JSON.stringify(log));
+  assert.equal(pendingHandoff(f.s,f.s.task(f.task.id)),false);
+  assert.ok(f.s.get('SELECT released_at FROM checkout_bindings WHERE id=?',binding).released_at);
+  assert.equal(worker(f),undefined,'retirement ends the dead record');
+  assert.equal(outcome().at(-1).by,'finish');
+  assert.equal(outcome().at(-1).task,next);
+  assert.ok(!restartEvents(f).some(event=>event.action==='asked'));
+  const events=f.s.all("SELECT id,action,detail FROM events WHERE entity='task-handoff' AND action IN ('superseded','finalized') ORDER BY id");
+  assert.deepEqual(events.map(event=>[event.action,JSON.parse(event.detail).pending_event]),[['finalized',pending[1].id],['superseded',pending[0].id]]);
+  const start=f.s.get("SELECT max(id) id FROM events WHERE entity='supervisor-start' AND action='requested'");
+  assert.ok(start.id>events.at(-1).id);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(outcome().at(-1).action,'started',JSON.stringify(outcome()));
+  assert.equal(JSON.parse(worker(f).context).task_id,next);
+  assert.equal(units.started.length,2);
+});
+
+test('T6477 applies a pending task transfer instead of doing a planned same-role replacement',async t=>{
+  const run=unstarted(t),{f,fake,io,ask,outcome,units,log}=run;
+  json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(fake.seen),'the provider started');
+  const {assignment,endWaiter,ready}=await handingOver(run,1);
+  await pendingTransfer(run,assignment);
+  pickStart(run);
+  const next=newTask(f,'Work after a planned handoff',{forRole:'builder'});
+  await endWaiter();
+  for(const {id} of f.s.all("SELECT id FROM messages WHERE handover=1 ORDER BY id"))json(await fake.ask(1,'ack','M'+id));
+  json(await ready());
+  log.length=0;
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(f.s.task(f.task.id).owner,'first',JSON.stringify(log));
+  assert.equal(worker(f),undefined,'the ready declaration ended the first worker');
+  assert.equal(units.started.length,1);
+  assert.equal(outcome().at(-1).by,'finish');
+  assert.equal(outcome().at(-1).task,next);
+});
+
+test('T6477 refuses a stale transfer and lets a human cancel exact requests',async t=>{
+  let pending;
+  const run=await deadGeneration(t,{beforeExit:async run=>{pending=await pendingTransfer(run);}});
+  const {f,io,outcome,log}=run;
+  asCodex(f,false);
+  pickStart(run);
+  const binding=worker(f).binding_id;
+  taskSet(f,f.task.id,'priority',12);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(f.s.task(f.task.id).owner,'builder');
+  assert.equal(worker(f).binding_id,binding);
+  assert.equal(f.s.get('SELECT released_at FROM checkout_bindings WHERE id=?',binding).released_at,null);
+  assert.equal(outcome().at(-1).action,'started','no second start is requested');
+  assert.match(log.find(entry=>entry.event==='restart')?.reason??'',/pending handoff E\d+.*task version changed/);
+  assert.equal(blockedRole(f.s,'builder'),true);
+  const cancel=(actor,event)=>{
+    const result=spawnSync(process.execPath,[resolve('bin/sassato.js'),'brief','cancel-handoff',f.task.id,event,'--reason','Obsolete transfer','--as',actor,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});
+    return {code:result.status,out:result.stdout,err:result.stderr};
+  };
+  const version=f.s.task(f.task.id).version;
+  refused(cancel('reviewer',pending[0].id),/current owner who requested this handoff or a human/);
+  assert.equal(json(cancel('human',pending[0].id)).pending_event,pending[0].id);
+  assert.ok(pendingHandoff(f.s,f.s.task(f.task.id)),'the second request remains pending');
+  refused(cancel('human',pending[0].id),/no pending bound handoff/);
+  assert.equal(json(cancel('human',pending[1].id)).pending_event,pending[1].id);
+  assert.equal(pendingHandoff(f.s,f.s.task(f.task.id)),false);
+  assert.equal(f.s.task(f.task.id).version,version);
+  assert.equal(f.s.task(f.task.id).owner,'builder');
+  assert.equal(worker(f).binding_id,binding);
+});
 
 const lastWake=f=>f.s.get("SELECT id,action,detail FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id='builder' ORDER BY id DESC LIMIT 1",f.s.ws);
 

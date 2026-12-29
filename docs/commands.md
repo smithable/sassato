@@ -320,15 +320,19 @@ explicitly. Notification progress remains the caller's safely-handled attestatio
 brief capture does not consume or acknowledge notifications.
 
 A bound handoff records a **pending retirement intent** with its brief and inspected
-task version. It transfers neither task ownership nor checkout reservation. Saving
-a brief does not establish tool quiescence, authorize process termination or start a
-successor; verified managed retirement/finalization is a separate capability.
-This foundations slice deliberately has no pending-intent cancellation or
-finalization path, including after a reservation is released. Keep the task with
-its current owner pending the managed reconciliation capability; repeated brief
-records are evidence, not permission to transfer it.
-Unbound legacy `handoff` behavior remains unchanged. Ordinary commands need no daemon
-or model calls. Do not install a development build against a live coordination database.
+task version. While pending, the current owner and checkout reservation stay in place.
+For a supervised generation, after verified retirement, Sassato applies the handoff and
+releases the old reservation in one transaction. The usual next-task rules choose any
+subsequent start. Repeated requests to the same recipient from the same binding use the
+latest brief. A changed task version, conflicting request, or invalid binding blocks
+retirement with the pending event and reason.
+
+The current owner who requested a handoff, or a human, can cancel that exact request
+with `brief cancel-handoff T1 E1 --reason TEXT`. Use the pending event ID printed by
+`handoff`. Cancellation keeps the task, reservation and saved brief in place. Cancel
+obsolete requests before retrying. If the role is already blocked, a human can run
+`supervise retire` to verify retirement again. An attended worker uses its own handoff
+procedure.
 
 **Installing a build (T2564).** `scripts/install.sh [--commit REF] [--into DIR] [--workspace NAME] [--dry-run]` is run by a human, never by a session (without `--into`, `DIR` is `sassato/installs/install-<commit>` under `$XDG_DATA_HOME`, or `~/.local/share`). It exports a commit of origin/main (default origin/main) to `DIR/src`, runs `npm ci`, `npm run build` and `npm test`, refuses unless `dist/cli.js` exists and the tests pass, proves `migrate` and `doctor` on a copy of the live database, and only then switches the global `sassato` link to the new folder, migrates and runs `doctor` on the live database. The old build stays linked until then, every earlier failure leaves it untouched, and a failure after the switch puts the old link back. `--dry-run` stops after the proof. One install at a time (a lock beside the link). The proof also runs the old build on the migrated copy: if it cannot read the new schema the script warns, and a failure after the live migrate then leaves the new build linked instead of putting the old one back. An interrupt after the switch restores the old link too. It prints the installed commit; `DIR/INSTALLED_COMMIT` and `DIR/before.db` (the database copy) are kept.
 

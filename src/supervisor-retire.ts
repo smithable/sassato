@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { check, name, now, text } from './errors.js';
+import { activeStop } from './control.js';
 import { processIdentity } from './coordination.js';
 import { bootedAt, CLOCK_MARGIN_S, sessionsGone } from './supervisor-sessions.js';
 import { positivelyGone } from './supervisor-monitor.js';
@@ -14,6 +15,7 @@ import { openStart, START } from './supervisor-start.js';
 import { blockedRole, scanScope, scopeMarker } from './supervisor-successor.js';
 import { FIXTURE, SUPERVISED } from './supervisor-kind.js';
 import { applyNext, type Applied } from './role-next.js';
+import { applyNamedHandoff, pendingBoundHandoffEvents } from './tasks.js';
 import { mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 
 /** Linux reports process start times to user space in hundredths of a second. */
@@ -71,6 +73,52 @@ export function proveGone(worker: Row, transitions: Row[], units: UnitHost, read
   }
 }
 
+export interface RetiredHandoff { task: string; to: string }
+
+export function hasPendingRetirementHandoff(s: Store, worker: Row): boolean {
+  const context = JSON.parse(worker.context);
+  return context.evidence_kind === SUPERVISED && pendingBoundHandoffEvents(s, context.task_id).length > 0;
+}
+
+// Called only inside the retirement transaction after the exact generation is proven gone.
+function finalizeRetirementHandoff(s: Store, worker: Row): RetiredHandoff | undefined {
+  const context = JSON.parse(worker.context), task = context.task_id;
+  if (context.evidence_kind !== SUPERVISED) return;
+  const [pending, ...earlier] = pendingBoundHandoffEvents(s, task);
+  if (!pending) return;
+  check(!activeStop(s, [worker.role, s.requireActor()]), 'A STOP came while the generation was looked at', 4);
+  const intent = JSON.parse(pending.detail), pendingEvent = `E${pending.id}`;
+  const row = s.task(task);
+  const prefix = `${task} pending handoff ${pendingEvent}`;
+  const binding = s.get(`SELECT * FROM checkout_bindings WHERE workspace_id=? AND id=? AND released_at IS NULL`, s.ws, worker.binding_id);
+  check(binding && binding.id === intent.binding_id && binding.task_id === row.id && binding.role === worker.role
+    && binding.checkout_id === worker.checkout_id && binding.provider === worker.provider && binding.provider_session_id === worker.external_id,
+    `${prefix}: the active checkout binding does not match the retired generation`, 4);
+  check(pending.actor === worker.role && row.owner === worker.role && ['doing', 'review'].includes(row.status),
+    `${prefix}: the task is no longer active work of ${worker.role}`, 4);
+  check(row.version === intent.task_version,
+    `${prefix}: task version changed from ${intent.task_version} to ${row.version}`, 4);
+  check(s.get(`SELECT 1 FROM task_briefs WHERE workspace_id=? AND id=? AND digest=? AND task_id=? AND role=? AND binding_id=?
+    AND json_extract(body, '$.observed.provider_session_id')=?`, s.ws, intent.brief_id, intent.brief_digest, row.id,
+    worker.role, binding.id, worker.external_id), `${prefix}: its saved brief does not match the retired provider session`, 4);
+  for (const prior of earlier) {
+    const detail = JSON.parse(prior.detail);
+    check(prior.actor === pending.actor && detail.binding_id === binding.id && detail.to === intent.to,
+      `${prefix}: earlier pending handoff E${prior.id} names a different origin, binding or recipient; inspect and cancel the obsolete request`, 4);
+  }
+  const evidence = { pending_event: pendingEvent, brief_id: intent.brief_id, binding_id: binding.id, worker_id: worker.id, retired_generation: worker.generation, from: worker.role, to: intent.to };
+  try {
+    applyNamedHandoff(s, row, intent.to, text(intent.summary, 'handoff summary'), { context: intent.context }, evidence);
+  } catch (error) {
+    check(false, `${prefix}: ${(error as Error).message}`, 4);
+  }
+  s.event('task-handoff', task, 'finalized', evidence);
+  for (const prior of earlier) {
+    s.event('task-handoff', task, 'superseded', { pending_event: `E${prior.id}`, superseded_by: pendingEvent });
+  }
+  return { task, to: intent.to };
+}
+
 /** How long `supervise retire` waits for each supervisor lock before it refuses. */
 export const RETIRE_WAIT_SECONDS = 10;
 
@@ -94,7 +142,7 @@ export function retireGeneration(s: Store, role: string, reason: string, io: Ret
  * restart of a dead generation (T2425 slice 3), which proves the same things before it asks for a new start. `by`
  * says which in the event.
  */
-export function retireHeld(s: Store, role: string, reason: string, io: RetireIo, by?: string, also?: () => void): Row {
+export function retireHeld(s: Store, role: string, reason: string, io: RetireIo, by?: string, also?: (handoff?: RetiredHandoff) => void): Row {
   const look = () => {
     const worker = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
     check(worker, 'The role has no managed record', 4);
@@ -125,6 +173,7 @@ export function retireHeld(s: Store, role: string, reason: string, io: RetireIo,
         s.event('wake-enrollment', role, 'closed', { epoch: wake.id, worker_id: worker.id, generation: worker.generation });
       }
     }
+    const handoff = finalizeRetirementHandoff(s, worker);
     // No token hash and no payload: they are not for the record of what happened.
     const record = {
       worker_id: worker.id, generation: worker.generation, state: worker.state, pid: worker.pid, process_start: worker.process_start,
@@ -145,10 +194,10 @@ export function retireHeld(s: Store, role: string, reason: string, io: RetireIo,
     // T4672: before the caller's writes, so that the next task is picked for the model the next start has.
     settings = applyNext(s, role, { worker_id: worker.id, retired_generation: worker.generation });
     // The caller's own writes, in the same transaction: a restart's new request is never lost between the two (T2425).
-    also?.();
-    return record;
+    also?.(handoff);
+    return { ...record, ...(handoff ? { handoff } : {}) };
   });
-  const entry = { event: 'retired', role, worker_id: removed.worker_id, generation: removed.generation, state: removed.state, ...(by ? { by } : {}), ...(settings ? { settings: { from: settings.from, to: settings.to } } : {}) };
+  const entry = { event: 'retired', role, worker_id: removed.worker_id, generation: removed.generation, state: removed.state, ...(removed.handoff ? { handoff: removed.handoff } : {}), ...(by ? { by } : {}), ...(settings ? { settings: { from: settings.from, to: settings.to } } : {}) };
   io.log(entry);
   return { ...entry, reason };
 }
