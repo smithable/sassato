@@ -355,13 +355,17 @@ test('critical reviews require recorded high Opus effort and family independence
   setRole(s, 'opus-1', opus56);
   setRole(s, 'opus-2', opus56);
   setRole(s, 'astra-1', astra);
-  const medium = managedEffort(s, dir, 'opus-1', 'medium');
+  const medium = managedEffort(s, dir, 'opus-1', undefined);
   const authored = addTask(s, { title: 'Astra critical work', category: 'sassato' });
   s.actor = 'astra-1';
   takeTask(s, authored.id);
   const submission = submitTask(s, authored.id, 'Ready for review');
   const approve = task => reviewTask(s, task.id, { approve: true, note: 'Checked it', expected_version: task.version,
     shadowCommit: 'a'.repeat(40), shadowEffort: 'high' });
+  s.actor = 'opus-1';
+  assert.throws(() => approve(submission), /recorded high/);
+  s.actor = 'human';
+  recordEffort(s, 'opus-1', medium, { effort: 'medium', source: 'fixture' });
   s.actor = 'opus-1';
   assert.throws(() => approve(submission), /recorded high/);
   s.actor = 'human';

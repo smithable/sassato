@@ -893,7 +893,7 @@ for (const [tier, configured, explicit, expected] of [
   assert.equal(JSON.parse(event.detail).effort, expected);
 });
 
-test('a fresh Opus critical reader keeps the request effort through launch admission', async t => {
+test('a fresh Opus critical reader keeps recorded effort through admission and a handover', async t => {
   const role = 'opus-1', kit = successorKit(role), f = fixture(t, false, { role, openTask: true });
   const fake = kit.supervise(t, f), { io, log } = kit.service(t, f);
   fake.real();
@@ -916,6 +916,19 @@ test('a fresh Opus critical reader keeps the request effort through launch admis
   const { argv } = JSON.parse(readFileSync(fake.seen, 'utf8'));
   assert.equal(argv[argv.indexOf('--effort') + 1], 'high');
   assert.equal(f.s.task(authored.id).owner, 'reviewer');
+  f.task = authored;
+  const { endWaiter, ready } = await kit.handingOver({ f, fake }, 1);
+  await endWaiter();
+  json(await ready());
+  await successorRound(f.s, Date.now(), io);
+  assert.equal(kit.worker(f).generation, 2, JSON.stringify(log));
+  await until(() => JSON.parse(readFileSync(fake.seen, 'utf8')).env.SASSATO_WORKER_GENERATION === '2', 'the replacement received its arguments');
+  const replacement = JSON.parse(readFileSync(fake.seen, 'utf8')).argv;
+  assert.equal(replacement[replacement.indexOf('--effort') + 1], 'high');
+  json(await fake.ask(2, 'supervise', 'reconcile', '--session-id', 'replacement-critical-read'));
+  const approved = json(await fake.ask(2, 'review', authored.id, '--approve', '--expect',
+    String(f.s.task(authored.id).version), '--note', 'Independent fixture verdict'));
+  assert.equal(approved.reviewed_by, role);
 });
 
 test('a start is refused to anyone but a human, and for a role that is not fully switched on or does not hold the task',async t=>{

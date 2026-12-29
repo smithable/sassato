@@ -70,3 +70,15 @@ test('the bootstrap launches with the effort kept for its generation, not one th
   // Another generation has nothing kept: decided now, and the source says so.
   assert.deepEqual(launchEffort(s, 'w', { worker_id: 'w1', generation: 3 }, id), { effort: 'xhigh', source: `task ${id}, decided at the bootstrap` });
 });
+
+test('a critical Opus reader cannot infer high effort from its role or from an earlier generation', t => {
+  const s = fixture(t, 'claude', 'high'), first = { worker_id: 'reader', generation: 1 };
+  s.run("UPDATE roles SET model='claude-opus-5-6' WHERE name='w'");
+  const review = tasks.addTask(s, { title: 'Critical fixture review', critical: true }).id;
+  assert.throws(() => launchEffort(s, 'w', first, review, true), /No recorded high or xhigh launch effort/);
+  recordEffort(s, 'w', first, { effort: 'high', source: 'fixture' });
+  assert.equal(launchEffort(s, 'w', first, review, true).effort, 'high');
+  assert.throws(() => launchEffort(s, 'w', { ...first, generation: 2 }, review, true), /No recorded high or xhigh launch effort/);
+  const tierOne = tasks.addTask(s, { title: 'Tier-one fixture', needs: 'tier-1' }).id;
+  assert.throws(() => launchEffort(s, 'w', { ...first, generation: 2 }, tierOne), /No recorded high launch effort/);
+});

@@ -9,6 +9,7 @@ import { holdActive } from './install-hold.js';
 import { slotOf, slotsOf } from './kinds.js';
 import { providerOfFamily } from './model-needs.js';
 import { familyOf, placementCheck } from './placement.js';
+import { recordedEffort } from './task-effort.js';
 import { idleRequest } from './supervisor-idle.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { aboveNumber } from './workers.js';
@@ -154,4 +155,13 @@ export function assertRead(s: Store, role: string, task: string, ref: ReadRef, r
   check(ref.kind ? read.kinds.includes(ref.kind) && slotOf(s, role, ref.kind) : read.named.includes(role), `The read of ${task} is not asked of ${role}`, 4);
   const why = readRefused(s, read, role, runs);
   check(!why, `${role} may not read ${task}: ${why}`, 4);
+}
+
+/** Recheck a read against this generation's captured model and effort. */
+export function assertRecordedRead(s: Store, role: string, worker: { id: string; generation: number }, context: Row): void {
+  if (!context.read) return;
+  const { model, argv_template: argv } = context.configuration;
+  const advisor = argv.indexOf('--advisor');
+  const effort = recordedEffort(s, role, { worker_id: worker.id, generation: worker.generation })?.effort ?? null;
+  assertRead(s, role, context.task_id, context.read, { model: model ?? null, advisor: advisor < 0 ? null : argv[advisor + 1], effort });
 }

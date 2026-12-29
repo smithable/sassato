@@ -50,7 +50,7 @@ export function recordEffort(s: Store, role: string, generation: { worker_id: st
   s.tx(() => { s.event('supervisor-replace', role, 'effort', { worker_id: generation.worker_id, generation: generation.generation, effort: decided.effort, source: decided.source }); });
 }
 
-/** The effort kept for this generation; with none kept (a supervisor of an older build started it) it is decided now. */
+/** Read the decision for this exact generation without inferring an effort from current settings. */
 export function recordedEffort(s: Store, role: string, generation: { worker_id: string; generation: number }): StartEffort | undefined {
   const kept = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='effort' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, role, generation.worker_id, generation.generation);
   if (!kept) return undefined;
@@ -58,10 +58,17 @@ export function recordedEffort(s: Store, role: string, generation: { worker_id: 
   return { effort: d.effort ?? null, source: d.source };
 }
 
+/** Older ordinary launches may use the bootstrap fallback. Top-effort Opus starts require a record. */
 export function launchEffort(s: Store, role: string, generation: { worker_id: string; generation: number },
   task: string | null | undefined, read = false): StartEffort {
   const kept = recordedEffort(s, role, generation);
+  if (kept?.effort === 'high' || (read && kept?.effort === 'xhigh')) return kept;
+  const r = s.role(role), t = task ? s.task(task) : undefined;
+  if (t && r.provider === 'claude' && isOpus56(r.model)) {
+    check(read ? !isCritical(t) : t.needs !== 'tier-1',
+      read ? 'No recorded high or xhigh launch effort for the critical Opus reviewer' : 'No recorded high launch effort for the Opus tier-1 worker', 4);
+  }
   if (kept) return kept;
-  const now = startEffort(s, role, task, s.role(role), read);
+  const now = effortForTask(t, r, read);
   return { effort: now.effort, source: `${now.source}, decided at the bootstrap` };
 }

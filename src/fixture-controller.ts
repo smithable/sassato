@@ -11,7 +11,7 @@ import { check,now,text } from './errors.js';
 import { activeStop,stopStatus } from './control.js';
 import { processIdentity,sessionState } from './coordination.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
-import { assertRead, type ReadRef } from './supervisor-reads.js';
+import { assertRead, assertRecordedRead, type ReadRef } from './supervisor-reads.js';
 import { workerTokenHash } from './managed-generation.js';
 import { getSupervisorPolicy,type SupervisorPolicy } from './supervisor-policy.js';
 import { requireSupervisorLease,type SupervisorLease } from './supervisor-locks.js';
@@ -386,6 +386,7 @@ export class FixtureController {
     return this.s.tx(()=>{
       this.authorize(maintenance);this.permitted(worker.role,context.checkout_id);permittedKind();const fresh=this.transition(id),current=this.worker(worker.id);
       check(fresh.state===transition.state && current.state===worker.state,'Blocked state changed during reconciliation',4);
+      if (['starting','reconciling'].includes(payload.suspended_from)) assertRecordedRead(this.s,current.role,{id:current.id,generation:current.generation},context);
       assertSupervisorReservation(this.s,worker.role,context);
       if(payload.suspended_from==='starting')check(!fresh.bootstrap_released_at,'A released bootstrap cannot return to startup',4);
       else check(current.pid && processIdentity(current.pid)===current.process_start,'Post-release worker failure requires a human; it cannot resume automatically',4);
@@ -442,6 +443,7 @@ export class FixtureController {
         const held=JSON.parse(fresh.payload);
         check(held.holder_pid && held.holder_start && processIdentity(held.holder_pid)===held.holder_start && parentOf(fresh.bootstrap_pid)===held.holder_pid,'The terminal holder is gone or is not the parent of the registered bootstrap',4);
       }
+      assertRecordedRead(this.s,worker.role,{id:worker.id,generation:fresh.generation},payload.context);
       check(Date.now()<=Date.parse(payload.bootstrap_deadline) && !activeStop(this.s,[worker.role,this.s.requireActor()]),'Bootstrap deadline or STOP prevents release',4);
       const at=now();this.s.run("UPDATE managed_transitions SET bootstrap_released_at=?,state='reconciling',updated_at=? WHERE id=? AND state='starting'",at,at,transitionId);
       this.s.run("UPDATE managed_workers SET state='reconciling',pid=?,process_start=?,updated_at=? WHERE id=?",fresh.bootstrap_pid,fresh.bootstrap_start,at,worker.id);
