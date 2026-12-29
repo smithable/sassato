@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { check, id, integer, name, now } from './errors.js';
 import { processIdentity } from './coordination.js';
+import { positivelyGone } from './supervisor-monitor.js';
 import { launchLockPath } from './launch-admission.js';
 import { permitsSaidLink } from './said.js';
 import type { Row, Store } from './storage.js';
@@ -353,7 +354,8 @@ export function reconcileStandingUse(s: Store, value: string, useRef: string, ou
     const row = grantRow(s, value);
     check(row.human === human, 'Only the approving human can reconcile this grant', 3);
     const attempt = s.get('SELECT * FROM standing_grant_uses WHERE id=? AND grant_id=? AND finished_at IS NULL', use, row.id);
-    check(attempt && processIdentity(attempt.pid) !== attempt.process_identity, 'Standing grant use is missing, finished or still running', 4);
+    check(attempt && positivelyGone(attempt.pid, attempt.process_identity),
+      'Standing grant use is missing, finished, still running or its exit is uncertain', 4);
     const action = (JSON.parse(row.scope) as Scope).actions[attempt.action_index];
     check(action, 'Standing grant use target is missing', 4);
     check(outcome !== 'succeeded' || attempt.started_at, 'An action that never started cannot be reconciled as successful', 4);
@@ -366,8 +368,8 @@ export function reconcileStandingUse(s: Store, value: string, useRef: string, ou
     if (action.kind === 'reviewed-install') {
       const evidence = s.get(`SELECT u.*,r.baseline_commit,r.baseline_build,r.replay_build FROM standing_install_uses u
         JOIN standing_install_reviews r ON r.id=u.receipt WHERE u.use_id=?`, use);
-      check(evidence && (!evidence.child_pid || processIdentity(evidence.child_pid) !== evidence.child_identity),
-        'Installation evidence is missing or its installer is still running', 4);
+      check(evidence && (evidence.child_pid === null || positivelyGone(evidence.child_pid, evidence.child_identity)),
+        'Installation evidence is missing, the installer is still running or its exit is uncertain', 4);
       const build = installed();
       check(build.coordination === coordinationIdentity(s.path),'This is not the installed Sassato coordination database',4);
       check(outcome === 'failed' ? build.commit === evidence.baseline_commit && build.build === evidence.baseline_build

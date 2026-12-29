@@ -1106,6 +1106,8 @@ action.
 A database copy preserves the audit and its grants cannot execute from the copy. If the launcher died without a
 recorded outcome, the human checks the actual result, releases any abandoned launch lock or claim through the
 existing recovery procedure, and records the verified outcome with `grant reconcile G1 GU1 failed` or `succeeded`.
+Reconciliation requires evidence that the launcher and any recorded installer have exited or their process IDs
+have been reused. If either process cannot be identified and its exit is uncertain, the use stays reserved.
 The original one-shot approval commands continue to use their existing references and checks.
 
 ## Offline alternate-provider admission
