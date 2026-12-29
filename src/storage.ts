@@ -1076,6 +1076,7 @@ const MIGRATION_60 = `
 ALTER TABLE tasks ADD COLUMN must_effort TEXT CHECK(must_effort IN ('medium','high','xhigh','max'));
 ALTER TABLE tasks ADD COLUMN should_model TEXT;
 ALTER TABLE tasks ADD COLUMN reassign_event INTEGER;
+CREATE INDEX tasks_reassign ON tasks(workspace_id,id) WHERE reassign_event IS NOT NULL;
 INSERT INTO schema_migrations VALUES(60,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=60;
 `;

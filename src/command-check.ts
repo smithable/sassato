@@ -10,7 +10,7 @@ import { shellCommands } from './relay-approval.js';
 export interface Needs { words: string[]; text?: boolean; flags?: string[] }
 const NOTE: Needs = { words: ['task', 'note'], text: true };
 export const COMMAND_NEEDS: Record<string, Needs> = {
-  take: { words: ['task'] }, drop: NOTE, release: NOTE, reopen: NOTE, note: NOTE, submit: NOTE,
+  take: { words: ['task'] }, reassign: { words: ['task'], flags: ['reason', 'expect'] }, drop: NOTE, release: NOTE, reopen: NOTE, note: NOTE, submit: NOTE,
   resolve: { words: ['blocker', 'resolution'], text: true }, handoff: { words: ['task', 'role', 'summary'], text: true }, send: { words: ['recipient', 'message'], text: true },
   'fact set': { words: ['key', 'fact'], text: true, flags: ['source'] }, 'supervise retire': { words: ['role'], flags: ['reason'] },
   'supervise rebind-checkout': { words: ['role'], flags: ['checkout', 'retirement', 'fingerprint', 'reason'] },

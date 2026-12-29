@@ -48,6 +48,14 @@ export function meets(level: Level | undefined, must: Level): boolean {
 }
 export const levelText = (level: { tier: string | null; effort: string | null } | undefined): string => level?.tier ? `${level.tier}${level.effort ? `/${level.effort}` : ''}` : 'no known level';
 
+/** Whether a model and its advisor are the ones the SHOULD names; true with no model named. */
+export function isPreferred(task: Row, model: string | null, advisor: string | null, familyOf: (value: unknown) => string | null, keyOf: (value: string) => string): boolean {
+  const { model: wanted } = taskLevels(task).should;
+  if (!wanted) return true;
+  const [name, help = null] = wanted.split('+');
+  try { return !!model && keyOf(model) === name && familyOf(advisor) === familyOf(help); } catch { return false; }
+}
+
 /** The least effort, medium or above, at which the model meets the MUST; undefined when none does. */
 export const leastEffort = (runs: Omit<Runs, 'effort'>, must: Level): string | undefined => MARK_EFFORTS.find((effort) => meets(levelOf({ ...runs, effort }), must));
 

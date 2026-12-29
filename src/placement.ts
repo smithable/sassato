@@ -14,6 +14,7 @@ import { type Row, type Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { assertTakes, CATEGORIES, NEEDS, TYPES } from './tasks.js';
 import { effortForTask, isCritical, recordedEffort } from './task-effort.js';
+import { levelOf, levelText, meets, mustOf, isPreferred, taskLevels, type Runs } from './task-levels.js';
 import { readyRows } from './pick.js';
 import { slotOf } from './kinds.js';
 
@@ -276,7 +277,7 @@ export function startSubject(s: Store, role: string, task: Row, read = false): W
   const r = once(s, ['role', role], () => s.role(role));
   const advisor = settingsAdvisor(workspaceSettings(s) as unknown as Row, role);
   let effort: string | null = null;
-  try { effort = effortForTask(task, r, read).effort; } catch { /* Start admission reports provider effort errors. */ }
+  try { effort = effortForTask(task, { ...r, advisor }, read).effort; } catch { /* Start admission reports provider effort errors. */ }
   return { provider: r.provider, family: familyOf(r.model), model: r.model, advisor_family: familyOf(advisor), effort };
 }
 
@@ -331,7 +332,9 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     if (act === 'read' && f.critical)
       out.push({ level: 'refuse', rule: 'gemini-critical', text: 'Gemini cannot provide the required read for critical or core work' });
   }
-  const fable = me.family === 'fable';
+  const fable = me.family === 'fable', must = act === 'read' ? undefined : mustOf(task);
+  // Gemini's launcher gives a worker the task's own effort, and records none.
+  const level = levelOf({ provider: provider ?? null, family: me.family, advisor: me.advisor_family, model: me.model ?? null, effort: me.effort ?? (provider === 'gemini' ? task.effort ?? null : null) });
   if (me.advisor_family === 'fable') out.push({ level: 'refuse', rule: 'fable-advisor', text: 'Fable does not advise another model' });
   if (fable) {
     const named = !task.for_kind && (task.for_role === role || (task.owner === role &&
@@ -339,12 +342,16 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     const privileged = act !== 'route' || !!s.actor && (s.acts(s.actor) || workspaceSettings(s).orchestrator === s.actor);
     if (act === 'read' || task.work_type === 'review' || task.category === 'review')
       out.push({ level: 'refuse', rule: 'fable-review', text: 'Fable does not review work' });
-    else if (provider !== 'claude' || isModelTier(task.needs) || !isFableScope(task.scope) || !named || !privileged)
-      out.push({ level: 'refuse', rule: 'fable-scope', text: 'Fable requires a named assignment by a human or the orchestrator for business or whole-setup architecture work without a tier' });
+    else if (provider !== 'claude' || (must ? !meets(level, must) : isModelTier(task.needs)) || !isFableScope(task.scope) || !named || !privileged)
+      out.push({ level: 'refuse', rule: 'fable-scope', text: 'Fable requires a named assignment by a human or the orchestrator for business or whole-setup architecture work, without a tier or with a MUST it meets' });
   }
   if (isModelTier(task.needs)) {
     const tier = modelTier(provider ?? null, me.family, me.advisor_family, me.model ?? null, me.effort ?? null);
-    if (act !== 'read' && tier !== task.needs && !(me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2')) {
+    if (must && !meets(level, must))
+      out.push({ level: 'refuse', rule: 'must', text: `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''} at ${me.effort ?? 'an effort not recorded'}, ${levelText(level)}) is below T${task.id}'s MUST ${levelText(must)}` });
+    else if (must && act === 'take' && !input.subject && !isPreferredBy(task, me.model ?? null, me.advisor ?? me.advisor_family))
+      out.push({ level: 'warn', rule: 'should', text: `T${task.id}'s SHOULD is ${taskLevels(task).should.model}, and ${role} runs on ${me.model ?? 'an unknown model'}` });
+    if (!must && act !== 'read' && tier !== task.needs && !(me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2')) {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${(provider === 'gemini' ? me.model : me.family) ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
     }
     if (act === 'take' && !input.subject && me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2') {
@@ -410,6 +417,14 @@ export function classesFor(provider: string | null, model: string | null, adviso
   const family = familyOf(model), tier = modelTier(provider, family, familyOf(advisor), model, effort);
   if (tier === 'tier-1' && family === 'opus') return [...legacy, tier, 'tier-2'];
   return tier ? [...legacy, tier] : legacy;
+}
+
+export const isPreferredBy = (task: Row, model: string | null, advisor: string | null): boolean => isPreferred(task, model, advisor, familyOf, modelKey);
+/** Whether a model does the task: it meets the MUST of a marked one, else the task's needs is among its classes. */
+export function doesTask(task: Row, runs: Omit<Runs, 'family'>): boolean {
+  const must = mustOf(task);
+  return must ? meets(levelOf({ ...runs, family: familyOf(runs.model), advisor: familyOf(runs.advisor) }), must)
+    : classesFor(runs.provider, runs.model, runs.advisor, runs.effort).includes(task.needs ?? 'opus');
 }
 
 export function roleClasses(s: Store, role: string, starting = false): string[] {
@@ -485,14 +500,14 @@ export function takeRefused(s: Store, task: Row, role: string): boolean {
 }
 
 /** The kinds of worker a new worker for a task could be: the family and advisor of each agent role of the task's class. */
-export const newWorkerKinds = (s: Store, task: Row): Who[] => once(s, ['worker-kinds', task.needs, task.effort, task.ui, task.work_type], () => workerKinds(s, task));
+export const newWorkerKinds = (s: Store, task: Row): Who[] => once(s, ['worker-kinds', task.needs, task.effort, task.must_effort, task.ui, task.work_type], () => workerKinds(s, task));
 function workerKinds(s: Store, task: Row): Who[] {
   const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();
   for (const r of s.all("SELECT name,provider,model,reasoning_effort FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)) {
     const advisor = settingsAdvisor(settings, r.name);
     let effort: string | null;
-    try { effort = effortForTask(task, r).effort; } catch { continue; }
-    if (!classesFor(r.provider, r.model, advisor, effort).includes(task.needs ?? 'opus')) continue;
+    try { effort = effortForTask(task, { ...r, advisor }).effort; } catch { continue; }
+    if (!doesTask(task, { provider: r.provider, model: r.model, advisor, effort })) continue;
     const who = { provider: r.provider, family: familyOf(r.model), advisor_family: familyOf(advisor), model: r.model, effort };
     seen.set(`${who.provider}/${who.model}/${who.advisor_family}/${who.effort}`, who);
   }

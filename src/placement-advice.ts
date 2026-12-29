@@ -5,6 +5,7 @@ import { barredRoles, pick, type PickOptions } from './pick.js';
 import { familyOf, newWorkerKinds, placementCheck, roleClasses } from './placement.js';
 import { recommend } from './model-recommendation.js';
 import { providerOfFamily } from './model-needs.js';
+import { mustOf } from './task-levels.js';
 import type { Row, Store } from './storage.js';
 import { liveWorker, startAskedFor } from './supervisor-placement.js';
 import { EFFORTS, pendingHandoff } from './tasks.js';
@@ -28,8 +29,8 @@ export function providersAvailable(usage: Usage, provider: string, advisor: stri
 }
 
 function eligible(s: Store, task: Row, role: Row, now: number): boolean {
-  return roleClasses(s, role.name).includes(task.needs ?? 'opus') &&
-    (!task.effort || (EFFORTS.includes(role.reasoning_effort) && EFFORTS.indexOf(role.reasoning_effort) >= EFFORTS.indexOf(task.effort))) &&
+  return (!!mustOf(task) || roleClasses(s, role.name).includes(task.needs ?? 'opus')) &&
+    (!task.effort || !!mustOf(task) || (EFFORTS.includes(role.reasoning_effort) && EFFORTS.indexOf(role.reasoning_effort) >= EFFORTS.indexOf(task.effort))) &&
     !activeStop(s, [role.name]) &&
     !(role.usage_until && Date.parse(role.usage_until) > now) &&
     !providerHold(s, role.provider, now) &&

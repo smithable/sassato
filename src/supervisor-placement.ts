@@ -10,8 +10,9 @@ import { activeStop } from './control.js';
 import { CHECKOUT_REBIND } from './checkouts.js';
 import { send } from './coordination.js';
 import { holdActive, holdReason } from './install-hold.js';
-import { placementCheck, roleClasses } from './placement.js';
+import { isPreferredBy, placementCheck, roleClasses } from './placement.js';
 import { isModelTier } from './model-needs.js';
+import { mustOf, taskLevels } from './task-levels.js';
 import { barredRoles, LIGHT_CATEGORIES, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
@@ -24,7 +25,7 @@ import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js
 import { idleBlocker } from './supervisor-idle.js';
 import { once, readOnce, type Answers } from './look.js';
 import { taskHeld } from './supervisor-workers.js';
-import { underWorkers, workspaceSettings } from './workspace-settings.js';
+import { roleAdvisor, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 export { once, readOnce };
 
@@ -106,7 +107,8 @@ function unfit(s: Store, role: string, row: Row, barred: string[], now: number, 
   if (barred.includes(role)) return `${role} is a human, a coordinator or outside open_work_roles`;
   if (once(s, ['stop', role], () => activeStop(s, [role]))) return `a STOP is active for ${role}`;
   const r = once(s, ['role', role], () => s.role(role)), needs = row.needs ?? 'opus';
-  if (!classesOf(s, role).includes(needs)) return `${role} (${r.provider} ${r.model ?? 'no model'}) does not do ${needs}`;
+  // A marked task's MUST is judged by the placement check below, on the effort a start of the role would have.
+  if (!mustOf(row) && !classesOf(s, role).includes(needs)) return `${role} (${r.provider} ${r.model ?? 'no model'}) does not do ${needs}`;
   // This step starts no owned or routed task.
   const canStart = (other: Row) => !other.owner && !other.for_role && !taskHeld(s, other, now) && !noRoomNow(s, other, round.room, round.heavyGiven);
   const refused = placementCheck(s, { act: 'take', role, task: row, starting: !liveWorker(s, role), canStart }).find((f) => f.level === 'refuse');
@@ -149,7 +151,16 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
   for (const role of roles) { const why = unfit(s, role, row, barred, now, round); if (why) refusals.push(why); else fits.push(role); }
   if (!fits.length) return { outcome: 'waiting', reason: `no role in placement_roles fits: ${refusals.join('; ') || 'none listed'}` };
   // Model first: the best-fitting class; within it, live context, newest first, then the role name.
-  const best = Math.min(...fits.map((r) => fitRank(s, r, needs))), first = fits.filter((r) => fitRank(s, r, needs) === best).sort();
+  const best = Math.min(...fits.map((r) => fitRank(s, r, needs))), fit = fits.filter((r) => fitRank(s, r, needs) === best).sort();
+  // T6781: the roles on the SHOULD's model first; another that meets the MUST only when none of those can have it, with the reason.
+  const wanted = taskLevels(row).should.model, preferred = fit.filter((r) => isPreferredBy(row, s.role(r).model, roleAdvisor(workspaceSettings(s), r)));
+  const plan = preferred.length ? planAmong(s, row, preferred, now, fresh, round) : undefined, others = fit.filter((r) => !preferred.includes(r));
+  if (plan && plan.outcome !== 'waiting' || !others.length) return plan;
+  const other = planAmong(s, row, others, now, fresh, round);
+  if (other.outcome === 'waiting') return { ...other, reason: plan ? `${plan.reason}; ${other.reason}` : other.reason };
+  return { ...other, reason: `${other.reason}; its SHOULD ${wanted} is left: ${plan?.reason ?? 'no role in placement_roles runs on it'}` };
+}
+function planAmong(s: Store, row: Row, first: string[], now: number, fresh: (role: string, task: string) => string | undefined, round: Round): Plan {
   const matched = first.map((role) => ({ role, worker: liveWorker(s, role) }))
     .map((c) => ({ ...c, evidence: c.worker ? contextOf(s, c.role, row, now, c.worker) : undefined }))
     .filter((c) => c.worker && c.evidence && !queuedFor(s, c.role))
