@@ -62,7 +62,7 @@
     "deploy/sassato-server.service"
   ],
   "scripts": {
-    "build": "node scripts/clean-build.mjs && tsc && node scripts/index-parser.mjs && node scripts/build-info.mjs",
+    "build": "node scripts/clean-build.mjs && tsc && node scripts/bundle.mjs && node scripts/index-parser.mjs && node scripts/build-info.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/lint.mjs",
     "changelog": "node scripts/changelog.mjs",
@@ -73,6 +73,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "esbuild": "0.28.2",
     "playwright-core": "1.63.0",
     "typescript": "^5.9.0"
   },

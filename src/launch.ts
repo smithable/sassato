@@ -185,6 +185,8 @@ function nativeOptions(options:LaunchOptions):LaunchOptions {
   delete result.newWindow; delete result.window;
   return result;
 }
+// By name, not import.meta.url alone: in the command's one file (scripts/bundle.mjs) that is the bundle, which is never started so.
+const script=fileURLToPath(new URL('./launch.js',import.meta.url));
 /** Build one Windows Terminal invocation. A target of 'new' creates a separate window per role. */
 export function windowsTerminalArgs(store:Store,plan:LaunchPlan,options:LaunchOptions={},runtime?:LaunchRuntime):string[] {
   check(plan.terminal==='windows-terminal'&&plan.window!==null,'Expected a Windows Terminal launch plan');
@@ -192,8 +194,7 @@ export function windowsTerminalArgs(store:Store,plan:LaunchPlan,options:LaunchOp
   const distro=text(options.distro??process.env.WSL_DISTRO_NAME??'','WSL distribution',128);
   // The child supervises one native provider. Terminal-only switches must not reach it.
   const token=Buffer.from(JSON.stringify({db:store.path,workspace:store.workspace,role:plan.role,actor:store.actor,options:nativeOptions(options),runtime})).toString('base64url');
-  const module=fileURLToPath(import.meta.url);
-  const args=['-w',plan.window,'new-tab','--title',plan.role,'wsl.exe','-d',distro,'--exec',process.execPath,module,'--run-token',token];
+  const args=['-w',plan.window,'new-tab','--title',plan.role,'wsl.exe','-d',distro,'--exec',process.execPath,script,'--run-token',token];
   check(args.every(a=>!/[;\r\n\0"]/.test(a)),'Windows Terminal arguments cannot contain semicolons, quotes or control characters');
   return args;
 }
@@ -537,7 +538,9 @@ async function launchInternal(store:Store,roles:string[],options:LaunchOptions,r
   }
   return plans;
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)&&process.argv[2]==='--run-token') {
+// Not awaited at the module's level: launch.js is in an import cycle, which such a wait would stop for good in the bundle.
+if(process.argv[1]&&resolve(process.argv[1])===script&&process.argv[2]==='--run-token')void runToken();
+async function runToken():Promise<void> {
   let store:Store|undefined,runtime:LaunchRuntime|undefined;
   try {
     check(process.argv[3]?.length<=64_000,'Invalid launch payload');

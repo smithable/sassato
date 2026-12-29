@@ -4,6 +4,13 @@ Sassato keeps independent provider processes coordinated through a local SQLite 
 The CLI is compiled TypeScript with no runtime npm dependencies. A small `Store` adapter
 encapsulates `node:sqlite`, so a future driver change need not change CLI commands.
 
+The build also puts `dist/cli.js` and all it imports into one file, `dist/cli.bundle.js`
+(`scripts/bundle.mjs`, with the development dependency esbuild), and `bin/sassato.js` starts
+that one: a command then loads two files in place of some 180. The separate modules stay in
+`dist/` beside it, since workers, bootstraps and helpers are started by path from there, and
+tests import them. A module that starts itself names its own file; in the one file
+`import.meta.url` is the bundle's.
+
 The independent [repository index](index.md) uses immutable exact-commit file caches
 and transient worktree overlays. Its lockfile-resolved compiler API is bundled at
 build time and loaded only by code-map commands. Index commands do not open `Store`.
