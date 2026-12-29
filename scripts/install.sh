@@ -218,6 +218,8 @@ chmod 600 "$into/before.db"
 cp -p "$into/before.db" "$into/proof.db"
 SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js migrate || die "migrate failed on the copy; nothing was installed"
 SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js doctor || die "doctor failed on the copy; nothing was installed"
+# T6716: a worker that would refuse the supervisor's restart is said now, not after the switch.
+SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js supervise restart-check || die "the supervisor could not be restarted after this install (the workers named above); nothing was installed"
 oldreads=1
 if ! SASSATO_DB="$into/proof.db" onws "$node_bin" "$old/bin/sassato.js" doctor >/dev/null 2>&1; then oldreads=0; echo "install.sh: warning: the old build cannot read the migrated schema, so a failure after the live migrate will NOT put the old build back" >&2; fi
 rm -f "$into"/proof.db*

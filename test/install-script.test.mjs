@@ -20,7 +20,7 @@ function fixture(t, { folder = false, fake = false } = {}) {
   if (fake) {   // a project that builds, with a CLI that answers --version and fails doctor on the database named FAIL_DB
     writeFileSync(join(clone, 'package-lock.json'), '{"name":"fixture","version":"0.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.0.0"}}}\n');
     mkdirSync(join(clone, 'bin'));
-    writeFileSync(join(clone, 'bin', 'sassato.js'), 'const a=process.argv[2];if(a==="doctor"&&process.env.WS_LOG)require("fs").appendFileSync(process.env.WS_LOG,(process.env.SASSATO_WORKSPACE||"-")+"\\n");if(a==="--version")console.log(JSON.stringify({build:"fx1"}));else if(a==="doctor"&&process.env.SASSATO_DB===process.env.FAIL_DB)process.exit(1);\n');
+    writeFileSync(join(clone, 'bin', 'sassato.js'), 'const a=process.argv[2];if(a==="doctor"&&process.env.WS_LOG)require("fs").appendFileSync(process.env.WS_LOG,(process.env.SASSATO_WORKSPACE||"-")+"\\n");if(a==="--version")console.log(JSON.stringify({build:"fx1"}));else if(a==="doctor"&&process.env.SASSATO_DB===process.env.FAIL_DB)process.exit(1);else if(process.argv[3]==="restart-check"&&process.env.HELD_WORKER){console.error(process.env.HELD_WORKER);process.exit(4);}\n');
   }
   git(clone, 'add', '.'); git(clone, 'commit', '-q', '-m', 'main'); git(clone, 'push', '-q', 'origin', 'HEAD:main');
   const onMain = git(clone, 'rev-parse', 'HEAD');
@@ -94,6 +94,16 @@ test('a real folder as the installed package is switched by two renames, and a f
   const b = bad.run('--commit', bad.onMain, '--into', intoBad);   // doctor fails on the live database only, after the switch
   assert.notEqual(b.status, 0); assert.match(b.stderr, /is back in place/);
   bad.untouched(); assert.equal(existsSync(join(bad.pkg, 'dist', 'cli.js')), true); assert.equal(existsSync(join(intoBad, 'old-build')), false);
+});
+
+test('a worker that would refuse the supervisor\'s restart stops the install before the switch, in a dry run too (T6716)', (t) => {
+  const f = fixture(t, { folder: true, fake: true });
+  process.env.HELD_WORKER = 'builder generation 3 (blocked)'; t.after(() => { delete process.env.HELD_WORKER; });
+  for (const more of [['--dry-run'], []]) {
+    const r = f.run('--commit', f.onMain, '--into', join(f.dir, `into${more.length}`), ...more);
+    assert.notEqual(r.status, 0); assert.match(r.stderr, /builder generation 3 \(blocked\)[^]*could not be restarted after this install[^]*nothing was installed/);
+    f.untouched();
+  }
 });
 
 // T2818: the workspace, and the export folder of a run that failed.

@@ -882,7 +882,11 @@ A successful migration and doctor check cover the installed CLI. Before declarin
 the supervisor healthy, the authorized operator must also restart and verify
 `sassato-supervisor.service`. Use the stable global CLI path in the unit. Record
 the reviewed full commit and build ID **before** the install. Confirm that there
-are no pending starts, transitions, STOPs or protected jobs. Keep requests paused
+are no pending starts, transitions, STOPs or protected jobs. `supervise restart-check`
+names each worker whose record or program would refuse the restart, such as a blocked
+one whose program is still alive. `install.sh` asks the same on its copy of the database,
+in a dry run too, and installs nothing while there is one. Such a worker is never taken
+over by the new build: a human reconciles or ends it first. Keep requests paused
 through verification, especially when upgrading an older service that cannot
 read the new inhibition file.
 

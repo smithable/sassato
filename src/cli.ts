@@ -103,6 +103,7 @@ import { advisoryUsageStatus } from './usage-advisory.js';
 import { cancelNext, forgetNext, nextSettings, storeNext } from './role-next.js';
 import { hasControllingTerminal, parentRole } from './write-origin.js';
 import { checkFirstStart, checkInstalledService, renderFirstStartCheck } from './supervisor-check.js';
+import { restartBlockers } from './supervisor-install.js';
 import { roleStatus } from './supervisor-rolestatus.js';
 import { retireGeneration } from './supervisor-retire.js';
 import { previewCheckoutRebind, rebindCheckout } from './supervisor-rebind.js';
@@ -312,6 +313,7 @@ Supervisor: supervise [status] | supervise ping ROLE | supervise ack NONCE --gen
             supervise rebind-checkout ROLE --dry-run | --checkout ID --retirement E1 --fingerprint HEX --reason TEXT
               (human or approved relay applies a recreated start worktree at the retired checkout's path)
             supervise check ROLE [--task T1] [--checkout ID] (read-only first-start checks)
+            supervise restart-check (which workers would refuse the supervisor's restart after an install; exit 4)
             supervise alternate-check --file FILE [--profile-digest SHA] (human; offline alternate-provider check)
             supervise session-identity ROLE (human or that supervised role; read-only reconciled identity)
             supervise start ROLE --task T1 --checkout ID (human; a role's first supervised generation)
@@ -446,7 +448,7 @@ export const allowed: Record<string,string[]> = {
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],'hold set':[],'hold clear':[],'hold show':[],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job detach':['kind','log','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats trend':['days'],'stats reporting':['since','until'],'stats import-evidence':[],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
-  'supervise add-roles':['roles','maximum','log'],'supervise withdraw':['reason'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise rebind-checkout':['checkout','retirement','fingerprint','reason','dry-run'],'supervise start':['task','checkout'],'supervise check':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
+  'supervise add-roles':['roles','maximum','log'],'supervise withdraw':['reason'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise rebind-checkout':['checkout','retirement','fingerprint','reason','dry-run'],'supervise start':['task','checkout'],'supervise check':['task','checkout'],'supervise restart-check':[],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
   'supervise alternate-check':['file','profile-digest'],'supervise session-identity':[],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],'brief cancel-handoff':['reason'],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
@@ -808,7 +810,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
       return;
     }
     else {
-      const reads=['kinds','workers','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise session-identity','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats trend','stats reporting','merge show','deferred-review list','deferred-review verify','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','waits-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['kinds','workers','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise restart-check','supervise session-identity','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats trend','stats reporting','merge show','deferred-review list','deferred-review verify','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','waits-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||['grant list','grant show','grant install-config'].includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['tier-batch','retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import','workers move','supervise rebind-checkout'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
@@ -1207,6 +1209,12 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           break;
         }
         case 'supervise check': {const role=arg('worker role');empty();result=checkFirstStart(s,role,{task:str('task'),checkout:str('checkout')});break;}
+        case 'supervise restart-check': {
+          empty();
+          const refused=restartBlockers(s);
+          check(!refused.length,`The supervisor's restart after an install would be refused:\n${refused.join('\n')}`,4);
+          result={clear:true};break;
+        }
         case 'supervise alternate-check': empty();result=checkAlternateStart(s,need('file'),str('profile-digest'));break;
         case 'supervise session-identity': {const role=arg('worker role');empty();result=supervised.supervisedSessionIdentity(s,role);break;}
         case 'supervise start': {const role=arg('worker role');empty();s.requireHuman(true);checkInstalledService(s);result=requestStart(s,role,need('task'),need('checkout'));break;}

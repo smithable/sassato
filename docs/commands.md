@@ -59,6 +59,9 @@ See [Delayed starts after an install](supervisor.md#start-at-service-start-and-t
 `last_start_outcome` with the outcome, time and any refusal reason. A missed ping,
 stale checkpoint or missing waiter never authorizes termination or replacement.
 
+`supervise restart-check` names the workers that would refuse the supervisor's restart
+after an install, and then exits 4. Any role can run it; it only reads.
+
 `supervise check ROLE [--task T] [--checkout ID]` lists the conditions for a
 first start and gives a fix for each unmet condition. Any role can run it. It
 uses the role's single owned candidate task and its registered working directory
