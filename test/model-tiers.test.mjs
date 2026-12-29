@@ -188,11 +188,11 @@ test('placements respect explicit tiers and the specialist UI and decision signa
   assert.equal(refusal(draft, 'b').rule, 'fable-scope');
   assert.equal(refusal(draft, 'a').rule, 'tier-ui');
   assert.equal(startEffort(s, 'opus-1', draft.id).effort, 'high');
-  assert.equal(refusal(final, 'opus-1', 'read').rule, 'tier-ui');
+  assert.equal(refusal(look, 'opus-1').rule, 'model-tier');
   recordEffort(s, 'opus-1', uiWorker, { effort: 'high', source: 'fixture' });
   assert.equal(refusal(draft, 'opus-1'), undefined);
-  assert.equal(refusal(final, 'opus-1', 'read'), undefined);
   assert.equal(refusal(look, 'opus-1'), undefined);
+  assert.equal(refusal(look, 'a').rule, 'tier-ui');
   assert.equal(refusal(final, 'b', 'read').rule, 'fable-review');
   assert.equal(refusal(look, 'b').rule, 'fable-review');
   assert.equal(refusal(look, 'b', 'read').rule, 'fable-review');
@@ -205,6 +205,36 @@ test('placements respect explicit tiers and the specialist UI and decision signa
   assert.equal(takeTask(s, light.id).owner, 'c');
   s.actor = 'b';
   assert.throws(() => takeTask(s, draft.id), /UI drafts/);
+});
+
+test('work marked final-look gets an ordinary read, never by Opus when Opus wrote it, and a warning that the look is its own task', (t) => {
+  const { s, dir } = fixture(t);
+  setRole(s, 'a', astra);
+  setRole(s, 'c', { provider: 'codex', model: 'gpt-6.2-sol' });
+  for (const role of ['opus-1', 'opus-2']) setRole(s, role, { provider: 'claude', model: 'claude-opus-5-6', reasoning_effort: 'high' });
+  managedEffort(s, dir, 'opus-2', 'high');
+  const built = more => {
+    s.actor = 'human';
+    const task = addTask(s, { title: 'Built by Opus', forRole: 'opus-1', ui: 'final-look', ...more });
+    s.actor = 'opus-1';
+    takeTask(s, task.id);
+    submitTask(s, task.id, 'Ready for review');
+    s.actor = 'human';
+    return (role) => placementCheck(s, { act: 'read', role, task: s.task(task.id) });
+  };
+  const refused = findings => findings.filter(row => row.level === 'refuse').map(row => row.rule);
+  const ordinary = built({}), critical = built({ category: 'sassato' });
+  assert.deepEqual(refused(ordinary('c')), []);
+  assert.ok(ordinary('c').some(row => row.rule === 'final-look' && row.level === 'warn'));
+  assert.deepEqual(refused(ordinary('opus-2')), ['own-work']);
+  assert.deepEqual(refused(critical('c')), ['critical-reader']);
+  assert.deepEqual(refused(critical('opus-2')), ['own-work']);
+  managedEffort(s, dir, 'a', 'high');
+  assert.deepEqual(refused(critical('a')), []);
+  // The look itself: a task of its own, for Opus at high though Opus built the change, and for no other model.
+  const look = addTask(s, { title: 'Look at it', ui: 'final-look', type: 'review' }), take = role => placementCheck(s, { act: 'take', role, task: s.task(look.id) });
+  assert.deepEqual([refused(take('opus-2')), refused(take('a')), refused(take('c'))], [[], ['tier-ui'], ['tier-ui']]);
+  assert.ok(!take('opus-2').some(row => row.rule === 'final-look'));
 });
 
 test('retagging preview leaves old explicit needs, defaults and named work intact', (t) => {
@@ -456,6 +486,12 @@ test('Astra critical approval and its install receipt require high in the curren
   recordEffort(s, 'astra-1', worker, { effort: 'high', source: 'fixture' });
   s.actor = 'astra-1';
   assert.equal(approve().receipt, 'IR1');
+  // The receipt asks for the effort itself, not only through the verdict it stands on.
+  s.actor = 'human';
+  recordEffort(s, 'astra-1', worker, { effort: 'medium', source: 'fixture' });
+  s.actor = 'astra-1';
+  assert.throws(() => recordInstallReview(s, task.id, evidence, baseline), /eligible independent top-model reviewer/);
+  assert.equal(s.get('SELECT count(*) n FROM standing_install_reviews').n, 1);
 });
 
 test('Fable needs a human or orchestrator to name it on untiered scoped work', t => {

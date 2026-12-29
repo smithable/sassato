@@ -197,7 +197,7 @@ function placedTargets(s: Store, task: Row, reason?: string): Row {
 /** T4155: a kind is checked as the would-be worker it stands for (its family and advisor). */
 function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
   let tier: ModelTier | undefined;
-  if (isUiSpecialistWork(task.ui, task.work_type, act === 'read') || act === 'read' && isCritical(task)) {
+  if (act === 'read' ? isCritical(task) : isUiSpecialistWork(task.ui, task.work_type)) {
     tier = 'tier-1';
   } else if (act !== 'read' && isModelTier(task.needs)) {
     tier = task.needs;

@@ -1,7 +1,7 @@
 import { setHold, settleHold } from '../dist/install-hold.js';
 import { reportLong,startNext } from '../dist/supervisor-next.js';
 import { withdrawHandover } from '../dist/supervisor-handover.js';
-import { openStart,placesTaken } from '../dist/supervisor-start.js';
+import { openStart,placesTaken,requestStart } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,submitTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
@@ -26,6 +26,7 @@ import { fixture,until } from './fixtures/controller.mjs';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
 import { send,setRole } from '../dist/coordination.js';
+import { placementCheck } from '../dist/placement.js';
 import { blockedRole,clearReplacementBlock,scanScope,startOutcome,successorRound } from '../dist/supervisor-successor.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';
 import { assertOrdinaryLaunchAllowed,launchLockPath } from '../dist/launch-admission.js';
@@ -798,8 +799,8 @@ const pickStart=({f,io})=>{io.room=ROOM;asHuman(f,()=>setWorkspaceSettings(f.s,{
 const starts=f=>f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-start' AND entity_id='builder' ORDER BY id").map(e=>({action:e.action,...JSON.parse(e.detail)}));
 const opus={model:'claude-opus-5-5',before:pickStart};
 /** Finished, ready, and retired by the next round. */
-async function finished(t,arrange){
-  const run=await idleHandover(t,opus),{f,io,ready,log}=run;
+async function finished(t,arrange,model=opus.model){
+  const run=await idleHandover(t,{...opus,model}),{f,io,ready,log}=run;
   const made=arrange?.(run);json(await ready());log.length=0;
   return {...run,made,retire:()=>successorRound(f.s,Date.now(),io)};
 }
@@ -815,6 +816,16 @@ test('a finished worker is retired and its role started afresh, once, on the nex
   assert.equal(starts(f).at(-1).action,'started',JSON.stringify(log));assert.equal(units.started.length,before+1);
   assert.equal(worker(f).generation,1);assert.equal(JSON.parse(worker(f).context).task_id,made.next);
   for(const id of [made.sonnet,made.later])assert.equal(f.s.task(id).owner,null);
+});
+
+test('a start after a finish goes to ready tier-one work before an explicit high tier-two task (T6615)',async t=>{
+  const {f,made,retire}=await finished(t,({f})=>({middle:newTask(f,'High tier-two work',{needs:'tier-2',effort:'high',priority:9}),top:newTask(f,'Tier-one work',{needs:'tier-1',priority:1})}),'claude-opus-5-6');
+  await retire();
+  assert.deepEqual(starts(f).map(e=>[e.action,e.task]),[['requested',made.top]]);assert.equal(f.s.task(made.middle).owner,null);
+  // The rule itself for a role about to start, which has no session yet.
+  const refused=()=>f.s.tx(()=>placementCheck(f.s,{act:'take',role:'builder',task:f.s.task(made.middle),starting:true})).filter(x=>x.level==='refuse').map(x=>x.rule);
+  assert.deepEqual(refused(),['opus-priority']);
+  f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(made.top).id);assert.deepEqual(refused(),[]);
 });
 
 test('a finished worker is retired with nothing started when the list, the pick or a STOP says so (T3577)',async t=>{
@@ -1245,12 +1256,12 @@ test('an inert Codex critical read starts and hands over at recorded Astra high 
 });
 
 test('a worker whose recorded effort no longer fits its task is replaced by one that fits', async t => {
-  const { f, fake, io, log, ask } = unstarted(t, fixture(t, false, { openTask: true }));
+  const { f, fake, io, log } = unstarted(t, fixture(t, false, { openTask: true }));
   asHuman(f, () => {
     setRole(f.s, 'builder', { model: 'claude-opus-5-6' });
     updateTask(f.s, f.task.id, { version: f.s.task(f.task.id).version, needs: 'tier-2' });
   });
-  json(ask());
+  asHuman(f, () => requestStart(f.s, 'builder', f.task.id, f.checkout.checkout_id));
   await successorRound(f.s, Date.now(), io);
   const effort = () => JSON.parse(f.s.get("SELECT detail FROM events WHERE entity='supervisor-replace' AND entity_id='builder' AND action='effort' ORDER BY id DESC LIMIT 1").detail).effort;
   assert.equal(effort(), 'medium');
@@ -1266,28 +1277,37 @@ test('a worker whose recorded effort no longer fits its task is replaced by one 
   assert.equal(effort(), 'high');
 });
 
-test('a stored Fable advisor cannot replace the worker on held tier-one work', async t => {
-  const { f, fake, io, log, ask } = unstarted(t, fixture(t, false, { openTask: true }));
-  asHuman(f, () => {
-    setRole(f.s, 'builder', { model: 'claude-opus-5-6' });
-    updateTask(f.s, f.task.id, { version: f.s.task(f.task.id).version, needs: 'tier-1' });
+for (const [work, needs] of [['tier-one work', 'tier-1'], ['ordinary work', null]]) for (const when of ['before ready', 'at the last look before the signal', 'after the signal'])
+  test(`a Fable advisor stored ${when} starts no successor on held ${work} (T6615)`, async t => {
+    const { f, fake, io, log } = unstarted(t, fixture(t, false, { openTask: true }));
+    asHuman(f, () => {
+      setRole(f.s, 'builder', { model: 'claude-opus-5-6' });
+      if (needs) updateTask(f.s, f.task.id, { version: f.s.task(f.task.id).version, needs });
+    });
+    asHuman(f, () => requestStart(f.s, 'builder', f.task.id, f.checkout.checkout_id));
+    await successorRound(f.s, Date.now(), io);
+    const { endWaiter, ready } = await handingOver({ f, fake }, 1), before = worker(f);
+    json(await fake.ask(1, 'take', f.task.id));
+    const store = () => asHuman(f, () => storeNext(f.s, 'builder', { advisor: 'claude-fable-5-2' }));
+    if (when === 'before ready') store();
+    await endWaiter();
+    json(await ready());
+    log.length = 0;
+    // The effort is logged once, between the first look at the plan and the last one.
+    const step = when === 'before ready' ? undefined : when === 'after the signal' ? entry => entry.step === 'signal' : entry => entry.event === 'effort', write = io.log;
+    let stored = !step;
+    io.log = entry => { write(entry); if (!stored && step(entry)) { stored = true; store(); } };
+    await successorRound(f.s, Date.now(), io);
+    assert.ok(stored);
+    assert.ok(log.some(entry => /Fable does not advise/.test(entry.reason)), JSON.stringify(log));
+    assert.equal(worker(f).generation, before.generation);
+    assert.ok(!log.some(entry => ['spawned', 'released'].includes(entry.step)), JSON.stringify(log));
+    const signalled = when === 'after the signal';
+    assert.equal(log.some(entry => entry.step === 'signal'), signalled);
+    // Refused at admission the predecessor is gone already: the role is blocked and says so, and nothing is started.
+    assert.equal(blockedRole(f.s, 'builder'), signalled, JSON.stringify(log));
+    if (!signalled) { assert.equal(worker(f).pid, before.pid); assert.equal(worker(f).state, 'ready'); }
   });
-  json(ask());
-  await successorRound(f.s, Date.now(), io);
-  const { endWaiter, ready } = await handingOver({ f, fake }, 1);
-  json(await fake.ask(1, 'take', f.task.id));
-  asHuman(f, () => storeNext(f.s, 'builder', { advisor: 'claude-fable-5-2' }));
-  await endWaiter();
-  json(await ready());
-  log.length = 0;
-  const before = worker(f);
-  await successorRound(f.s, Date.now(), io);
-  assert.equal(worker(f).generation, before.generation);
-  assert.equal(worker(f).pid, before.pid);
-  assert.equal(worker(f).state, 'ready');
-  assert.ok(log.some(entry => /Fable does not advise/.test(entry.reason)), JSON.stringify(log));
-  assert.ok(!log.some(entry => entry.step === 'signal'), JSON.stringify(log));
-});
 
 test('a start is refused to anyone but a human, and for a role that is not fully switched on or does not hold the task',async t=>{
   const {f,ask,outcome}=unstarted(t);

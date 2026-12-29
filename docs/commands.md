@@ -1362,7 +1362,7 @@ Sonnet always requires an Opus advisor.
 | Design | Astra / Opus | Astra / Opus | Astra / Opus |
 
 A human or the orchestrator names Fable for untiered whole-setup architecture or business work.
-Fable cannot review work or advise another model. UI drafts and final looks require Opus 5.6 at high effort.
+Fable cannot review work or advise another model. UI drafts and final looks (review tasks of their own) require Opus 5.6 at high effort.
 An explicit critical implementation uses Opus. Critical reviews require recorded high effort for Astra
 or recorded high or xhigh effort for Opus 5.6, with family independence at every effort.
 Review advice waits when the author pairing cannot be verified. Placement rules, worker and provider

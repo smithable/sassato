@@ -25,7 +25,7 @@ export function effortForTask(t: Row | undefined, r: Row, read = false): StartEf
   const opus = r.provider === 'claude' && /^(?:claude-)?opus(?:-|$)/.test(r.model ?? '');
   if (read && t && isCritical(t) && r.provider === 'codex' && isAstra(r.model))
     return { effort: 'high', source: 'critical Astra review' };
-  if (t && opus && isOpus56(r.model) && isUiSpecialistWork(t.ui, t.work_type, read))
+  if (t && !read && opus && isOpus56(r.model) && isUiSpecialistWork(t.ui, t.work_type))
     return { effort: 'high', source: 'Opus UI specialist' };
   if (opus && isOpus56(r.model) && (read ? t && isCritical(t) : t?.needs === 'tier-1'))
     return { effort: read && own === 'xhigh' ? 'xhigh' : 'high', source: read ? 'critical Opus review' : 'Opus tier-1' };
@@ -70,7 +70,7 @@ export function launchEffort(s: Store, role: string, generation: { worker_id: st
   if (t && read && isCritical(t) && r.provider === 'codex' && isAstra(r.model)) {
     check(kept?.effort === 'high', 'No recorded high launch effort for the critical Astra reviewer', 4);
   } else if (t && r.provider === 'claude' && isOpus56(r.model)) {
-    if (isUiSpecialistWork(t.ui, t.work_type, read) || !read && t.needs === 'tier-1')
+    if (!read && (isUiSpecialistWork(t.ui, t.work_type) || t.needs === 'tier-1'))
       check(kept?.effort === 'high', 'No recorded high launch effort for the Opus tier-1 or UI worker', 4);
     else if (read && isCritical(t))
       check(kept?.effort === 'high' || kept?.effort === 'xhigh', 'No recorded high or xhigh launch effort for the critical Opus reviewer', 4);

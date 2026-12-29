@@ -15,6 +15,7 @@ import { workspaceSettings } from './workspace-settings.js';
 import { assertTakes, CATEGORIES, NEEDS, TYPES } from './tasks.js';
 import { effortForTask, isCritical, recordedEffort } from './task-effort.js';
 import { readyRows } from './pick.js';
+import { slotOf } from './kinds.js';
 
 export { isCritical };
 
@@ -284,12 +285,14 @@ export function waitingTierOne(rows: Row[], role: string | undefined, eligible: 
     (!row.for_role || row.for_role === role) && eligible(row));
 }
 /** The ready tier-1 task this running role could take now: a list asks it for every tier-2 row, so once in a look. */
-const tierOneFor = (s: Store, role: string): Row | undefined => once(s, ['tier-one', role], () => waitingTierOne(readyRows(s).rows, role, candidate => {
-  try { assertTakes(s, candidate, role); } catch (error) {
+const tierOneFor = (s: Store, role: string, starting: boolean): Row | undefined => once(s, ['tier-one', role, starting], () => waitingTierOne(readyRows(s).rows, role, candidate => {
+  // A role about to start has no session to claim with yet: only what its start would be asked counts.
+  if (starting) { if (candidate.for_kind && !slotOf(s, role, candidate.for_kind)) return false; }
+  else try { assertTakes(s, candidate, role); } catch (error) {
     if (error instanceof AppError) return false;
     throw error;
   }
-  return !placementCheck(s, { act: 'take', role, task: candidate }).some(finding => finding.level === 'refuse');
+  return !placementCheck(s, { act: 'take', role, task: candidate, starting }).some(finding => finding.level === 'refuse');
 }));
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
@@ -332,13 +335,15 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     if (act !== 'read' && tier !== task.needs && !(me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2')) {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${(provider === 'gemini' ? me.model : me.family) ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
     }
-    if (act === 'take' && !subject && me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2') {
-      const higher = tierOneFor(s, role);
+    if (act === 'take' && !input.subject && me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2') {
+      const higher = tierOneFor(s, role, !!subject);
       // What is the role's already was given to it, by a start above all: only new work waits for tier-1.
       if (higher && !s.get('SELECT 1 FROM tasks WHERE workspace_id=? AND id=? AND owner=?', s.ws, task.id, role)) out.push({ level: 'refuse', rule: 'opus-priority', text: `Tier-1 task T${higher.id} is ready for ${role}` });
     }
   }
-  if (isUiSpecialistWork(task.ui, task.work_type, act === 'read') &&
+  if (task.ui === 'final-look' && task.work_type !== 'review')
+    out.push({ level: 'warn', rule: 'final-look', text: 'A final look is a review task of its own (--type review --ui final-look); this task gets an ordinary read, which a look by Opus is not' });
+  if (act !== 'read' && isUiSpecialistWork(task.ui, task.work_type) &&
       (provider !== 'claude' || !isOpus56(me.model ?? null) || me.effort !== 'high')) {
     out.push({ level: 'refuse', rule: 'tier-ui', text: 'UI drafts and final look are reserved for Opus 5.6 at high effort' });
   }

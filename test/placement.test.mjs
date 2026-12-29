@@ -135,7 +135,7 @@ test('review pairs both ways (F655 rows as a workspace would propose them)', t =
   const rows = [
     [['sol'], { needs: 'sonnet' }, 'op', 'A'], [['ter'], {}, 'son', 'R'], [['op'], {}, 'sol', 'A'], [['sop'], {}, 'sol', 'A'], [['sop'], {}, 'op', 'R'],
     [['sol'], { scope: 'single-file' }, 'sop', 'A'], [['op'], { scope: 'single-file' }, 'sop', 'R'],
-    [['op'], { ui: 'final-look' }, 'ast', 'R'], [['op'], { ui: 'change' }, 'ast', 'R'],
+    [['op'], { ui: 'final-look' }, 'ast', 'A'], [['op'], { ui: 'change' }, 'ast', 'R'],
     [['sol', 'op'], {}, 'ast', 'A'], [['sol', 'op'], {}, 'op2', 'R'], [['sol', 'op'], {}, 'son', 'R'],
     [['ast'], { critical: true }, 'fab', 'R'], [['ast'], { critical: true }, 'ast', 'R'], [['op'], { critical: true, scope: 'single-file' }, 'sop', 'R'],
   ];

@@ -11,9 +11,9 @@ export const isOpus56 = (model: string | null): boolean =>
 export const isAstra = (model: string | null): boolean =>
   /^(?:gpt-[0-9.]+-)?astra$/.test(model ?? '');
 
-export function isUiSpecialistWork(ui: unknown, workType: unknown, read: boolean): boolean {
-  return ui === 'draft' ? !read : ui === 'final-look' && (workType === 'review' ? !read : read);
-}
+/** Work that Opus 5.6 at high effort does: a draft, or a final look, which is a review task of its own. The read of any task follows the ordinary rules. */
+export const isUiSpecialistWork = (ui: unknown, workType: unknown): boolean =>
+  ui === 'draft' || ui === 'final-look' && workType === 'review';
 
 export function providerOfFamily(family: string | null): 'codex' | 'claude' | 'gemini' | undefined {
   if (family && ['astra', 'sol', 'terra'].includes(family)) return 'codex';

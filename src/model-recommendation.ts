@@ -46,7 +46,7 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
   const authorTiers = authors.map(a => modelTier(providerOfFamily(a.family) ?? null, a.family, a.advisor_family, a.model ?? null, a.effort ?? null));
   const category = review ? `review-${providers.values().next().value}` : task.category;
   const row = preference(category, task.size);
-  const ui = isUiSpecialistWork(task.ui, task.work_type, false);
+  const ui = isUiSpecialistWork(task.ui, task.work_type);
   const effort = ui || review && isCritical(task) || task.needs === 'tier-1' ? 'high' : task.effort ?? row?.effort ?? 'medium';
   const result = (reason: string, choices: Choice[] = []): Recommendation => ({
     version: 3, first: choices[0] ?? null, alternate: choices[1] ?? null, effort,

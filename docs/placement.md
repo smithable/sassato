@@ -89,8 +89,10 @@ or recorded high or xhigh effort for Opus 5.6. An Opus reviewer cannot review wo
 Gemini workers still need a named assignment. Carbon and unrecognized models are ineligible.
 All Gemini models count as one family for review independence. The required critical and core reads remain restricted.
 
-Opus 5.6 at high effort makes UI drafts and does the final look. A dedicated final-look review task
-goes to that model as its worker. Independence checks still apply when that task itself is reviewed.
+Opus 5.6 at high effort makes UI drafts and does the final look. A final look is a task of its own
+(`--type review --ui final-look`), and that model takes it, also when Opus built the change; give it to
+another session than the builder's, which nothing checks. The look is not the read of the change: that
+follows the ordinary rules, by another model. Any other task marked `final-look` is warned about this.
 Legacy classes and the unset Opus default remain valid. The schema migration keeps all task values
 and references. `sassato placement tier-map` lists retagging candidates without changing records,
 and leaves named, active, human-only and ambiguous work for manual placement.

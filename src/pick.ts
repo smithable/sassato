@@ -170,13 +170,13 @@ function placedFor(s: Store, row: Row, role: string | undefined, starting = fals
   const kind = row.for_kind && !row.owner ? String(row.for_kind) : undefined;
   if (role) { if (kind && kindRefusal(s, row, role)) return undefined; const f = placementCheck(s, { act: 'take', role, task: row, starting }); return refused(f) ? undefined : f; }
   if (kind) {
-    if (isModelTier(row.needs) || isUiSpecialistWork(row.ui, row.work_type, false)) return slotsOf(s, kind).slots.map(name => placementCheck(s, { act: 'take', role: name, task: row, starting: true }))
+    if (isModelTier(row.needs) || isUiSpecialistWork(row.ui, row.work_type)) return slotsOf(s, kind).slots.map(name => placementCheck(s, { act: 'take', role: name, task: row, starting: true }))
       .find(findings => !refused(findings));
     const f = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: kindSubject(kind) });
     return refused(f) ? undefined : f;
   }
   const kinds = newWorkerKinds(s, row);
-  if (!kinds.length) return isModelTier(row.needs) || isFableScope(row.scope) || isUiSpecialistWork(row.ui, row.work_type, false) ? undefined : [];
+  if (!kinds.length) return isModelTier(row.needs) || isFableScope(row.scope) || isUiSpecialistWork(row.ui, row.work_type) ? undefined : [];
   const fits = kinds.map(k => placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: k })).filter(f => !refused(f));
   return fits.length ? fits[0] : undefined;
 }
