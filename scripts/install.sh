@@ -7,7 +7,7 @@
 # sassato/installs/install-<commit> under XDG_DATA_HOME, or ~/.local/share), npm ci, npm run build,
 # npm test (skipped only for a commit GitHub's CI already passed on main, T3182, below), npm run smoke, prune and check the runtime dependencies; refuse unless
 # dist/cli.js exists and the tests and the smoke test pass; prove the new build on a copy of the live database
-# (migrate, doctor); only then switch the global `sassato` package to DIR/src, migrate and run doctor on the live
+# (migrate, doctor) and compare its queries with the installed build's (T6784); only then switch the global `sassato` package to DIR/src, migrate and run doctor on the live
 # database. The old build stays in place until the new one is proven, and every step before the switch leaves it
 # untouched. A failure after the switch puts the old build back (the database copy DIR/before.db is kept; a
 # migration that already ran stays, so read the log before a second try). It prints the installed commit.
@@ -245,6 +245,12 @@ SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js doctor || die "docto
 oldreads=1
 if ! SASSATO_DB="$into/proof.db" onws "$node_bin" "$old/bin/sassato.js" doctor >/dev/null 2>&1; then oldreads=0; echo "install.sh: warning: the old build cannot read the migrated schema, so a failure after the live migrate will NOT put the old build back" >&2; fi
 rm -f "$into"/proof.db*
+# T6784: the same commands on copies of the same database, their queries counted, beside the build it replaces.
+if [ -z "$ws" ] || [ ! -f scripts/real-db-compare.mjs ]; then echo "install.sh: not compared with the installed build: $([ -n "$ws" ] && echo "this commit has no scripts/real-db-compare.mjs" || echo "the database has no workspace")"
+else
+  echo "== queries beside the installed build"
+  "$node_bin" scripts/real-db-compare.mjs "$src" "$into/before.db" --installed "$old" --workspace "$ws" || die "the new build asks more of the database than the installed one, or that could not be measured (above); growth that is wanted is named in scripts/real-db-allowed.txt; nothing was installed"
+fi
 if [ "$dry" = 1 ]; then restart_check; : > "$into/done"; armed=0; echo "dry run: the proof passed for $sha ($new_build); nothing was installed"; exit 0; fi
 
 restart_check   # may wait, so before the CI result that the grant is given
