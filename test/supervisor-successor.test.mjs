@@ -30,6 +30,7 @@ import { placementCheck } from '../dist/placement.js';
 import { proposeRule } from '../dist/rules.js';
 import { blockedRole,clearReplacementBlock,scanScope,startOutcome,successorRound } from '../dist/supervisor-successor.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';
+import { cancelBoundHandoff } from '../dist/task-briefs.js';
 import { assertOrdinaryLaunchAllowed,launchLockPath } from '../dist/launch-admission.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { addSupervisorRoles,getSupervisorPolicy } from '../dist/supervisor-policy.js';
@@ -2083,6 +2084,73 @@ test('T6477 applies a pending task transfer instead of doing a planned same-role
   assert.equal(units.started.length,1);
   assert.equal(outcome().at(-1).by,'finish');
   assert.equal(outcome().at(-1).task,next);
+});
+
+/** A ready worker with a pending hand-over of its task and other work waiting for the role. */
+async function readyToTransfer(t,{review=false}={}){
+  const run=unstarted(t),{f,fake,io,ask,log}=run;
+  json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(fake.seen),'the provider started');
+  const {assignment,endWaiter,ready}=await handingOver(run,1);
+  if(review)json(await fake.ask(1,'submit',f.task.id,'Ready for a read','--reviewer','reviewer'));
+  const pending=await pendingTransfer(run,assignment);
+  pickStart(run);
+  const next=newTask(f,'Other work for the role',{forRole:'builder'});
+  await endWaiter();
+  for(const {id} of f.s.all("SELECT id FROM messages WHERE handover=1 ORDER BY id"))json(await fake.ask(1,'ack','M'+id));
+  json(await ready());
+  log.length=0;
+  const cancel=()=>asHuman(f,()=>{for(const {id} of pending)cancelBoundHandoff(f.s,f.task.id,id,'Not to be handed over after all');});
+  return {...run,next,cancel,before:f.s.task(f.task.id),old:worker(f)};
+}
+const handoffEnds=f=>f.s.all("SELECT action FROM events WHERE entity='task-handoff' AND action IN ('finalized','superseded','cancelled') ORDER BY id").map(e=>e.action);
+
+for(const status of ['doing','review'])test('a hand-over cancelled between exit and retirement gives a task in '+status+' its ordinary successor (T6682)',async t=>{
+  const run=await readyToTransfer(t,{review:status==='review'}),{f,io,units,log,cancel,before,old,next}=run;
+  assert.equal(before.status,status);
+  // The units are asked after the exit is recorded, just before the retirement's transaction.
+  const show=units.show;let cancelled=false;
+  units.show=unit=>{if(!cancelled&&worker(f)?.state==='exited'){cancelled=true;cancel();}return show.call(units,unit);};
+  await successorRound(f.s,Date.now(),io);
+  assert.ok(cancelled,JSON.stringify(log));
+  assert.ok(log.some(entry=>entry.step==='handoff-withdrawn'),JSON.stringify(log));
+  const now=worker(f),task=f.s.task(f.task.id);
+  assert.deepEqual([now.id,now.generation,now.binding_id],[old.id,old.generation+1,old.binding_id],JSON.stringify(log));
+  assert.deepEqual([task.owner,task.status,task.version],['builder',status,before.version]);
+  assert.equal(JSON.parse(now.context).task_id,f.task.id);
+  assert.deepEqual(handoffEnds(f),['cancelled','cancelled'],'nothing was transferred');
+  assert.equal(retired(f).length,0);assert.equal(blockedRole(f.s,'builder'),false);
+  assert.equal(units.started.length,2);
+  assert.equal(f.s.task(next).status,'open');
+  assert.equal(f.s.get('SELECT released_at FROM checkout_bindings WHERE id=?',old.binding_id).released_at,null);
+});
+
+test('a hand-over cancelled before the signal leaves the ready worker alive for its ordinary replacement (T6682)',async t=>{
+  const run=await readyToTransfer(t),{f,io,fake,units,log,cancel,old}=run;
+  const look=io.look??lookAt;let cancelled=false;
+  io.look=(...args)=>{if(!cancelled&&worker(f)?.state==='retiring'){cancelled=true;cancel();}return look(...args);};
+  await successorRound(f.s,Date.now(),io);
+  assert.ok(cancelled,JSON.stringify(log));
+  assert.equal(fake.termed(1),false,'no signal');
+  assert.deepEqual([worker(f).state,worker(f).generation],['ready',old.generation],JSON.stringify(log));
+  delete io.look;
+  await successorRound(f.s,Date.now()+1000,io);
+  assert.equal(worker(f).generation,old.generation+1,JSON.stringify(log));
+  assert.equal(f.s.task(f.task.id).owner,'builder');
+  assert.equal(units.started.length,2);
+});
+
+test('a STOP beside the cancelled hand-over starts nothing and keeps the record (T6682)',async t=>{
+  const run=await readyToTransfer(t),{f,io,units,log,cancel,old}=run;
+  const show=units.show;let cancelled=false;
+  units.show=unit=>{if(!cancelled&&worker(f)?.state==='exited'){cancelled=true;cancel();writeFileSync(workspaceSettings(f.s).stop_file,'');}return show.call(units,unit);};
+  await successorRound(f.s,Date.now(),io);
+  assert.ok(cancelled,JSON.stringify(log));
+  assert.deepEqual([worker(f).id,worker(f).generation],[old.id,old.generation]);
+  assert.equal(units.started.length,1);
+  assert.equal(blockedRole(f.s,'builder'),true,'a human is told');
+  assert.equal(f.s.task(f.task.id).owner,'builder');
 });
 
 test('T6477 refuses a stale transfer and lets a human cancel exact requests',async t=>{
