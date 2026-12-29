@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { request } from "node:http";
 import test from "node:test";
@@ -156,14 +157,19 @@ for (const [description, onTerm] of [
   ["exits like a permission refusal on SIGTERM", "() => process.exit(3)"],
 ]) {
   test(`a timed-out read names the command when the child ${description}`, async (t) => {
-    const script = `process.on("SIGTERM", ${onTerm}); console.error("private diagnostic"); setInterval(() => {}, 1_000);`;
+    const script = `
+      process.on("SIGTERM", ${onTerm});
+      console.error("private diagnostic");
+      setTimeout(() => process.exit(1), 5_000);
+    `;
     const read = readSassato("team", [process.execPath, "-e", script, "--"], process.env, 1_000);
     let stalled;
     const port = await start(t, (command, ...args) => {
       if (command === "supervise") return stalled ??= read(command, ...args);
       return { items: [{ id: "T1", title: "Work still visible", status: "doing" }] };
     });
-    const [sessions, now] = await Promise.all([send(port, "/sessions"), send(port, "/")]);
+    const options = { signal: AbortSignal.timeout(4_000) };
+    const [sessions, now] = await Promise.all([send(port, "/sessions", options), send(port, "/", options)]);
     assert.equal(sessions.status, 503);
     assert.equal(now.status, 200);
     assert.match(now.text, /Work still visible/);
@@ -173,6 +179,18 @@ for (const [description, onTerm] of [
     }
   });
 }
+
+test("a timeout response does not wait for the CLI process to exit", async (t) => {
+  // Model a child that cannot exit right away even after it is sent SIGKILL.
+  const kill = t.mock.method(ChildProcess.prototype, "kill", () => true);
+  const read = readSassato("team", [process.execPath, "-e", "setTimeout(() => {}, 5_000)", "--"], process.env, 1_000);
+  const port = await start(t, read);
+  const response = await send(port, "/sessions", { signal: AbortSignal.timeout(4_000) });
+  assert.equal(response.status, 503);
+  assert.match(response.text, /The <code>supervise status<\/code> read timed out/);
+  assert.equal(kill.mock.callCount(), 1);
+  assert.deepEqual(kill.mock.calls[0].arguments, ["SIGKILL"]);
+});
 
 const said = (id, fields = {}) => ({ id, said_at: stamp, by: "human", to: "helper", state: "kept", text: `Words ${id}`, question: false, reply: "none", replies: [], unanswered: null, led_to: [], open: false, ...fields });
 

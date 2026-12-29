@@ -17,17 +17,15 @@ export class ReadTimeout extends Error {
 export function readSassato(workspace, [program, ...first] = ["sassato"], env = process.env, timeout = 30_000) {
   return async (...command) => {
     const stdout = await new Promise((resolve, reject) => {
-      let timedOut = false;
       const child = execFile(program, [
         ...first, ...command, "--workspace", workspace, "--as", "web-viewer", "--json",
       ], { killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024, encoding: "utf8", env }, (error, output) => {
         clearTimeout(deadline);
-        if (timedOut) reject(new ReadTimeout(command));
-        else if (error) reject(error);
+        if (error) reject(error);
         else resolve(output);
       });
       const deadline = setTimeout(() => {
-        timedOut = true;
+        reject(new ReadTimeout(command));
         child.kill("SIGKILL");
         // Close our pipes even if another process inherited them.
         child.stdout.destroy();
