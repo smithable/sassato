@@ -126,16 +126,27 @@ test('nothing is signalled without the switch, the locks, a stop file or a tree 
   }
 });
 
-test('a re-read that changes stops the replacement at that step, blocks the role and tells the chain',async t=>{
+test('a re-read that changes before the signal leaves the worker ready, and the next round replaces it (T6554)',async t=>{
+  const {f,child}=await drained(t),{log,io}=service(t,f);let calls=0;
+  io.look=(...args)=>{const look=lookAt(...args);return ++calls===3?{...look,jobs:1}:look;};
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/job/,JSON.stringify(log));
+  assert.equal(log.some(e=>['signal','blocked'].includes(e.step)),false);assert.equal(child.signalCode,null);
+  assert.equal(worker(f).generation,1);assert.equal(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),false);
+  io.look=undefined;await successorRound(f.s,Date.now(),io);
+  assert.equal(child.signalCode,'SIGTERM');assert.equal(worker(f).generation,2,JSON.stringify(log));
+});
+
+test('a re-read that changes after the signal stops the replacement at that step, blocks the role and tells the chain',async t=>{
   // The look is read twice to find the work, then before the signal, before the spawn and before the release.
-  for(const [call,phase,signalled,generation,state] of [[3,'retiring',false,1,'blocked'],[4,'exited',true,1,'exited'],[5,'starting',true,2,'blocked']]){
+  for(const [call,phase,generation,state] of [[4,'exited',1,'exited'],[5,'starting',2,'blocked']]){
     await t.test(phase,async t=>{
       const {f,child}=await drained(t),{log,io}=service(t,f);let calls=0;
       io.look=(...args)=>{const look=lookAt(...args);return ++calls===call?{...look,jobs:1}:look;};
       await successorRound(f.s,Date.now(),io);
       assert.equal(log.find(e=>e.step==='blocked')?.phase,phase,JSON.stringify(log));
-      assert.equal(log.some(e=>e.step==='released'),false);assert.equal(log.some(e=>e.step==='signal'),signalled);
-      if(signalled)assert.equal(child.signalCode,'SIGTERM');else assert.equal(child.signalCode,null);
+      assert.equal(log.some(e=>e.step==='released'),false);assert.equal(log.some(e=>e.step==='signal'),true);
+      assert.equal(child.signalCode,'SIGTERM');
       assert.equal(worker(f).generation,generation);assert.equal(worker(f).state,state,JSON.stringify(log));
       assert.equal(mailTo(f,'first').at(-1).urgent,1);assert.equal(mailTo(f,'second').at(-1).urgent,0);
       io.look=undefined;log.length=0;await successorRound(f.s,Date.now(),io);
@@ -732,13 +743,16 @@ test('a worker is made ready again only while it lives, and also when the guard 
     assert.equal(armed,false);assert.equal(log.some(e=>e.step==='back to ready'),false,JSON.stringify(log));
     assert.notEqual(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),true);
   });
-  await t.test('the helper cannot be started',async t=>{
+  for(const [code,certain] of [['ENOENT',true],['EACCES',false]])await t.test('the helper cannot be started: '+code,async t=>{
     const {f,io,log,ready,fake}=await idleHandover(t);json(await ready());
-    const {pid}=worker(f),path=process.env.PATH;t.after(()=>{process.env.PATH=path;});
-    atSignal(io,()=>{process.env.PATH='/nonexistent';});
+    const {pid}=worker(f),path=process.env.PATH,bin=join(f.dir,'no-python');t.after(()=>{process.env.PATH=path;});
+    mkdirSync(bin);if(!certain)writeFileSync(join(bin,'python3'),'',{mode:0o600});
+    atSignal(io,()=>{process.env.PATH=bin;});
     await successorRound(f.s,Date.now(),io);process.env.PATH=path;
-    assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/did not start \(ENOENT\)/,JSON.stringify(log));
-    assert.equal(worker(f).state,'ready');assert.equal(worker(f).pid,pid);assert.equal(fake.termed(2),false);assert.equal(blockedRole(f.s,'builder'),false);
+    // Only a program that was certainly not run is a refusal before the signal.
+    assert.equal(log.some(e=>e.step==='back to ready'&&/did not start \(ENOENT\)/.test(e.reason)),certain,JSON.stringify(log));
+    assert.equal(blockedRole(f.s,'builder'),!certain,JSON.stringify(log));if(certain)assert.equal(worker(f).state,'ready');
+    assert.equal(worker(f).pid,pid);assert.equal(fake.termed(2),false);
   });
   await t.test('the store fails while the guard is put together',async t=>{
     const {f,io,log,ready,fake}=await idleHandover(t);json(await ready());

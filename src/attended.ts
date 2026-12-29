@@ -120,10 +120,12 @@ export function processObservation(w:Row,retire=false,codex?:{app_server:{pid:nu
   check(w.pid && w.process_start,'Process identity is missing; do not signal or launch',4);
   const result=spawnSync('python3',['-B',processHelper,retire?'retire':'observe',String(w.pid),w.process_start],{env:{...process.env,SASSATO_ATTENDED_SIGNAL_GUARDS:retire?JSON.stringify(w.signal_guards):'',SASSATO_ATTENDED_CODEX:codex?JSON.stringify({...codex,role:w.role,generation:w.generation}):''},encoding:'utf8',timeout:retire?50000:OBSERVE_MS,maxBuffer:1_048_576,shell:false});
   if(result.error || result.status!==0){
-    const said=result.stdout?.trim(),message=`Attended process observation failed: ${said||(result.error&&!result.pid?`the helper did not start (${(result.error as NodeJS.ErrnoException).code})`:'unknown identity/membership')}`;
+    // Only these two say for certain that no program ran: it was not found, or its arguments were too large. Another error
+    // without a pid can come after the start.
+    const code=(result.error as NodeJS.ErrnoException|undefined)?.code,unstarted=!result.pid&&(code==='ENOENT'||code==='E2BIG');
+    const said=result.stdout?.trim(),message=`Attended process observation failed: ${said||(unstarted?`the helper did not start (${code})`:'unknown identity/membership')}`;
     let signalled:unknown;try{signalled=JSON.parse(said).signalled;}catch{/* in doubt */}
-    // Without a process there was nothing to signal with: it was not found, or its arguments were too large.
-    if(retire && (result.error ? !result.pid : result.status===4 && signalled===false))throw new RefusedBeforeSignal(message,4);
+    if(retire && (result.error ? unstarted : result.status===4 && signalled===false))throw new RefusedBeforeSignal(message,4);
     check(false,message,4);
   }
   return JSON.parse(result.stdout);
