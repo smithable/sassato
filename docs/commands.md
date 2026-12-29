@@ -354,7 +354,7 @@ The workspace (T2818): `--workspace NAME` (or `SASSATO_WORKSPACE`) is given to e
 
 ### Before an install: the real-database check (T2578)
 
-HA runs `scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]` before every install, with the
+HA runs `scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE] [--installed DIR]` before every install, with the
 built checkout and the live database's path; the install announcement quotes its last line (`real-db-check PASS …` or `FAIL …`).
 The order is: build, real-db check, install, migrate, doctor. A FAIL is not installed; it goes to the orchestrator.
 
@@ -366,6 +366,17 @@ also on failure or a signal. It never writes to the real database and prints no 
 with the build under test: `migrate` then `doctor` (both exit 0); `context --brief`, `inbox`, `tasks` and `humans` each under 5 s; one look of the
 wake loop (`findStalls`, which must run) under 1 s; a wake for the role ends within 150 s naming an urgent mail sent to it. The copy holds people's
 words: none of it goes into a repository, CI, a pull request or a reviewer's input. Exit 0 on PASS, 1 on FAIL, 2 on a usage error.
+
+**Compared with the installed build (T6784).** The check ends with `scripts/real-db-compare.mjs`, which can also be run alone
+(`node scripts/real-db-compare.mjs NEW_BUILD DB [--installed DIR] [--workspace NAME] [--role ROLE]`, about half a minute). Each build
+migrates a copy of its own, then runs `context --brief`, `inbox`, `tasks`, `pick`, `workers`, `supervise status`, a wake's look and the
+supervisor's round, twice each from the same clock; the second run is counted. `scripts/query-count.mjs` counts the SQL statements from outside, so the load of the
+machine does not matter and an older build needs no counter. It fails when a command asks **a fifth more and at least 20 more** queries than the installed build, and when it
+starts a program or looks at every process under the write lock more often than that build does. Processor time is shown and only noted.
+The round is measured where it can start, signal and reach nothing and write only beside the copy; it is not run otherwise.
+
+Growth that is wanted is let through by a line in `scripts/real-db-allowed.txt`, in the pull request that brings it and read with it:
+`COMMAND QUERIES TASK why`. It passes up to that figure. Once that build is installed it is the one compared with, and the line goes.
 
 ## Tasks, ownership and reviews
 

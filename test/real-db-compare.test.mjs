@@ -1,0 +1,99 @@
+// T6784: a new build is compared with the installed one by the queries it asks. Synthetic databases only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import { addTask } from '../dist/tasks.js';
+import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { allowedFrom, judge } from '../scripts/real-db-compare.mjs';
+import { fixtureConfig } from './fixtures/team.mjs';
+
+const counter = resolve('scripts/query-count.mjs'), compare = resolve('scripts/real-db-compare.mjs');
+const folder = (t) => { const dir = mkdtempSync(join(tmpdir(), 'real-db-compare-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
+const ran = (queries, more = {}) => ({ exit: 0, queries, held: {}, cpu_ms: 100, ...more });
+
+test('a fifth more and at least twenty more queries is a failure; less of either is not', () => {
+  const fails = (before, after, allowed) => judge('pick', ran(before), ran(after), allowed).fail.length > 0;
+  assert.deepEqual([fails(100, 120), fails(100, 119), fails(1000, 1199), fails(1000, 1200), fails(10, 29), fails(10, 30), fails(100, 50)], [true, false, false, true, false, true, false]);
+  assert.match(judge('pick', ran(1135), ran(9615)).fail[0], /asks 9615 queries, 1135 before/);
+  const allowed = allowedFrom('# a comment\n\npick 1500 T1 the pick reads the marks of a task\n');
+  assert.deepEqual([fails(1000, 1500, allowed), fails(1000, 1501, allowed)], [false, true], 'up to the figure and no further');
+  assert.match(judge('pick', ran(1000), ran(1500), allowed).warn[0], /T1 the pick reads/);
+  for (const line of ['pick', 'pick many T1 why', 'pick 10', 'pick 10 why']) assert.throws(() => allowedFrom(line), /COMMAND QUERIES TASK why/);
+});
+
+test('a program under the write lock is a fault only where the installed build has none; processor time only warns', () => {
+  assert.match(judge('round', ran(10), ran(10, { held: { git: 2 } })).fail[0], /git under the write lock, 2 times, 0 before/);
+  assert.deepEqual(judge('round', ran(10, { held: { git: 2 } }), ran(10, { held: { git: 2 } })).fail, []);
+  const slow = judge('round', ran(10), ran(10, { cpu_ms: 5000 })); assert.deepEqual(slow.fail, []); assert.match(slow.warn[0], /processor time/);
+  assert.match(judge('round', ran(10), { exit: 1, why: 'ended with 1' }).fail[0], /ended with 1/);
+  assert.match(judge('round', ran(10), undefined).fail[0], /did not run/);
+  const fresh = judge('round', { exit: 1 }, ran(10)); assert.deepEqual(fresh.fail, []); assert.match(fresh.warn[0], /nothing to compare/);
+});
+
+/** Runs a few lines under the counter and gives its figures. */
+function counted(dir, code, env = {}) {
+  const file = join(dir, 'count.json'), script = join(dir, 'part.mjs'); writeFileSync(script, code);
+  const run = spawnSync(process.execPath, ['--import', counter, script], { encoding: 'utf8', env: { ...process.env, QUERY_COUNT_FILE: file, ...env } });
+  return { ...run, figures: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined };
+}
+
+test('statements are counted from outside, with what is started under the write lock, on a clock that is given', (t) => {
+  const { stdout, stderr, figures } = counted(folder(t), `import { DatabaseSync } from 'node:sqlite'; import { spawnSync } from 'node:child_process'; import { readdirSync } from 'node:fs';
+    const d = new DatabaseSync(':memory:'); d.exec('CREATE TABLE x(a)'); const add = d.prepare('INSERT INTO x VALUES(?)');
+    d.exec('BEGIN'); spawnSync(process.execPath, ['-e', '']); d.exec('COMMIT');
+    d.exec('BEGIN IMMEDIATE'); add.run(1); add.run(2); spawnSync(process.execPath, ['-e', '']); readdirSync('/proc'); d.exec('COMMIT'); spawnSync(process.execPath, ['-e', '']);
+    console.log([d.prepare('SELECT count(*) n FROM x').get().n, new Date().toISOString().slice(0, 16), new Date(0).getTime()].join(' '));`, { QUERY_COUNT_CLOCK: String(Date.parse('2026-12-01T10:00:00Z')) });
+  assert.equal(stdout.trim(), '2 2026-12-01T10:00 0', stderr);
+  assert.equal(figures.queries, 8); assert.deepEqual(figures.held, { node: 1, 'a look at every process': 1 });
+});
+
+test('the inert mode starts, signals, reaches and writes nothing outside its folder, also when the code fails', (t) => {
+  const dir = folder(t), inside = join(dir, 'copy'), outside = join(dir, 'outside'); mkdirSync(inside); mkdirSync(outside); writeFileSync(join(outside, 'kept'), 'as it was');
+  const { stdout, stderr, status, figures } = counted(dir, `import * as c from 'node:child_process'; import * as f from 'node:fs'; import * as p from 'node:fs/promises'; import { connect } from 'node:net'; import { get } from 'node:http';
+    const out = ${JSON.stringify(outside)}, own = ${JSON.stringify(inside)}, allowed = [];
+    const deny = async (name, fn) => { try { await fn(); allowed.push(name); } catch (e) { if (e.code !== 'EPERM') allowed.push(name + ' ' + e.message); } };
+    for (const name of ['spawn', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) await deny(name, () => c[name]('touch', [out + '/' + name]));
+    if (c.spawnSync('touch', [out + '/sync']).error?.code !== 'EPERM') allowed.push('spawnSync');
+    await deny('kill', () => process.kill(process.ppid, 'SIGTERM')); process.kill(process.ppid, 0);
+    await deny('connect', () => connect('/tmp/none.sock')); await deny('http', () => get('http://127.0.0.1:9')); await deny('fetch', () => fetch('http://127.0.0.1:9'));
+    for (const [name, fn] of Object.entries({ write: () => f.writeFileSync(out + '/w', ''), append: () => f.appendFileSync(out + '/kept', 'x'), open: () => f.openSync(out + '/kept', f.constants.O_RDWR | f.constants.O_CREAT), openw: () => f.openSync(out + '/o', 'w'),
+      rm: () => f.rmSync(out + '/kept'), unlink: () => f.unlinkSync(out + '/kept'), rename: () => f.renameSync(out + '/kept', own + '/x'), mkdir: () => f.mkdirSync(out + '/d'), link: () => f.symlinkSync('/', out + '/l'), copy: () => f.copyFileSync(own, out + '/c'), promise: () => p.writeFile(out + '/p', ''), stream: () => f.createWriteStream(out + '/s') })) await deny(name, fn);
+    f.writeFileSync(own + '/w', 'fine'); console.log(f.readFileSync(out + '/kept', 'utf8'), JSON.stringify(allowed)); throw new Error('fails');`, { QUERY_COUNT_INERT: inside });
+  assert.equal(stdout.trim(), 'as it was []', stderr);
+  assert.equal(status, 1); assert.deepEqual(readdirSync(outside), ['kept']); assert.ok(figures.refused['starting touch'] >= 7, 'the figures come also from a run that fails');
+});
+
+/** A small database with a supervisor and some tasks, and a build that is this one, or this one asking more in its pick. */
+function small(t) {
+  const dir = folder(t), db = join(dir, 'state.db'), s = new Store(db, 'human', { create: true });
+  initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  setSupervisorPolicy(s, { version: 1, controller_id: randomUUID(), controller_role: 'lead', worker_roles: ['a'], repository_ids: [], controller_lock: join(dir, 'c.lock'), maintenance_lock: join(dir, 'm.lock'), maximum_workers: 1 });
+  for (let i = 0; i < 5; i++) addTask(s, { title: `Fixture ${i}` });
+  s.close();
+  const build = (name, change) => {
+    const to = join(dir, name); mkdirSync(join(to, 'bin'), { recursive: true }); mkdirSync(join(to, 'scripts'));
+    for (const part of ['dist', 'package.json', 'bin']) cpSync(part, join(to, part), { recursive: true });
+    if (existsSync('node_modules')) symlinkSync(resolve('node_modules'), join(to, 'node_modules')); change?.(to); return to;
+  };
+  const run = (to, installed) => spawnSync(process.execPath, [compare, to, db, '--installed', installed, '--workspace', 'team', '--role', 'a'], { encoding: 'utf8', env: { ...process.env, XDG_STATE_HOME: join(dir, 'state') } });
+  return { dir, db, build, run };
+}
+
+test('a build passes against itself, one that asks more fails and names the command, and the copies are gone', (t) => {
+  const f = small(t), before = readFileSync(f.db), same = f.build('same');
+  const slow = f.build('slow', (to) => { const file = join(to, 'dist/pick.js'); writeFileSync(file, readFileSync(file, 'utf8').replace(/(export function pick\(s, options = \{\}\) \{)/, "$1 for (let i = 0; i < 40; i++) s.get('SELECT 1');")); });
+  const even = f.run(same, same);
+  assert.equal(even.status, 0, even.stdout + even.stderr); assert.match(even.stdout, /real-db-compare PASS\n$/); assert.match(even.stdout, /^round +\d+ +\d+/m);
+  const more = f.run(slow, same);
+  assert.equal(more.status, 1, more.stdout + more.stderr); assert.match(more.stdout, /FAIL pick: asks \d+ queries, \d+ before/, more.stderr); assert.match(more.stdout, /real-db-compare FAIL \d+\n$/);
+  writeFileSync(join(slow, 'scripts/real-db-allowed.txt'), ['pick', 'workers', 'supervise-status', 'round'].map((name) => `${name} 100000 T1 fixture\n`).join(''));
+  assert.equal(f.run(slow, same).status, 0);
+  assert.doesNotMatch(more.stdout + even.stdout, /Fixture/, 'no row is printed');
+  assert.deepEqual(readdirSync(join(f.dir, 'state/sassato-real-db-check')), []); assert.deepEqual(readFileSync(f.db), before);
+});
