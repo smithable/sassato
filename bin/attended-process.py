@@ -211,6 +211,26 @@ def observe(pid, identity):
     return result
 
 
+def read_held(connection, workspace, role, worker_id):
+    """The read a name under the workers setting still has to give (T6609, readHeld in src/supervisor-reads.ts): a task in
+    review with no verdict whose latest submission names the role, or asks a kind when the role gave its last verdict or
+    was started for it. A worker asked to finish is given no other read of a kind."""
+    context = json.loads(connection.execute('SELECT context FROM managed_workers WHERE id=?', (worker_id,)).fetchone()[0])
+    started = context.get('task_id') if context.get('read') else None
+    latest = "SELECT {} FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ({}) ORDER BY id DESC LIMIT 1"
+    for (number,) in connection.execute("SELECT id FROM tasks WHERE workspace_id=? AND status='review' AND reviewed_by IS NULL AND human_only=0 AND coalesce(owner,'')!=?", (workspace, role)).fetchall():
+        task = f'T{number}'
+        submitted = connection.execute(latest.format('detail', "'submitted'"), (workspace, task)).fetchone()
+        asked = json.loads(submitted[0]) if submitted else {}
+        if role in (asked.get('reviewers') or []):
+            return True
+        if asked.get('reviewer_kinds'):
+            verdict = connection.execute(latest.format('actor', "'review-approved','review-rejected'"), (workspace, task)).fetchone()
+            if task == started or (verdict and verdict[0] == role):
+                return True
+    return False
+
+
 def signal_guards(fd):
     guards = json.loads(os.environ['SASSATO_ATTENDED_SIGNAL_GUARDS'])
     busy = subprocess.run([guards['node'], guards['busy_helper']], env={**os.environ, 'SASSATO_ATTENDED_BUSY_CHECKS': json.dumps(guards['busy_checks'])}, capture_output=True, text=True, check=False)
@@ -243,8 +263,9 @@ def signal_guards(fd):
             if not moved and role not in lists.get('finish_roles', []):
                 raise RuntimeError('Idle shutdown permission removed before signal')
             targeted = connection.execute("SELECT 1 FROM tasks WHERE workspace_id=? AND owner IS NULL AND for_role=? AND status NOT IN ('done','dropped',?) LIMIT 1", (guards['workspace'], role, parked)).fetchone()
-            mail = connection.execute("SELECT 1 FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done' LIMIT 1", (guards['workspace'], role)).fetchone()
-            if working or targeted or mail:
+            # T6609: mail sent after ready waits for the next generation; without a ready event all of it counts.
+            mail = connection.execute("SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1", (guards['workspace'], role, guards.get('ready_event'))).fetchone()
+            if working or targeted or mail or (moved and read_held(connection, guards['workspace'], role, guards['worker_id'])):
                 raise RuntimeError('Work arrived before idle shutdown')
         progress = connection.execute("SELECT id,detail FROM events WHERE workspace_id=? AND entity='notification-progress' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1", (guards['workspace'], guards['roles'][0])).fetchone()
         expected = guards['notification_progress']
