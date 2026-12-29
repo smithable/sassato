@@ -1,5 +1,5 @@
 import { readIsOf, readsPassTo } from './supervisor-reads.js';
-import { submissionOf } from './submission.js';
+import { assignedSubmission, submissionOf } from './submission.js';
 import { settingRefusal } from './workers.js';
 import { strictInstant } from './instant.js';
 import { delayText, TASK_DUE_SQL, type TaskDelay } from './task-readiness.js';
@@ -609,7 +609,7 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
 /** Whose the latest submission's read is: the roles it names, and the slots of its kinds that were told of it or gave it. */
 function readersOf(s: Store, row: Row): string[] {
   const id = taskId(row), e = submissionOf(s, id);
-  if (!e) return [];
+  if (!e || e.malformed) return [];
   const named = e.reviewers ?? (e.reviewer_kinds || !row.creator || row.creator === row.owner || s.role(String(row.creator)).kind === 'human' ? [] : [row.creator]), slots = s.all(`SELECT CASE entity WHEN 'task' THEN actor ELSE entity_id END role FROM events_all WHERE workspace_id=? AND id>?
     AND (entity='task' AND entity_id=? AND action='review-kind-claimed' OR entity='supervisor-read' AND action='given' AND json_extract(detail,'$.task')=?)`, s.ws, e.id, id, id);
   return [...new Set([...named.map(String), ...slots.map(r => String(r.role))])];
@@ -653,7 +653,7 @@ export function reviewTask(s: Store, task: string, options: { approve: boolean; 
  * given once per submission: a second one, the same slot's retry included, is refused. A new submission opens it again.
  */
 function kindRead(s: Store, row: Row, actor: string): Row | undefined {
-  const sub = submissionOf(s, taskId(row));
+  const sub = assignedSubmission(s, taskId(row));
   if (!sub) return undefined;
   const kind = sub.reviewer_kinds?.find(k => slotOf(s, actor, k));
   if (!kind || sub.reviewers?.includes(actor)) return undefined;

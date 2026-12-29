@@ -2,7 +2,7 @@ import { check } from './errors.js';
 import { slotOf } from './kinds.js';
 import { authorsOf, placementCheck } from './placement.js';
 import type { Row, Store } from './storage.js';
-import { submissionOf } from './submission.js';
+import { assignedSubmission } from './submission.js';
 import { listBlockers, pendingHandoff, taskId } from './tasks.js';
 
 export function checkGeminiWorkerTask(store: Store, task: Row, version: number): void {
@@ -14,7 +14,7 @@ export function checkGeminiWorkerTask(store: Store, task: Row, version: number):
 export function checkGeminiWorkerReviewer(store: Store, role: string, task: Row): void {
   check(task.status === 'review' && task.owner && task.owner !== role,
     'Gemini reviewer requires a submitted task owned by another role', 4);
-  const submission = submissionOf(store, taskId(task));
+  const submission = assignedSubmission(store, taskId(task));
   check(submission, 'Gemini reviewer requires a recorded submission', 4);
   const { reviewers = [], reviewer_kinds = [] } = submission;
   check(!(reviewers.length || reviewer_kinds.length) || reviewers.includes(role) ||

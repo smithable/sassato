@@ -178,6 +178,24 @@ test('refuses incompatible task purposes, unassigned reviewers and own work', li
   assert.throws(() => f.preview(ownWork, { purpose: 'reviewer' }), /cannot review their own work/);
 });
 
+test('refuses a reviewer when the submission does not say whom it asks (T6719)', linux, t => {
+  const f = fixture(t), review = () => f.preview(task, { purpose: 'reviewer' });
+  const submitted = detail => f.s.run("INSERT INTO events(workspace_id,entity,entity_id,action,actor,detail,created_at) VALUES(?,'task',?,'submitted','author',?,?)",
+    f.s.ws, task, detail, new Date().toISOString());
+  let task = f.review();
+  review();
+  // Submitting it again mends it.
+  submitted('{"reviewers":"gemini-worker"}');
+  assert.throws(review, /does not say who is asked/);
+  f.s.actor = 'author';
+  try { submitTask(f.s, task, 'Submitted again', ['gemini-worker']); } finally { f.s.actor = 'human'; }
+  review();
+  for (const detail of ['{"reviewers":', 'null', '[]', '"x"', '{"reviewer_kinds":{}}']) {
+    submitted(detail);
+    assert.throws(review, /does not say who is asked/, detail);
+  }
+});
+
 test('refuses a stopped worker or a builder with an expired lease', linux, t => {
   const f = fixture(t);
   const task = f.leased('gemini-worker');
