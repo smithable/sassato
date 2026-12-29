@@ -5,12 +5,13 @@ import { fixture, moved, NEW, PAIR, SOL } from './fixtures/workers.mjs';
 import { recordEffort, effortForTask, effortRange } from '../dist/task-effort.js';
 import { levelOf, meets, parseMust, taskLevels } from '../dist/task-levels.js';
 import { placementCheck } from '../dist/placement.js';
-import { pendingReassign, reassign, reassignRound } from '../dist/reassign.js';
+import { assertStays, pendingReassign, reassign, reassignRound } from '../dist/reassign.js';
 import { addTask, handoffTask, releaseTask, reviewTask, showTask, submitTask, takeTask, updateTask } from '../dist/tasks.js';
 import { setRole } from '../dist/coordination.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { requestStop } from '../dist/control.js';
 import { clearHold, setHold } from '../dist/install-hold.js';
+import { returnPicked } from '../dist/supervisor-next.js';
 import { openStart } from '../dist/supervisor-start.js';
 import { assertBySetting } from '../dist/supervisor-workers.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
@@ -57,6 +58,7 @@ test('the effort range is one answer: the SHOULD down to the MUST, and for an un
   assert.deepEqual(effortRange(row({ needs: 'tier-3', must_effort: 'medium' }), { provider: 'claude', model: 'claude-sonnet-5-6', advisor: NEW }), { preferred: 'medium', lowest: 'medium' });
   // Unmarked: a task's own effort and tier-1 are never lowered, an effort that comes from the role alone goes down to medium.
   assert.deepEqual(effortRange(row({ needs: 'tier-1' }), opus), { preferred: 'high', lowest: 'high' });
+  assert.deepEqual(effortRange(row({ needs: 'tier-1' }), { provider: 'codex', model: ASTRA, reasoning_effort: 'high' }), { preferred: 'high', lowest: 'high' });
   assert.deepEqual(effortRange(row({ needs: 'tier-2' }), opus), { preferred: 'medium', lowest: 'medium' });
   assert.deepEqual(effortRange(row({ effort: 'high' }), sol), { preferred: 'high', lowest: 'high' });
   assert.deepEqual(effortRange(row({}), { ...sol, reasoning_effort: 'xhigh' }), { preferred: 'xhigh', lowest: 'medium' });
@@ -111,6 +113,9 @@ test('a reason passes no refusal: a model below the MUST, a SHOULD below it, the
   f.as('sol-1', () => reviewTask(f.s, read, { approve: true, note: 'Read', expected_version: f.s.task(read).version }));
   assert.throws(() => give(f, read, { to: 'opus-2' }), /is approved/);
   assert.equal(give(f, read, { should: `${NEW}/high` }).reviewed_by, 'sol-1', 'and a new SHOULD leaves the verdict');
+  const draft = f.task('Draft', { ui: 'draft' });
+  for (const marks of [{ must: 'tier-1/xhigh' }, { must: 'tier-1/high', should: `${NEW}/xhigh` }]) assert.throws(() => give(f, draft, marks), /UI drafts and the final look are done by Opus 5.6 at high/);
+  assert.equal(give(f, draft, { must: 'tier-1/high', should: `${NEW}/high` }).must, 'tier-1/high');
   requestStop(f.s, ['opus-2']);
   assert.throws(() => give(f, id, { to: 'opus-2' }), /STOP/);
   requestStop(f.s, ['lead']);
@@ -193,9 +198,10 @@ test('a waiting reassignment is taken back, replaced, or lapses with the work; a
   const session = f.s.run("INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,'opus-1','claude',?,?)", f.s.ws, new Date().toISOString(), new Date().toISOString()).lastInsertRowid;
   give(f, id, { to: 'opus-2' }); give(f, id, { to: 'opus-3' });
   assert.equal(pendingReassign(f.s, f.s.task(id)).to, 'opus-3');
-  give(f, id, { to: 'opus-1' });
+  const known = f.s.task(id).version, back = give(f, id, { to: 'opus-1' });
   assert.equal(pendingReassign(f.s, f.s.task(id)), undefined, 'given to its holder, it stays');
-  assert.equal(f.s.task(id).owner, 'opus-1');
+  assert.deepEqual([back.owner, back.version, back.reassigned], ['opus-1', known, 'withdrawn'], 'the holder goes on with the version it knows');
+  assert.match(f.s.get("SELECT m.body FROM messages m JOIN receipts r ON r.message_id=m.id WHERE r.recipient='opus-1' ORDER BY m.id DESC LIMIT 1").body, /stays with you after all/);
   give(f, id, { to: null });
   // The session is proved gone: its row ended before this boot.
   f.s.run("UPDATE sessions SET started_at='2020-01-01T00:00:00.000Z',ended_at='2020-01-02T00:00:00.000Z' WHERE id=?", session);
@@ -204,6 +210,26 @@ test('a waiting reassignment is taken back, replaced, or lapses with the work; a
   assert.deepEqual(round().map((x) => [x.task, x.to]), [[id, null]]);
   assert.deepEqual([f.s.task(id).owner, f.s.task(id).status], [null, 'open']);
   assert.match(last(f, id).note, /gone without a hand-over/);
+});
+
+test('an approval ends a waiting reassignment for good, though the approval falls away later', (t) => {
+  const f = lead(fixture(t)), id = f.task('In progress'); f.as('opus-1', () => { takeTask(f.s, id); submitTask(f.s, id, 'Ready', ['sol-1']); });
+  f.s.run("INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,'opus-1','claude',?,?)", f.s.ws, new Date().toISOString(), new Date().toISOString());
+  assert.match(give(f, id, { to: 'opus-2' }).reassigned, /^waits/);
+  f.as('sol-1', () => reviewTask(f.s, id, { approve: true, note: 'Read', expected_version: f.s.task(id).version }));
+  assert.equal(f.s.task(id).reassign_event, null);
+  f.as('opus-1', () => submitTask(f.s, id, 'Once more', ['sol-1']));
+  assert.equal(pendingReassign(f.s, f.s.task(id)), undefined); assert.equal(f.s.task(id).owner, 'opus-1');
+});
+
+test('a task given away while its start is asked for starts nobody first: the start is refused and the task goes where it was given', (t) => {
+  const f = lead(moved(t, `${NEW}=1,${SOL}=1`, ['opus-1', 'sol-1'])), id = f.task('A');
+  assert.deepEqual([...f.round()], [`${id} opus-1 ${NEW}`]);
+  assert.match(give(f, id, { to: 'sol-1' }).reassigned, /a start is asked for it/);
+  const asked = openStart(f.s, 'opus-1');
+  assert.throws(() => assertStays(f.s, asked), /given to somebody else since this start was asked for/);
+  f.as('lead', () => f.s.tx(() => { f.s.event('supervisor-start', 'opus-1', 'refused', { reason: 'given away' }); returnPicked(f.s, 'opus-1', asked, 'given away'); }));
+  assert.deepEqual([f.s.task(id).owner, f.s.task(id).for_role, last(f, id).reason], [null, 'sol-1', WHY]);
 });
 
 test('a target that no longer fits when the task is given up leaves it to any worker, and the one who asked is told', (t) => {

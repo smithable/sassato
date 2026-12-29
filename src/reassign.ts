@@ -6,10 +6,10 @@ import { send } from './coordination.js';
 import { AppError, check, integer, text } from './errors.js';
 import { holdActive } from './install-hold.js';
 import { isKind, kindValue, namedSlot, requireSlots } from './kinds.js';
-import { providerOfFamily } from './model-needs.js';
+import { isUiSpecialistWork, providerOfFamily } from './model-needs.js';
 import { doesTask, familyOf, isCritical, placementCheck } from './placement.js';
 import type { Row, Store } from './storage.js';
-import { bound, startAskedFor } from './supervisor-placement.js';
+import { bound, startAskedFor, startsAsked } from './supervisor-placement.js';
 import { askerRoles } from './supervisor-policy.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { MARK_EFFORTS, meets, mustOf, parseMust } from './task-levels.js';
@@ -29,7 +29,9 @@ export function marksPatch(row: Row, must?: string | null, should?: string | nul
     patch.should_model = label(parseModel(name)); patch.effort = effort;
   }
   if (!Object.keys(patch).length) return patch;
-  const final = { ...row, ...patch };
+  const final = { ...row, ...patch }, least = mustOf(final);
+  check(!isUiSpecialistWork(final.ui, final.work_type) || !(least && !meets({ tier: 'tier-1', effort: 'high' }, least)) && !(final.should_model && final.effort !== 'high'),
+    'UI drafts and the final look are done by Opus 5.6 at high effort: no MUST above tier-1/high, and a SHOULD at high', 2);
   if (final.should_model) {
     const [model, advisor = null] = String(final.should_model).split('+');
     check(doesTask(final, { provider: providerOfFamily(familyOf(model)) ?? null, model, advisor, effort: final.effort ?? null }),
@@ -46,14 +48,14 @@ function assertTopWork(s: Store, row: Row): void {
   check(must && meets(must, { tier: 'tier-1', effort: 'high' }), `${taskId(row)} is critical or sassato's core: its MUST is tier-1/high at least${must ? '' : '. Say so with --must tier-1/high'}`, 3);
 }
 
-interface Asked { from: string | null; to: string | null; kind: string | null; marks: Row; reason: string; by: string; waits: string }
+interface Asked { from: string | null; /** the role a start of the task was asked for then */ start?: string; to: string | null; kind: string | null; marks: Row; reason: string; by: string; waits: string }
 /** The reassignment that waits for the task's holder. One whose holder changed since, or whose work was approved, no longer stands. */
 export function pendingReassign(s: Store, row: Row): Asked & { event: number } | undefined {
   if (!row.reassign_event || terminal(row) || row.reviewed_by) return undefined;
   const e = s.get("SELECT id,actor,detail FROM events_all WHERE workspace_id=? AND id=? AND action='reassign-asked'", s.ws, row.reassign_event);
   if (!e) return undefined;
   const asked = { ...JSON.parse(String(e.detail)), by: String(e.actor), event: Number(e.id) } as Asked & { event: number };
-  return asked.from === (row.owner ?? null) ? asked : undefined;
+  return asked.from === (row.owner ?? null) || !asked.from && !!asked.start && asked.start === row.owner ? asked : undefined;
 }
 
 /** Why the task cannot change hands this moment, or undefined when nobody works on it. */
@@ -103,6 +105,14 @@ export function reassign(s: Store, task: string, options: ReassignOptions): Row 
       check(!pendingHandoff(s, row) && !ending, `${holder ?? id} is being handed over: ask again when it is through`, 4);
       const checked = Object.keys(marks).length && (holder ?? row.for_role) ? placed(s, final, holder ?? row.for_role, 'route') : final.for_kind && Object.keys(marks).length ? placedKind(s, final, final.for_kind, 'route') : {};
       const was = pendingReassign(s, row);
+      if (was && !Object.keys(patch).length) {
+        // Only taken back: the holder's task did not change, so neither does the version it knows.
+        s.run('UPDATE tasks SET reassign_event=NULL WHERE workspace_id=? AND id=?', s.ws, row.id);
+        s.event('task', id, 'reassign-withdrawn', { asked: was.event, reason });
+        if (holder && s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='reassign-told' AND json_extract(detail,'$.asked')=?", s.ws, id, was.event))
+          send(s, [holder], `${id} stays with you after all: ${reason}\nGo on with it; what asked you to give it up no longer holds.`, { task: id, urgent: true });
+        return { ...taskView(s.task(task)), reassigned: 'withdrawn' };
+      }
       return { ...change(s, row, { ...patch, reassign_event: null }, 'reassigned', { reason, ...checked, ...(was ? { withdraws: `E${was.event}` } : {}) }), reassigned: 'now' };
     }
     check(!stays || options.to === undefined, `${holder} is below the MUST ${final.needs}/${final.must_effort} it would get; name another worker with --to, or none`, 4);
@@ -110,11 +120,12 @@ export function reassign(s: Store, task: string, options: ReassignOptions): Row 
     // Checked now, so that a refusal reaches the one who asks; it is checked again when it takes effect.
     const free: Row = { ...final, owner: null, ...(stays && holder ? { for_role: null, for_kind: null } : {}) }, checked = placement(s, free, reason);
     if (!why) return { ...move(s, row, { from: holder, to: free.for_role, kind: free.for_kind, marks: patch, reason }, checked), reassigned: 'now' };
-    const event = s.event('task', id, 'reassign-asked', { from: holder, to: free.for_role, kind: free.for_kind, marks: patch, reason, waits: why });
+    const start = holder ? undefined : startsAsked(s).find((r) => r.task === id)?.role;
+    const event = s.event('task', id, 'reassign-asked', { from: holder, ...(start ? { start } : {}), to: free.for_role, kind: free.for_kind, marks: patch, reason, waits: why });
     // Not a new version: the one who holds it goes on with the version it knows until it hands over.
     s.run('UPDATE tasks SET reassign_event=? WHERE workspace_id=? AND id=?', event, s.ws, row.id);
-    const more = holder && tellHolder(s, row, holder, free.for_role ?? free.for_kind ?? 'another worker', reason);
-    return { ...taskView(s.task(task)), reassigned: `waits: ${why}${more ? `. ${more}` : ''}` };
+    const now = s.task(task); askHolder(s, now, pendingReassign(s, now)!);
+    return { ...taskView(now), reassigned: `waits: ${why}` };
   });
 }
 
@@ -132,20 +143,30 @@ function move(s: Store, row: Row, to: Pick<Asked, 'from' | 'to' | 'kind' | 'mark
   return after;
 }
 
-/** A session started for the task ends with it, by the ordinary hand-over request; any other is asked to release it. Answers
- * with what the one who asks must still do: a role that may not ask for a hand-over still reassigns. */
-function tellHolder(s: Store, row: Row, holder: string, to: string, reason: string): string | undefined {
-  const id = taskId(row), safe = 'Stop at the next safe point, never inside a merge, a gate or an install, then commit and push.';
-  const w = s.get("SELECT context FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, holder);
-  if (!w && sessionsGone(s, holder)) return undefined;
+/**
+ * Asks the holder of a task that waits to go over to give it up, once for each way of asking. A running worker whose checkout
+ * is bound to the task gives it up when its session ends: it is asked to hand over, unless it holds other work too, and then
+ * only to stop with this one. Who may not ask for a hand-over leaves that to the supervisor's next round, and so does a
+ * worker that is still starting. A session with no binding is asked to release the task.
+ */
+function askHolder(s: Store, row: Row, asked: Asked & { event: number }): void {
+  const id = taskId(row), holder = row.owner as string | null;
+  if (!holder) return;
+  const w = s.get('SELECT state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, holder);
+  if (w ? w.state !== 'running' : sessionsGone(s, holder)) return;
   const other = s.get("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND id<>? AND status IN ('doing','review') LIMIT 1", s.ws, holder, row.id);
-  if (w && bound(s, row) && JSON.parse(String(w.context)).task_id === id) {
-    const askers = askerRoles(s, holder), may = askers.includes(s.requireActor());
-    if (!other && may) send(s, [holder], `${id} goes to ${to}: ${reason}\n${safe} Then hand over as your start prompt says; ${id} changes hands when your session has ended.`, { task: id, handover: true, seenSession: true });
-    else send(s, [holder], `${id} goes to ${to}: ${reason}\nDo no more on it: commit and push what you have, and note where it stands (sassato note ${id} NOTE). It changes hands when your session ends${other ? `; go on with T${other.id}` : ''}.`, { task: id, urgent: true });
-    if (!other && !may) return `Its session ends only when it is asked to hand over, by ${askers.join(' or ')}: sassato send ${holder} --handover TEXT --re ${id}`;
-  } else send(s, [holder], `${id} goes to ${to}: ${reason}\n${safe} Then give it up with your hand-over note: sassato release ${id} NOTE (what is done, the branch and commit, the next step).`, { task: id, urgent: true });
-  return undefined;
+  const how = !bound(s, row) ? 'release' : w && !other && askerRoles(s, holder).includes(s.requireActor()) ? 'hand over' : 'stop';
+  if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='reassign-told' AND json_extract(detail,'$.asked')=? AND json_extract(detail,'$.how') IN (?,'hand over')", s.ws, id, asked.event, how)) return;
+  const first = `${id} goes to ${asked.to ?? asked.kind ?? 'another worker'}: ${asked.reason}`, safe = 'Stop at the next safe point, never inside a merge, a gate or an install, then commit and push.';
+  if (how === 'hand over') send(s, [holder], `${first}\n${safe} Then hand over as your start prompt says; ${id} changes hands when your session has ended.`, { task: id, handover: true, seenSession: true });
+  else if (how === 'stop') send(s, [holder], `${first}\nDo no more on it: commit and push what you have, and note where it stands (sassato note ${id} NOTE). It changes hands when your session ends${other ? `; go on with T${other.id}` : ''}.`, { task: id, urgent: true });
+  else send(s, [holder], `${first}\n${safe} Then give it up with your hand-over note: sassato release ${id} NOTE (what is done, the branch and commit, the next step).`, { task: id, urgent: true });
+  s.event('task', id, 'reassign-told', { asked: asked.event, holder, how });
+}
+
+/** At the claim of a start and again at its commit: a task that is to go elsewhere starts no session first. */
+export function assertStays(s: Store, asked: { task: string; read?: unknown }): void {
+  check(asked.read || !pendingReassign(s, s.task(asked.task)), `${asked.task} is given to somebody else since this start was asked for`, 4);
 }
 
 /** A waiting reassignment takes effect: at the holder's release, at a proved retirement, or when nobody works on the task any more. */
@@ -170,7 +191,8 @@ export function reassignRound(s: Store, log: (entry: Row) => void): void {
       const done = s.tx(() => {
         const row = s.task(task), asked = pendingReassign(s, row);
         if (!asked) { s.run('UPDATE tasks SET reassign_event=NULL WHERE workspace_id=? AND id=?', s.ws, id); return undefined; }
-        if (activeStop(s, [s.requireActor(), ...(asked.from ? [asked.from] : [])]) || holdActive(s) || inHands(s, row)) return undefined;
+        if (activeStop(s, [s.requireActor(), ...(row.owner ? [row.owner] : [])]) || holdActive(s)) return undefined;
+        if (inHands(s, row)) { askHolder(s, row, asked); return undefined; }
         return settleReassign(s, row, { note: `${asked.from ?? 'Its start'} is gone without a hand-over` });
       });
       if (done) log({ event: 'reassign', task, to: done.for_role ?? done.for_kind ?? null });

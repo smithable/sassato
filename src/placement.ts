@@ -334,7 +334,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   }
   const fable = me.family === 'fable', must = act === 'read' ? undefined : mustOf(task);
   // Gemini's launcher gives a worker the task's own effort, and records none.
-  const level = levelOf({ provider: provider ?? null, family: me.family, advisor: me.advisor_family, model: me.model ?? null, effort: me.effort ?? (provider === 'gemini' ? task.effort ?? null : null) });
+  const level = levelOf({ provider: provider ?? null, family: me.family, advisor: me.advisor_family, model: me.model ?? null, effort: me.effort ?? (provider === 'gemini' ? task.effort ?? task.must_effort ?? null : null) });
   if (me.advisor_family === 'fable') out.push({ level: 'refuse', rule: 'fable-advisor', text: 'Fable does not advise another model' });
   if (fable) {
     const named = !task.for_kind && (task.for_role === role || (task.owner === role &&

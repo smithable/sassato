@@ -53,7 +53,7 @@ export function effortForTask(t: Row | undefined, r: Row, read = false): StartEf
  */
 export function effortRange(t: Row, r: Row): { lowest: string; preferred: string } | undefined {
   const must = mustOf(t), { effort, source } = effortForTask(t, r), preferred = effort ?? 'medium';
-  if (!must) return { preferred, lowest: /^(?:role|none)\b/.test(source) && effortRank(preferred) > FLOOR ? 'medium' : preferred };
+  if (!must) return { preferred, lowest: t.needs !== 'tier-1' && /^(?:role|none)\b/.test(source) && effortRank(preferred) > FLOOR ? 'medium' : preferred };
   const least = leastEffort({ provider: r.provider ?? null, family: familyOf(r.model), advisor: familyOf(r.advisor), model: r.model ?? null }, must);
   if (!least) return undefined;
   // UI drafts and final looks are done at high, whatever the MUST allows.

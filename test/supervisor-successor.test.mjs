@@ -2208,16 +2208,23 @@ test('a task given to another by the orchestrator changes hands when the ready w
   assert.equal(outcome().at(-1).task,next,'and the role goes on with its own next work');
 });
 
-test('an orchestrator that may not ask for a hand-over reassigns all the same, and is told who can ask for it (T6781)',async t=>{
+test('a reassigned worker is asked to hand over by the supervisor when the orchestrator may not, and only when it holds no other work (T6781)',async t=>{
   const run=unstarted(t),{f,fake,io,ask}=run;
   json(ask());
   await successorRound(f.s,Date.now(),io);
   await until(()=>existsSync(fake.seen),'the provider started');
   await handingOver(run,1);
-  assert.match(reassigned(f,'reviewer',[]).reassigned,/^waits: .*asked to hand over, by human.*sassato send builder --handover/);
+  const other=newTask(f,'Beside it',{forRole:'builder'});
+  f.s.run("UPDATE tasks SET owner='builder',status='doing' WHERE id=?",Number(other.slice(1)));
+  assert.match(reassigned(f,'reviewer',[]).reassigned,/^waits: /);
+  const asks=()=>f.s.all("SELECT sender,body FROM messages WHERE handover=1 AND body LIKE '%changes hands%'");
+  assert.match(mailTo(f,'builder').at(-1).body,/Do no more on it.*go on with/s);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(asks().length,0,'it goes on with its other task');
+  f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(other.slice(1)));
+  await successorRound(f.s,Date.now(),io);await successorRound(f.s,Date.now(),io);
+  assert.equal(asks().length,1,'asked once');assert.notEqual(asks()[0].sender,'first');
   assert.equal(f.s.task(f.task.id).owner,'builder');
-  assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE handover=1 AND sender='first'").n,0);
-  assert.match(mailTo(f,'builder').at(-1).body,/Do no more on it/);
 });
 
 test('a task given to another whose worker died is not restarted on it: it changes hands with the retirement (T6781)',async t=>{

@@ -10,7 +10,7 @@ import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleBlocker, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld, hasPendingRetirementHandoff, jobTarget } from './supervisor-retire.js';
 import { placementRound } from './supervisor-placement.js';
-import { reassignRound } from './reassign.js';
+import { assertStays, reassignRound } from './reassign.js';
 import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, reportWaiting, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
@@ -521,7 +521,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     const restartProvider = asked.provider ?? 'codex';
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     assertFinishStart(s, role, asked);
-    assertBySetting(s, role, asked);
+    assertBySetting(s, role, asked); assertStays(s, asked);
     assertRunsOn(s, role, asked);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
@@ -551,7 +551,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
         verifyReservations(s, role, asked, io, confirmed);
         check(openStart(s, role)?.id === asked.id, 'The request was cancelled or refused while the start was made', 4);
         assertFinishStart(s, role, asked);
-        assertBySetting(s, role, asked);
+        assertBySetting(s, role, asked); assertStays(s, asked);
         assertRunsOn(s, role, asked);
       };
     });
