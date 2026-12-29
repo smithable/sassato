@@ -12,7 +12,7 @@ const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const ELIGIBILITY_FRESH_MS = 5 * 60_000;
 const PROVIDERS = ['claude', 'codex', 'gemini'];
 const VERDICTS = ['none', 'low', 'medium', 'high', 'reject'];
-const STRENGTH: Record<string, number> = { fable: 3, astra: 3, gemini: 3, opus: 2, sol: 2, sonnet: 1, terra: 1, haiku: 1 };
+const STRENGTH: Record<string, number> = { astra: 3, gemini: 3, opus: 2, sol: 2, sonnet: 1, terra: 1, haiku: 1 };
 
 function exact(value: unknown, fields: string[]): Record<string, unknown> {
   check(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === fields.length &&
@@ -122,7 +122,7 @@ function identity(s: Store, role: string) {
 }
 
 function independent(reader: ReturnType<typeof identity>, author: ReturnType<typeof identity>): boolean {
-  return reader.role !== author.role && (!reader.session || reader.session !== author.session) &&
+  return reader.family !== 'fable' && reader.role !== author.role && (!reader.session || reader.session !== author.session) &&
     [reader.family, reader.advisor].filter(Boolean).every(own => own !== author.family && own !== author.advisor) &&
     (reader.provider !== author.provider || (STRENGTH[reader.family] ?? 0) > (STRENGTH[author.family] ?? 0));
 }

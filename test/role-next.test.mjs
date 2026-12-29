@@ -30,7 +30,7 @@ const after = (argv, flag) => argv[argv.indexOf(flag) + 1];
 test('a hand-over with a stored model, advisor and effort: the running generation keeps its own, the successor has the new', async (t) => {
   const run = await successor(t, OLD), { f, fake, io, log } = run;
   const before = { ...f.s.role('builder') }, digest = worker(f).configuration_digest;
-  store(f, { model: NEW, advisor: 'claude-fable-5-2', effort: 'high' });
+  store(f, { model: NEW, advisor: 'claude-opus-5-6', effort: 'high' });
   assert.deepEqual({ ...f.s.role('builder') }, before);
   assert.equal(advisorOf(f), null);
   assert.equal(roleAtNextStart(f.s, 'builder').model, NEW);
@@ -43,14 +43,14 @@ test('a hand-over with a stored model, advisor and effort: the running generatio
   assert.equal(worker(f).generation, 3, JSON.stringify(log));
   await until(() => existsSync(fake.seen), 'the successor started');
   const { argv } = JSON.parse(readFileSync(fake.seen, 'utf8'));
-  assert.deepEqual(['--model', '--advisor', '--effort'].map((flag) => after(argv, flag)), [NEW, 'claude-fable-5-2', 'high']);
+  assert.deepEqual(['--model', '--advisor', '--effort'].map((flag) => after(argv, flag)), [NEW, 'claude-opus-5-6', 'high']);
   assert.equal(argv.filter((a) => a === '--model').length, 1);
   assert.ok(argv.includes('--fake'), 'every other recorded argument stays');
   assert.equal(f.s.role('builder').model, NEW);
-  assert.equal(advisorOf(f), 'claude-fable-5-2');
+  assert.equal(advisorOf(f), 'claude-opus-5-6');
   assert.equal(nextSettings(f.s, 'builder'), undefined);
   // The log and the event name both.
-  const change = { from: { model: OLD, advisor: null, effort: null }, to: { model: NEW, advisor: 'claude-fable-5-2', effort: 'high' } };
+  const change = { from: { model: OLD, advisor: null, effort: null }, to: { model: NEW, advisor: 'claude-opus-5-6', effort: 'high' } };
   const said = log.find((e) => e.step === 'settings');
   assert.deepEqual({ from: said.from, to: said.to }, change);
   const intent = JSON.parse(f.s.get("SELECT detail FROM events WHERE action='fixture-replacement-intent' ORDER BY id DESC LIMIT 1").detail);

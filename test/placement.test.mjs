@@ -137,7 +137,7 @@ test('review pairs both ways (F655 rows as a workspace would propose them)', t =
     [['sol'], { scope: 'single-file' }, 'sop', 'A'], [['op'], { scope: 'single-file' }, 'sop', 'R'],
     [['op'], { ui: 'final-look' }, 'ast', 'A'], [['op'], { ui: 'change' }, 'ast', 'R'],
     [['sol', 'op'], {}, 'ast', 'A'], [['sol', 'op'], {}, 'op2', 'R'], [['sol', 'op'], {}, 'son', 'R'],
-    [['ast'], { critical: true }, 'fab', 'A'], [['ast'], { critical: true }, 'ast', 'R'], [['op'], { critical: true, scope: 'single-file' }, 'sop', 'R'],
+    [['ast'], { critical: true }, 'fab', 'R'], [['ast'], { critical: true }, 'ast', 'R'], [['op'], { critical: true, scope: 'single-file' }, 'sop', 'R'],
   ];
   for (const [authors, fields, reader, want] of rows) {
     const task = authored(s, authors, fields);

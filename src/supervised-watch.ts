@@ -45,8 +45,9 @@ async function run(s: Store, o: { thread: string; endpoint: string; codex: strin
     const now = s.get('SELECT state,external_id,controller_id FROM managed_workers WHERE role=?', role);
     if (!alive(o.server) || processIdentity(o.server) === undefined) return stop('app server gone');
     if (!alive(o.window)) return stop('window gone');
-    // The id is the one the bootstrap made, never the model's word alone: another id ends the generation.
-    if (now?.external_id && now.external_id !== o.thread) {
+    // The id is the one the bootstrap made, never the model's word alone: another id ends the generation. Until this one has
+    // reconciled, the record still has the id of the generation it replaces (T6615).
+    if (now?.external_id && !['starting', 'reconciling'].includes(String(now.state)) && now.external_id !== o.thread) {
       return stop('refused: the generation registered another conversation', { registered: now.external_id });
     }
     if (now?.state === 'running' && now.external_id === o.thread) {

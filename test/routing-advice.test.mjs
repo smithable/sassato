@@ -15,6 +15,7 @@ import { Store } from '../dist/storage.js';
 import { addTask, answerQuestion, releaseTask, reviewTask, submitTask, takeTask, updateTask } from '../dist/tasks.js';
 import { advisoryUsageStatus, keepUsageSample } from '../dist/usage-advisory.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { fixtureCredentials, managedEffort } from './fixtures/managed-effort.mjs';
 import { fixtureConfig } from './fixtures/team.mjs';
 
 const now = Date.parse('2026-12-19T10:00:00Z');
@@ -23,7 +24,7 @@ const room = { load: 0, mem: 8000, slots: 4 };
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'routing-advice-'));
-  const s = new Store(join(dir, 'state.db'), 'human', { create: true });
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true, managedCredentials: fixtureCredentials });
   initWorkspace(s, 'team', fixtureConfig);
   s.use('team');
   setRole(s, 'a', { provider: 'claude', model: 'claude-opus-5-5', reasoning_effort: 'high' });
@@ -95,27 +96,32 @@ const author = { role: 'writer', session: null, family: 'terra', advisor_family:
 const read = (role, family, effort, extra = {}) => ({ role, family, effort, commit: head, eligible: true, advisor: null, ...extra });
 
 test('shadow scores multiply only the best exact independent read from each provider', () => {
-  const astra = read('stronger', 'astra', 'medium'), fable = read('outside', 'fable', 'medium');
+  const astra = read('stronger', 'astra', 'medium');
+  const opus = read('outside', 'opus', 'high', { model: 'claude-opus-5-6', generationEffort: 'high' });
   const sonnet = read('lighter', 'sonnet', 'high'), sol = read('second-codex', 'sol', 'high');
-  assert.equal(scoreReview([fable, astra, sol], [author], head, [], true).product, 6);
-  assert.equal(scoreReview([fable, astra], [author], head, [], true).meets_shadow_target, true);
+  assert.equal(scoreReview([opus, astra, sol], [author], head, [], true).product, 6);
+  assert.equal(scoreReview([opus, astra], [author], head, [], true).meets_shadow_target, true);
   assert.equal(scoreReview([astra, sonnet], [author], head, [], true).product, 4);
   assert.equal(scoreReview([astra, sonnet], [author], head, [], true).meets_shadow_target, false);
-  assert.equal(scoreReview([fable, astra], [author], head, [['mandatory']], true).meets_shadow_target, false);
+  assert.equal(scoreReview([opus, astra], [author], head, [['mandatory']], true).meets_shadow_target, false);
   const withoutTop = scoreReview([sol, read('opus-reader', 'opus', 'high')], [author], head, [['opus-reader']], true);
   assert.equal(withoutTop.product, 6);
   assert.equal(withoutTop.missing_top_reader, true);
   assert.equal(withoutTop.meets_shadow_target, false);
-  assert.equal(scoreReview([fable, astra], [author], head, [], true, true).meets_shadow_target, false);
-  assert.equal(scoreReview([fable, { ...astra, commit: stale }, { ...sol, effort: null }], [author], head, [], true).product, 3);
-  assert.equal(scoreReview([fable], [{ ...author, advisor_family: 'fable' }], head, [], false).product, 1);
+  assert.equal(scoreReview([opus, astra], [author], head, [], true, true).meets_shadow_target, false);
+  assert.equal(scoreReview([opus, { ...astra, commit: stale }, { ...sol, effort: null }], [author], head, [], true).product, 3);
+  assert.equal(scoreReview([read('barred', 'fable', 'high')], [author], head, [], false).product, 1);
+  assert.equal(scoreReview([opus], [{ ...author, family: 'opus' }], head, [], false).product, 1);
   assert.equal(scoreReview([{ ...astra, role: author.role }], [author], head, [], false).product, 1);
   assert.equal(scoreReview([{ ...astra, eligible: false }], [author], head, [], false).product, 1);
   assert.equal(scoreReview([], [author], head, [], false).product, 1);
 });
 
 test('shadow comparison reads recorded approvals only when a usual provider has 10% left', (t) => {
-  const { s } = fixture(t);
+  const { s, dir } = fixture(t);
+  setRole(s, 'c', { provider: 'claude', model: 'claude-opus-5-6', reasoning_effort: 'medium' });
+  managedEffort(s, dir, 'c', 'high');
+  managedEffort(s, dir, 'lead', 'high');
   const task = addTask(s, { title: 'Critical fixture', critical: true });
   s.actor = 'b';
   takeTask(s, task.id);
@@ -143,7 +149,10 @@ test('shadow comparison reads recorded approvals only when a usual provider has 
 });
 
 test('a Sassato submission needs exact-head top evidence even without a named top reader', (t) => {
-  const { s } = fixture(t);
+  const { s, dir } = fixture(t);
+  setRole(s, 'a', { provider: 'claude', model: 'claude-opus-5-6' });
+  managedEffort(s, dir, 'a', 'high');
+  managedEffort(s, dir, 'lead', 'high');
   setRole(s, 'b', { provider: 'codex', model: 'gpt-6.2-terra' });
   setRole(s, 'd', { provider: 'codex', model: 'gpt-6.2-sol', reasoning_effort: 'high' });
   quota(s, 'claude', 90);
@@ -156,20 +165,14 @@ test('a Sassato submission needs exact-head top evidence even without a named to
     s.actor = role;
     row = reviewTask(s, task.id, { approve: true, note: 'Checked the change', expected_version: row.version, shadowCommit: commit, shadowEffort: effort });
   }
-  approve('a', head, 'high');
-  approve('d', head, 'high');
-  let score = reviewAdvice(s, task.id, head, now);
-  assert.equal(score.product, 6);
-  assert.equal(score.missing_top_reader, true);
-  assert.equal(score.meets_shadow_target, false);
-  assert.ok(score.suggested_reviewers.includes('lead'));
+  assert.throws(() => approve('d', head, 'high'), /recorded high/);
   approve('lead', stale, 'medium');
   assert.equal(reviewAdvice(s, task.id, head, now).missing_top_reader, true);
-  approve('lead', head, 'medium');
-  score = reviewAdvice(s, task.id, head, now);
-  assert.equal(score.product, 6);
+  approve('a', head, 'high');
+  const score = reviewAdvice(s, task.id, head, now);
+  assert.equal(score.product, 3);
   assert.equal(score.missing_top_reader, false);
-  assert.equal(score.meets_shadow_target, true);
+  assert.equal(score.meets_shadow_target, false);
 });
 
 test('v3 model preferences cover every structured category and size', () => {
@@ -181,11 +184,11 @@ test('v3 model preferences cover every structured category and size', () => {
     sassato: 'sol/opus opus/sol opus/sol+',
     docs: 'sonnet/opus sonnet/opus opus/sonnet',
     'review-claude': 'sol/astra astra/sol astra/sol+',
-    'review-codex': 'opus/fable opus/fable opus/fable+',
     diagnosis: 'sol/astra sol/astra astra/sol+',
     research: 'sol/astra astra/sol astra/sol+',
     design: 'astra/opus astra/opus astra/opus+',
   };
+  for (const size of ['small', 'medium', 'large']) assert.deepEqual(preference('review-codex', size).models, ['opus']);
   for (const [category, cells] of Object.entries(cases)) {
     for (const [i, size] of ['small', 'medium', 'large'].entries()) {
       const expected = cells.split(' ')[i];
@@ -229,25 +232,30 @@ test('pick explains explicit needs and effort without changing the picks or rese
 
 test('specialists, advisor, repeated models, and reserved routes', t => {
   const { s } = fixture(t);
+  setRole(s, 'a', { model: 'claude-opus-5-6' });
   setRole(s, 'coordinator', { provider: 'claude', model: 'claude-sonnet-5-5' });
   const one = (title, fields) => addTask(s, { title, size: 'small', category: 'studio', ...fields });
   one('UI', { ui: 'draft', needs: 'tier-1' });
-  one('Decision', { scope: 'business', needs: 'tier-1' });
+  one('Decision', { scope: 'business' });
   one('Own', { forRole: 'a' });
   one('Docs', { category: 'docs' });
   one('Risk', { critical: true });
   const choices = () => pickWithAdvice(s, { ...room, slots: 8 }, now).picked.map(p => p.recommendation);
-  const [ui, decision, named, docs, risk] = choices();
-  assert.equal(ui.first.model, 'astra');
-  assert.equal(decision.first.model, 'fable');
+  const [ui, named, docs, risk] = choices();
+  assert.equal(ui.first.model, 'opus');
+  assert.equal(ui.effort, 'high');
   assert.equal(named, undefined);
   assert.equal(docs.first.model, 'opus');
   assert.equal(risk.first.model, 'opus');
   assert.equal(risk.alternate, null);
   setWorkspaceSettings(s, { advisor: { coordinator: 'claude-opus-5-5' } });
-  assert.deepEqual(choices()[3].first, { model: 'sonnet', advisor: 'opus', usage: 'unknown' });
+  assert.deepEqual(choices()[2].first, { model: 'sonnet', advisor: 'opus', usage: 'unknown' });
   setRole(s, 'second', { provider: 'claude', model: 'claude-opus-5-5' });
-  assert.equal(choices()[4].alternate.model, 'opus');
+  assert.equal(choices()[3].alternate.model, 'opus');
+  // A final look is work for Opus, whoever wrote what it looks at: no authorship is asked.
+  one('Look', { ui: 'final-look', type: 'review', category: 'review', priority: 80 });
+  const look = choices()[0];
+  assert.deepEqual([look.first?.model, look.effort], ['opus', 'high'], look.reason);
 });
 
 test('new work respects provider holds and known headroom, with no route changes', t => {
@@ -276,7 +284,7 @@ test('review advice waits for authorship and excludes weaker readers and authors
   submitTask(s, task.id, 'Ready for review');
   releaseTask(s, task.id, 'Return to open work');
   s.actor = 'human';
-  assert.equal(plan().first.model, 'fable');
+  assert.equal(plan().first, null);
   assert.equal(plan().alternate, null);
 });
 

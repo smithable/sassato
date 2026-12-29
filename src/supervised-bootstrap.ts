@@ -43,11 +43,12 @@ async function main(): Promise<void> {
   };
   // A Codex generation first makes its conversation and starts its app server and sidecar, before it registers (T2425): a failure here
   // is a bootstrap that never registered. The supervisor waits for that registration longer for Codex than for Claude.
-  const first = own(), configuration0 = (JSON.parse(first.payload).context as Row).configuration as Row;
+  const first = own(), context = JSON.parse(first.payload).context as Row, configuration0 = context.configuration as Row;
   let children: Children | undefined, thread: string | undefined;
   const log = supervisorLog(), base = { event: 'codex-generation', role, worker_id: first.worker_id, generation: first.generation };
   // T3133: the effort the supervisor decided and logged for this generation before its intent or signal, never read again.
-  const effort = launchEffort(s, role, { worker_id: first.worker_id as string, generation: first.generation as number }, (JSON.parse(first.payload).context as Row).task_id as string);
+  const effort = launchEffort(s, role, { worker_id: first.worker_id as string, generation: first.generation as number }, context.task_id as string, !!context.read,
+    { ...s.role(role), provider: configuration0.provider, model: configuration0.model });
   log({ event: 'effort', role, generation: first.generation, effort: effort.effort, source: effort.source });
   if (configuration0.provider === 'codex') {
     const args = withEffort('codex', settings(s, role).args, effort.effort), directory = runtimeDirectory(s.path, first.worker_id, first.generation);

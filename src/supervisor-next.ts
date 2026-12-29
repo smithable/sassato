@@ -13,7 +13,7 @@ import { askStart, noPlace, openStart, startable, type Asked } from './superviso
 import { change, pendingHandoff } from './tasks.js';
 import { readyEvent } from './supervisor-idle.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
-import { placementCheck, roleClasses } from './placement.js';
+import { placementCheck, roleClasses, startsAboveTier } from './placement.js';
 import { isModelTier } from './model-needs.js';
 import { coordinators, nudgeChain, underWorkers, workspaceSettings } from './workspace-settings.js';
 
@@ -35,12 +35,20 @@ const enabled = (s: Store, role: string): boolean => !underWorkers(s, role) && !
 const placementRole = (s: Store, role: string): boolean => !underWorkers(s, role) && !!workspaceSettings(s).placement_roles?.includes(role);
 
 /** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
-function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: string } {
-  const got = pick(s, { ...room, slots: 1000, needs: roleClasses(s, role) });
+function free(s: Store, role: string, room: Room, starting = false): { lines: PickLine[]; reason: string } {
   // T4155: work for a kind only for a slot of it that its placement takes.
-  const fits = (p: PickLine) => (!p.kind || slotOf(s, role, p.kind)) &&
-    ((!p.kind && !isModelTier(p.needs)) || !placementCheck(s, { act: 'take', role, task: s.task(p.task) }).some((f) => f.level === 'refuse'));
-  return { lines: got.picked.filter((p) => p.to === 'new worker' && fits(p)), reason: got.reason ?? 'no open task fits' };
+  const fits = (row: Row) => (!row.for_kind || slotOf(s, role, row.for_kind)) &&
+    !placementCheck(s, { act: 'take', role, task: row, starting }).some((f) => f.level === 'refuse');
+  // Another role's task is not this one's to take, so it takes no heavy place here either.
+  const fitting = (needs: string[]) => {
+    const got = pick(s, { ...room, slots: 1000, needs, fits: (row, holder) => !holder && fits(row) });
+    return { lines: got.picked, reason: got.reason ?? 'no open task fits' };
+  };
+  const all = fitting(roleClasses(s, role, starting));
+  if (!starting || !all.lines[0] || !startsAboveTier(s, role, s.task(all.lines[0].task))) return all;
+  // Asked for alone: the pick shows one heavy task, and the tier-2 one may have hidden it.
+  const top = fitting(['tier-1']);
+  return top.lines.length ? top : all;
 }
 
 export const releasedAt = (s: Store, w: Row): number =>
@@ -100,7 +108,7 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
       if (!isOwnedUnblockedOpenTask(s, { ...arrived, owner: role }, role)) return { reason: `T${arrived.id} came for the role and cannot be started` };
       row = arrived; picked = false; reason = 'came for the role';
     } else {
-      const { lines, reason: none } = free(s, role, room);
+      const { lines, reason: none } = free(s, role, room, true);
       if (!lines[0]) return { reason: none };
       row = s.task(lines[0].task); reason = lines[0].why;
     }
@@ -151,15 +159,15 @@ export function assertFinishStart(s: Store, role: string, asked: Finish): void {
         `${asked.task} was held after ${role}'s generation ${retired.generation} retired, and that is no longer the role's latest retirement`, 4);
     }
     check(slotOf(s, role, asked.reserved.kind), `${role} is no longer a slot of ${asked.reserved.kind}`, 4);
-    const refusal = placementCheck(s, { act: 'take', role, task: row }).find((f) => f.level === 'refuse');
+    const refusal = placementCheck(s, { act: 'take', role, task: row, starting: true }).find((f) => f.level === 'refuse');
     check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
   }
   if (!asked.picked) return;
   const r = s.role(role), needs = s.task(asked.task).needs ?? 'opus';
   check(r.provider === asked.provider && r.model === asked.model, `${asked.task} was picked for ${asked.provider} ${asked.model}, and ${role} is now ${r.provider} ${r.model}`, 4);
-  check(roleClasses(s, role).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
+  check(roleClasses(s, role, true).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
   if (isModelTier(needs)) {
-    const refusal = placementCheck(s, { act: 'take', role, task: s.task(asked.task) }).find(f => f.level === 'refuse');
+    const refusal = placementCheck(s, { act: 'take', role, task: s.task(asked.task), starting: true }).find(f => f.level === 'refuse');
     check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
   }
 }

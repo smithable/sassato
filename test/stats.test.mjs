@@ -2,21 +2,22 @@ import {DatabaseSync} from 'node:sqlite';
 import {spawnSync} from 'node:child_process';
 import {AppError} from '../dist/errors.js';
 import { fixtureConfig, stripRepliesSql } from './fixtures/team.mjs';
+import { fixtureCredentials, managedEffort } from './fixtures/managed-effort.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {Store} from '../dist/storage.js';
 import {initWorkspace} from '../dist/admin.js';
-import {send,inbox,context} from '../dist/coordination.js';
+import {send,inbox,context,setRole} from '../dist/coordination.js';
 import {saveNotificationProgress} from '../dist/notification-progress.js';
 import {addTask,takeTask,submitTask,reviewTask,askHuman,showTask,noteTask,doneTask,recordRefusal,updateTask,blockTask,resolveBlocker,reopenTask,answerQuestion,releaseTask} from '../dist/tasks.js';
 const cli=new URL('../bin/sassato.js',import.meta.url).pathname;
 import {stats,formatStats,taskStats,formatTaskStats,importTokens} from '../dist/stats.js';
 
 function fixture(t){
-  const dir=mkdtempSync(join(tmpdir(),'sassato-stats-')),path=join(dir,'state.db'),s=new Store(path,'a',{create:true});
+  const dir=mkdtempSync(join(tmpdir(),'sassato-stats-')),path=join(dir,'state.db'),s=new Store(path,'a',{create:true,managedCredentials:fixtureCredentials});
   initWorkspace(s,'team',fixtureConfig);s.use('team');
   t.after(()=>{if(s.db.isOpen)s.close();rmSync(dir,{recursive:true,force:true});});
   return s;
@@ -209,7 +210,9 @@ test('a task takes a category and a size at add and update; unknown values are r
 });
 
 test('done writes one row with the holder, its model, minutes, blocked minutes, refusals, verdicts, the Verify line and a human answer (T3033)',t=>{
-  const s=fixture(t);s.actor='lead';
+  const s=fixture(t);s.actor='human';
+  setRole(s,'lead',{provider:'codex',model:'gpt-6.3-astra'});managedEffort(s,dirname(s.path),'lead','high');
+  s.actor='lead';
   const task=addTask(s,{title:'Measured',category:'sassato',size:'small',effort:'high',johanFeedback:true,reviewRequired:true,forRole:'a'});
   s.actor='a';takeTask(s,task.id);
   const blocked=blockTask(s,task.id,{body:'Waits on b',kind:'agent',waitingOn:'b'});

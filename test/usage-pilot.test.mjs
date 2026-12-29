@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { uniqueCalls } from '../scripts/usage-pilot/calls.mjs';
 import { usagePilot } from '../scripts/usage-pilot/report.mjs';
+import { Store } from '../dist/storage.js';
+import { fixtureCredentials, managedEffort } from './fixtures/managed-effort.mjs';
 
 const claude = (input, read, write, output) => ({
   input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: output,
@@ -67,7 +69,8 @@ test('candidate CLI closes synthetic work and the pilot links calls, reviewers a
   const db = join(dir, 'fixture.db');
   const env = { PATH: process.env.PATH, TERM: process.env.TERM || 'dumb' };
   const run = (as, args) => spawnSync(process.execPath, [bin, ...args, '--as', as, '--db', db, '--workspace', 'pilot', '--json'],
-    { cwd: dir, env, encoding: 'utf8', timeout: 5000 });
+    { cwd: dir, env: as === 'b' && args[0] === 'review' ? { ...env, SASSATO_WORKER_GENERATION: fixtureCredentials.generation,
+      SASSATO_WORKER_TOKEN: fixtureCredentials.token } : env, encoding: 'utf8', timeout: 5000 });
   const cli = (as, ...args) => {
     const result = run(as, args);
     assert.equal(result.status, 0, `${args[0]} ${result.stderr}${result.stdout}`);
@@ -76,8 +79,14 @@ test('candidate CLI closes synthetic work and the pilot links calls, reviewers a
 
   cli('human', 'init', '--config', config, '--no-interactive');
   cli('human', 'role', 'set', 'a', '--effort', 'medium');
+  cli('human', 'role', 'set', 'b', '--provider', 'codex', '--model', 'gpt-6.3-astra', '--effort', 'high');
   const registered = cli('a', 'session', 'register', '--provider', 'claude', '--session-id', 'synthetic-session');
-  const reviewer = cli('b', 'session', 'register', '--provider', 'claude', '--session-id', 'synthetic-reviewer');
+  const reviewer = cli('b', 'session', 'register', '--provider', 'codex', '--session-id', 'synthetic-reviewer');
+  const store = new Store(db, 'human');
+  try {
+    store.use('pilot');
+    managedEffort(store, dir, 'b', 'high');
+  } finally { store.close(); }
   const builderSession = registered.id;
   const reviewSession = reviewer.id;
   function claim(title) {
@@ -124,9 +133,9 @@ test('candidate CLI closes synthetic work and the pilot links calls, reviewers a
   const [reject, approve] = reportingStats.tasks.find(row => row.task === first.task).verdicts;
   const verdict = cli('a', 'show', first.task).history.find(row => row.id === approve.event);
   assert.equal(verdict.detail.actor_model.session, reviewSession);
-  const local = { source: 'verdict', task: first.task, event: approve.event, reviewer: verdict.actor, provider: 'claude',
+  const local = { source: 'verdict', task: first.task, event: approve.event, reviewer: verdict.actor, provider: 'codex',
     session: verdict.detail.actor_model.session, run: 'synthetic-review', configured_model: verdict.detail.actor_model.model,
-    configured_effort: null };
+    configured_effort: 'high' };
   const external = { source: 'external-advisory', task: first.task, event: 'E9999', reviewer: 'synthetic-external-reviewer',
     provider: 'codex', session: null, run: 'synthetic-external-review', configured_model: null, configured_effort: null };
   const builder = (response, context) => call(response, claude(10, 20, 3, 2), { session: builderSession, ...context });
@@ -136,7 +145,7 @@ test('candidate CLI closes synthetic work and the pilot links calls, reviewers a
     builder('test-B', { run: 'synthetic-build-b', phase: 'run-tests', tool: 'test', observed_effort: null }),
     builder('repair-A', { phase: 'repair', repair_of: reject.event }),
     builder('unlinked-repair', { phase: 'repair' }),
-    builder('local-review', { run: local.run, session: reviewSession, phase: 'review', tool: 'review' }),
+    call('local-review', codex(33, 20, 2), { provider: 'codex', run: local.run, session: reviewSession, phase: 'review', tool: 'review' }),
     call('external-review', codex(12, 4, 1), { provider: 'codex', run: external.run, session: null, phase: 'review', tool: 'review' }),
     call('ambiguous', codex(8, 1, 1), { provider: 'codex', run: 'synthetic-ambiguous-review', session: null, phase: 'review', tool: 'review' }),
     builder('unknown', { run: null, phase: null, tool: null }),

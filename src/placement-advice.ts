@@ -1,5 +1,6 @@
 import { activeStop } from './control.js';
 import { holdActive, holdReason } from './install-hold.js';
+import { inLook } from './look.js';
 import { barredRoles, pick, type PickOptions } from './pick.js';
 import { familyOf, newWorkerKinds, placementCheck, roleClasses } from './placement.js';
 import { recommend } from './model-recommendation.js';
@@ -44,7 +45,7 @@ function reserved(s: Store, task: Row): boolean {
 
 /** Evaluated on the same read snapshot as the ordinary pick. Advice never goes into a take, reservation or dispatch. */
 export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.now()) {
-  return s.snapshot(() => {
+  return s.snapshot(() => inLook(s, () => {
     const result = pick(s, options);
     if (!result.picked.length) return result;
     const settings = workspaceSettings(s), barred = new Set(barredRoles(s)), usage = advisoryUsageStatus(s, now);
@@ -61,7 +62,7 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
             return { state: 'preserve', reason: 'Existing task route, kind or reservation' };
           }
           // Use the ordinary pick's first fitting model class for this line.
-          const usual = newWorkerKinds(s, line.needs).find(subject => !placementCheck(s, { act: 'take', role: 'new worker', task, subject }).some(f => f.level === 'refuse'));
+          const usual = newWorkerKinds(s, task).find(subject => !placementCheck(s, { act: 'take', role: 'new worker', task, subject }).some(f => f.level === 'refuse'));
           const source = usual ? usage.find(entry => entry.provider === providerOfFamily(usual.family)) : undefined;
           if (!source || source.placement === 'unknown') return { state: 'unknown', reason: 'The usual provider or its headroom is uncertain' };
           if (source.placement === 'normal') return { state: 'ordinary', reason: `${source.provider} has normal headroom` };
@@ -85,5 +86,5 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
         return { ...line, usage_advice, ...(recommendation ? { recommendation } : {}) };
       }),
     };
-  });
+  }));
 }

@@ -6,6 +6,7 @@ import { delayText, TASK_DUE_SQL } from './task-readiness.js';
 import { settingRefusal } from './workers.js';
 import { kindRefusal, slotsOf } from './kinds.js';
 import { takeRefused } from './placement.js';
+import { inLook } from './look.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
@@ -118,7 +119,8 @@ function available(s:Store,actor:string,condition:string,params:Param[],includeD
   // These are the same gates as tasks --available, applied to event candidates only, except that a
   // task neither owned nor routed wakes only the roles that take open work (takesOpenWork).
   const held=settingRefusal(s,actor),takesOpen=takesOpenWork(workspaceSettings(s),actor)&&!held?1:0;
-  return s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
+  // One look (T6687): what is the same for every one of them, a ready tier-1 task above all (T6615), is read once.
+  return inLook(s,()=>s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
     AND ${TASK_DUE_SQL}
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.human_only=0 OR ?=1) AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR t.for_kind IS NOT NULL OR ?=1)
@@ -128,7 +130,7 @@ function available(s:Store,actor:string,condition:string,params:Param[],includeD
     // T4155: work for a kind wakes only a slot that could take it now.
     .filter(t=>!t.for_kind||t.owner||!kindRefusal(s,t,actor))
     // T6294: nor is open work announced to a role that placement refuses it.
-    .filter(t=>t.owner||t.for_role||(!held&&!takeRefused(s,t,actor))).map(t=>`T${t.id}`);
+    .filter(t=>t.owner||t.for_role||(!held&&!takeRefused(s,t,actor))).map(t=>`T${t.id}`));
 }
 function asked(s:Store,id:number,task:Row):string[] {
   const submitted=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1",s.ws,`T${id}`);

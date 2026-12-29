@@ -162,7 +162,7 @@ test('no room, or every worker in use counting pending starts, makes the task wa
 
 test('tier affinity for an ineligible holder does not hide a draft from the fresh-start room check', (t) => {
   const f = fixture(t, { start: ['b'], maximum: 2 });
-  setRole(f.s, 'b', { provider: 'codex', model: 'gpt-6.3-astra' });
+  setRole(f.s, 'b', { provider: 'claude', model: 'claude-opus-5-6' });
   const held = f.task('Tier-2 build', { area: 'studio', needs: 'tier-2' });
   f.as('a', () => takeTask(f.s, held));
   f.live('a', held);

@@ -15,8 +15,9 @@ import { keepUsageSample } from '../dist/usage-advisory.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, send, setRole } from '../dist/coordination.js';
-import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
+import { addTask, reviewTask, submitTask, takeTask, answerQuestion } from '../dist/tasks.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
+import { proposeRule } from '../dist/rules.js';
 import { readHeld } from '../dist/supervisor-reads.js';
 import { idleOpenWork, nudgeWork, waitForWork } from '../dist/mail-wait.js';
 import { startable } from '../dist/supervisor-start.js';
@@ -24,7 +25,7 @@ import { requestStop, resumeWork } from '../dist/control.js';
 import { setHold } from '../dist/install-hold.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { getSupervisorPolicy, setSupervisorPolicy } from '../dist/supervisor-policy.js';
-import { noPlace, openStart, placesTaken, requestStart } from '../dist/supervisor-start.js';
+import { assertRunsOn, noPlace, openStart, placesTaken, requestStart } from '../dist/supervisor-start.js';
 import { startAll } from '../dist/supervisor-startall.js';
 import { startNext } from '../dist/supervisor-next.js';
 import { registerCheckout } from '../dist/checkouts.js';
@@ -132,7 +133,7 @@ test('a ready task starts on the first entry with a free place, falls to the nex
   assert.deepEqual(f.says(), {
     [a]: `start ${NEW}: 0 of 1 taken`, [b]: `start ${SOL}: 0 of 1 taken`,
     [c]: `wait: tier-2: ${NEW} 1 of 1, ${SOL} 1 of 1, ${OLD} 0 of 0`,
-    [d]: `start ${PAIR}: 0 of 1 taken`, [e]: 'wait: tier-1: no model in workers does it',
+    [d]: `start ${PAIR}: 0 of 1 taken`, [e]: `wait: tier-1: ${NEW} 1 of 1`,
   });
   // Rotation: the order is the preference, and the places taken by the old model do not count for the new one.
   setWorkspaceSettings(f.s, { workers: parseWorkers(`${SOL}=1,${NEW}=2,${OLD}=0`) });
@@ -159,6 +160,14 @@ test('older classes, a kind, a named role, the ceiling and the room are read as 
   const g = fixture(t, { workers: `${NEW}=2` }), heavy = [g.task('Heavy', { heavy: true }), g.task('Heavy too', { heavy: true })];
   assert.deepEqual(g.says(), { [heavy[0]]: `start ${NEW}: 0 of 2 taken`, [heavy[1]]: 'wait: tier-2: a heavy task was given already this round' });
   assert.match(g.says({ room: { load: 0, mem: 100 } })[heavy[0]], /wait: tier-2: 100 MB available/);
+});
+
+test('an Opus slot gives ready tier-one work precedence over a fresh high tier-two start', t => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']);
+  const fallback = f.task('Tier two at high', { forRole: 'opus-*', effort: 'high', priority: 80 });
+  const tierOne = f.task('Tier one for the same slot', { forRole: 'opus-*', needs: 'tier-1', priority: 10 });
+  assert.match(f.says()[fallback], new RegExp(`Tier-1 task ${tierOne} is ready for opus-1`));
+  assert.deepEqual([...f.round()], [`${tierOne} opus-1 ${NEW}`]);
 });
 
 test('a finished worker above its number ends; else it is offered a task on the same files within eight hours; else it ends', (t) => {
@@ -455,6 +464,23 @@ test('a ready task gets a fresh start of the first model with a free place, on t
   assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='role' AND action='updated' AND json_extract(detail,'$.by_workers') IS NOT NULL").n, 2, 'a model that is right already is not written again');
 });
 
+for (const [whom, clause] of [['an unnamed start', { allow: [{ role: 'opus-1' }] }], ['the slot', { deny: [{ role: 'opus-1' }] }]]) test(`tier-one work that a rule keeps from ${whom} holds back no tier-two work of the same slot (T6615)`, (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), middle = f.task('Tier two', { effort: 'high', priority: 9 }), top = f.task('Tier one', { needs: 'tier-1', priority: 1 });
+  const question = f.as('lead', () => proposeRule(f.s, 'placement.one-slot', JSON.stringify({ act: 'take', level: 'refuse', match: { needs: ['tier-1'] }, ...clause }))).question_id;
+  const first = f.waits();
+  assert.ok(first.some((x) => x.startsWith(`${middle} `) && x.includes(top)), first.join(' | '));
+  answerQuestion(f.s, question, 'approve');
+  // Also when the tier-one work comes first: it takes no place that it cannot use.
+  if (whom === 'the slot') f.s.run('UPDATE tasks SET priority=20 WHERE id=?', Number(top.slice(1)));
+  assert.deepEqual([...f.round()], [`${middle} opus-1 ${NEW}`]);
+});
+
+test('work that a rule keeps from the lowest free slot starts on the next one (T6615)', (t) => {
+  const f = moved(t, `${NEW}=2`, ['opus-1', 'opus-2']), top = f.task('Tier one', { needs: 'tier-1' });
+  answerQuestion(f.s, f.as('lead', () => proposeRule(f.s, 'placement.one-slot', JSON.stringify({ act: 'take', level: 'refuse', match: { needs: ['tier-1'] }, deny: [{ role: 'opus-1' }] }))).question_id, 'approve');
+  assert.deepEqual([...f.round()], [`${top} opus-2 ${NEW}`]);
+});
+
 test('with no name moved nothing is started, and a name that is not moved is never used (T4727)', (t) => {
   const f = fixture(t, { workers: `${NEW}=4` }); f.task('Ready'); f.task('Named', { owner: 'opus-2' });
   const before = f.s.get('SELECT max(id) id FROM events').id;
@@ -506,11 +532,16 @@ test('the setting is asked again at the claim and at the commit of its start, an
     ['a lower number', (f) => setWorkers(f.s, NEW, '0'), /1 places taken of 0/],
     ['the name taken out', (f) => setWorkspaceSettings(f.s, { workers_names: ['opus-2'] }), /no longer under it/],
     ['reviews only', (f) => setWorkspaceSettings(f.s, { workers: parseWorkers(`${NEW}=1:reviews-only`) }), /for reviews only now/],
-    ['the task\'s tier', (f, id) => f.s.run("UPDATE tasks SET needs='tier-1' WHERE id=?", Number(id.slice(1))), /tier-1, which opus-1 .* does not do/],
+    ['the task\'s incompatible tier', (f, id) => f.s.run("UPDATE tasks SET needs='tier-3' WHERE id=?", Number(id.slice(1))), /tier-3, which opus-1 .* does not do/],
+    ['the task\'s new effort from its tier', (f, id) => f.s.run("UPDATE tasks SET needs='tier-1' WHERE id=?", Number(id.slice(1))), /asked for with effort medium.*run with high/],
   ]) {
     const f = moved(t, `${NEW}=1`, ['opus-1', 'opus-2']), id = f.task('A');
     f.round();
-    const asked = openStart(f.s, 'opus-1'), check = () => f.as('lead', () => { assertFinishStart(f.s, 'opus-1', asked); assertBySetting(f.s, 'opus-1', asked); });
+    const asked = openStart(f.s, 'opus-1'), check = () => f.as('lead', () => {
+      assertFinishStart(f.s, 'opus-1', asked);
+      assertBySetting(f.s, 'opus-1', asked);
+      assertRunsOn(f.s, 'opus-1', asked);
+    });
     check(); alter(f, id);
     assert.throws(check, why, name);
     f.as('lead', () => f.s.tx(() => { f.s.event('supervisor-start', 'opus-1', 'refused', { request: asked.id, reason: name }); returnPicked(f.s, 'opus-1', asked, name); }));

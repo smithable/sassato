@@ -5,6 +5,15 @@ export const TASK_SCOPES = ['single-file', 'architecture', 'business'] as const;
 export type ModelTier = typeof MODEL_TIERS[number];
 
 export const isModelTier = (value: unknown): value is ModelTier => MODEL_TIERS.some(tier => value === tier);
+export const isFableScope = (scope: unknown): boolean => scope === 'architecture' || scope === 'business';
+export const isOpus56 = (model: string | null): boolean =>
+  /^claude-opus-5-6(?:-\d{8})?(?:\[1m\])?$/.test(model ?? '');
+export const isAstra = (model: string | null): boolean =>
+  /^(?:gpt-[0-9.]+-)?astra$/.test(model ?? '');
+
+/** Work that Opus 5.6 at high effort does: a draft, or a final look, which is a review task of its own. The read of any task follows the ordinary rules. */
+export const isUiSpecialistWork = (ui: unknown, workType: unknown): boolean =>
+  ui === 'draft' || ui === 'final-look' && workType === 'review';
 
 export function providerOfFamily(family: string | null): 'codex' | 'claude' | 'gemini' | undefined {
   if (family && ['astra', 'sol', 'terra'].includes(family)) return 'codex';
@@ -28,14 +37,21 @@ export function geminiModelRefusal(model: string | null, vertex?: boolean): stri
   if (model === 'gemini-4-argon' && vertex === false) return 'Gemini Argon requires Vertex AI';
 }
 
-export function modelTier(provider: string | null, family: string | null, advisor: string | null = null, model: string | null = null): ModelTier | undefined {
-  if (!family || provider !== providerOfFamily(family)) return undefined;
+export function modelTier(provider: string | null, family: string | null, advisor: string | null = null,
+  model: string | null = null, effort: string | null = null): ModelTier | undefined {
+  if (!family || advisor === 'fable' || provider !== providerOfFamily(family)) return undefined;
   switch (family) {
-    case 'astra': case 'fable': return 'tier-1';
-    case 'sol': case 'opus': return 'tier-2';
+    case 'astra': return 'tier-1';
+    case 'opus': return isOpus56(model) && effort === 'high' ? 'tier-1' : 'tier-2';
+    case 'sol': return 'tier-2';
     case 'gemini': return model === null ? undefined : geminiTiers.get(model);
     case 'terra': return 'tier-3';
     case 'sonnet': return advisor === 'opus' ? 'tier-3' : undefined;
     default: return undefined;
   }
+}
+
+export function isTopReader(provider: string | null, family: string | null, model: string | null, effort: string | null): boolean {
+  return provider === 'codex' && family === 'astra' && effort === 'high' ||
+    provider === 'claude' && family === 'opus' && isOpus56(model) && (effort === 'high' || effort === 'xhigh');
 }

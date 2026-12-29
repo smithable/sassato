@@ -1356,13 +1356,15 @@ Sonnet always requires an Opus advisor.
 | Sassato | Sol / Opus | Opus / Sol | Opus / Sol |
 | Docs | Sonnet / Opus | Sonnet / Opus | Opus / Sonnet |
 | Review of Claude work | Sol / Astra | Astra / Sol | Astra / Sol |
-| Review of Codex work | Opus / Fable | Opus / Fable | Opus / Fable |
+| Review of Codex work | Opus | Opus | Opus |
 | Diagnosis | Sol / Astra | Sol / Astra | Astra / Sol |
 | Research | Sol / Astra | Astra / Sol | Astra / Sol |
 | Design | Astra / Opus | Astra / Opus | Astra / Opus |
 
-Architecture and business decisions require Fable. UI drafts and dedicated final looks require Astra.
-An explicit critical implementation uses Opus. A critical review requires Astra, or Fable for Astra's work.
+A human or the orchestrator names Fable for untiered whole-setup architecture or business work.
+Fable cannot review work or advise another model. UI drafts and final looks (review tasks of their own) require Opus 5.6 at high effort.
+An explicit critical implementation uses Opus. Critical reviews require recorded high effort for Astra
+or recorded high or xhigh effort for Opus 5.6, with family independence at every effort.
 Review advice waits when the author pairing cannot be verified. Placement rules, worker and provider
 holds and advisor availability still apply. The existing usage signals can favor a healthy alternative.
 Missing readings stay unknown. The advice sets no new threshold.
