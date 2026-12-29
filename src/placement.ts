@@ -9,6 +9,7 @@ import { processIdentity } from './coordination.js';
 import { AppError, check } from './errors.js';
 import { modelKey } from './merges.js';
 import { geminiModelRefusal, isFableScope, isGeminiModel, isModelTier, isOpus56, isTopReader, isUiSpecialistWork, modelTier, TASK_SCOPES } from './model-needs.js';
+import { once } from './look.js';
 import { type Row, type Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { assertTakes, CATEGORIES, NEEDS, TYPES } from './tasks.js';
@@ -210,6 +211,7 @@ export function parseClause(textValue: string): Clause {
 }
 interface Rule { key: string; version: number; clause: Clause }
 /** The placement rules in force; one whose text no longer parses is skipped with a warning finding. */
+const rulesNow = (s: Store): { rules: Rule[]; broken: Finding[] } => once(s, ['placement-rules'], () => { const broken: Finding[] = []; return { rules: rulesInForce(s, broken), broken }; });
 function rulesInForce(s: Store, broken: Finding[]): Rule[] {
   const rows = s.all(`SELECT v.key,v.version,v.text FROM rule_versions v WHERE v.workspace_id=? AND v.status='in-force' AND v.key LIKE 'placement.%'
     AND v.version=(SELECT max(w.version) FROM rule_versions w WHERE w.workspace_id=v.workspace_id AND w.key=v.key) ORDER BY v.key`, s.ws);
@@ -277,35 +279,28 @@ export function waitingTierOne(rows: Row[], role: string | undefined, eligible: 
   return rows.find(row => row.needs === 'tier-1' && (!row.owner || row.owner === role) &&
     (!row.for_role || row.for_role === role) && eligible(row));
 }
-/** The ready tier-1 task this running role could take now. A list asks it for every tier-2 row, so the answer is kept while
- * nothing is written, for a second at most (a task may fall due with no write). */
-const tierOne = new WeakMap<Store, { key: string; row: Row | undefined }>();
-function tierOneFor(s: Store, role: string): Row | undefined {
-  const key = JSON.stringify([s.ws, role, s.get('SELECT max(id) id FROM events')!.id, Math.floor(Date.now() / 1000)]), kept = tierOne.get(s);
-  if (kept?.key === key) return kept.row;
-  const row = waitingTierOne(readyRows(s).rows, role, candidate => {
-    try { assertTakes(s, candidate, role); } catch (error) {
-      if (error instanceof AppError) return false;
-      throw error;
-    }
-    return !placementCheck(s, { act: 'take', role, task: candidate }).some(finding => finding.level === 'refuse');
-  });
-  tierOne.set(s, { key, row });
-  return row;
-}
+/** The ready tier-1 task this running role could take now: a list asks it for every tier-2 row, so once in a look. */
+const tierOneFor = (s: Store, role: string): Row | undefined => once(s, ['tier-one', role], () => waitingTierOne(readyRows(s).rows, role, candidate => {
+  try { assertTakes(s, candidate, role); } catch (error) {
+    if (error instanceof AppError) return false;
+    throw error;
+  }
+  return !placementCheck(s, { act: 'take', role, task: candidate }).some(finding => finding.level === 'refuse');
+}));
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
-  const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : s.role(role), out: Finding[] = [];
+  const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : once(s, ['role', role], () => s.role(role)), out: Finding[] = [];
   if (r.kind === 'human') return out;
   const at = new Date().toISOString();
   const authors = act === 'read' ? authorsOf(s, task, input.pending) : [];
   const primary = new Set(authors.map(a => a.family).filter((x): x is string => !!x));
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
+  // T6615: a role that does not run is judged by its next start, one that runs by what its generation was started with.
   const plan = input.starting || ((act === 'route' || input.pending) && !input.subject &&
-    !s.get("SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state='running' UNION ALL SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL", s.ws, role, s.ws, role));
+    !once(s, ['runs', role], () => !!s.get("SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state='running' UNION ALL SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL", s.ws, role, s.ws, role)));
   const subject = input.subject ?? (plan ? startSubject(s, role, task, act === 'read') : undefined);
-  const me = subject ? { ...subject, session: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
+  const me = subject ? { ...subject, session: null, advisor: null } : once(s, ['snapshot', role], () => snapshotOf(s, role)), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = subject ? subject.provider : r.provider;
   const geminiModel = provider === 'gemini' ? me.model ?? null : null;
   if (me.family === 'gemini' && provider && provider !== 'gemini')
@@ -363,7 +358,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   if (act === 'read' && !me.family) out.push({ level: 'warn', rule: 'model-unknown', text: `${role}'s model ${r.model ?? '(unset)'} has no known family` });
   // Role state is about a role something is routed to: a taker is the one acting, so it is not asked about itself.
   if (act === 'route' && !input.subject) out.push(...roleState(s, role, r));
-  const broken: Finding[] = [], rules = rulesInForce(s, broken); out.push(...broken);
+  const { rules, broken } = rulesNow(s); out.push(...broken);
   const live = rules.filter(x => x.clause.act.includes(act) && (!x.clause.from || x.clause.from <= at) && (!x.clause.until || at < x.clause.until) && holds(x.clause.match, f, role));
   if (rules.some(x => 'build' in x.clause.match || 'not_build' in x.clause.match) && f.build === null && act !== 'read')
     out.push({ level: 'warn', rule: 'build-unsaid', text: `T${task.id} is ${task.category} with no type: say whether this is building (--type)` });
@@ -471,7 +466,8 @@ export function takeRefused(s: Store, task: Row, role: string): boolean {
 }
 
 /** The kinds of worker a new worker for a task could be: the family and advisor of each agent role of the task's class. */
-export function newWorkerKinds(s: Store, task: Row): Who[] {
+export const newWorkerKinds = (s: Store, task: Row): Who[] => once(s, ['worker-kinds', task.needs, task.effort, task.ui, task.work_type], () => workerKinds(s, task));
+function workerKinds(s: Store, task: Row): Who[] {
   const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();
   for (const r of s.all("SELECT name,provider,model,reasoning_effort FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)) {
     const advisor = settingsAdvisor(settings, r.name);

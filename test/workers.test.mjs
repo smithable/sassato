@@ -30,10 +30,11 @@ import { startNext } from '../dist/supervisor-next.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { startOutcome, successorRound } from '../dist/supervisor-successor.js';
 import { idleBlocker, idleRequest } from '../dist/supervisor-idle.js';
-import { assertBySetting, waitsForRoom, workersRound } from '../dist/supervisor-workers.js';
+import { assertBySetting, freeName, waitsForRoom, workersRound } from '../dist/supervisor-workers.js';
 import { assertFinishStart, reportLong, returnPicked } from '../dist/supervisor-next.js';
 import { nextSettings, storeNext } from '../dist/role-next.js';
 import { moveNames } from '../dist/workers-names.js';
+import { inLook, once as askOnce, readOnce } from '../dist/look.js';
 import { placementRoles } from '../dist/supervisor-placement.js';
 import { finishBySetting, parseWorkers, placesOf, setWorkers, settingRefusal, wouldDecide, workersReport } from '../dist/workers.js';
 
@@ -696,6 +697,82 @@ test('the report and the pick name what the setting decides for the names under 
   setWorkspaceSettings(f.s, { workers_names: [] });
   assert.doesNotMatch(f.run(['pick']).stdout, /workers setting/);
   assert.match(f.run(['workers']).stdout, /no name is under the setting, so it decides nothing/);
+});
+
+/** The queries `fn` makes on this store. */
+function queries(s, fn) {
+  let n = 0; const { get, all } = s;
+  s.get = (...a) => { n += 1; return get.apply(s, a); }; s.all = (...a) => { n += 1; return all.apply(s, a); };
+  try { fn(); } finally { delete s.get; delete s.all; }
+  return n;
+}
+
+test('the pick, the report and a round ask the database no more questions when more tasks are ready (T6687)', (t) => {
+  // Two workers that finished, one name with no free place and one that is free, and ready work of every sort.
+  const f = moved(t, `${NEW}=9,${SOL}=9`, ['opus-1', 'opus-2', 'sol-1']);
+  for (const role of ['opus-1', 'opus-2']) { f.done(role, 'studio'); f.live(role, { model: NEW }); }
+  const HIGH = { load: 999, mem: 64_000 };
+  const sorts = [{}, { area: 'studio' }, { forRole: 'opus-*' }, { forRole: 'opus-1' }, { forRole: 'opus-3' }, { needs: 'tier-1', category: 'docs' }, { heavy: true }];
+  const add = () => {
+    sorts.forEach((more, i) => f.task(`Sort ${i}`, { category: 'engine', ...more }));
+    // One whose start was refused twice since it last changed.
+    const refused = f.task('Refused', { category: 'engine' });
+    f.as('lead', () => { for (let i = 0; i < 2; i++) f.s.event('supervisor-start', 'sol-2', 'refused', { request: f.asked('sol-2', { task: refused, by: 'workers' }) }); });
+    assert.match(f.says({ room: HIGH })[refused], /refused twice in a day/);
+  };
+  const looks = {
+    // At a high load nothing is offered or started, so every task is looked at to the end.
+    decide: () => f.would({ room: HIGH }), 'decide, with room': () => f.would(), round: () => assert.deepEqual([...f.round({ room: HIGH })], []),
+    pick: () => pick(f.s, { load: 0, mem: 9000 }), 'pick, plain': () => pick(f.s, { load: 0, mem: 9000, plain: true }), 'pick, high load': () => pick(f.s, { load: 999, mem: 9000 }),
+    // What is decided today is worked out for each line shown, so for the same five lines.
+    report: () => f.as('lead', () => workersReport(f.s, 5, { room: HIGH })),
+  };
+  const asks = () => Object.fromEntries(Object.entries(looks).map(([name, look]) => [name, queries(f.s, look)]));
+  add(); const few = asks();
+  for (let i = 0; i < 5; i++) add();
+  assert.ok(f.would({ room: HIGH }).length >= 30);
+  assert.deepEqual(asks(), few);
+});
+
+test('two readings in one look share no answer that a time, a machine, a check or a workspace changes (T6687)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), id = f.task('A'), now = Date.now(), start = `start ${NEW} as opus-1`;
+  f.s.event('usage-reading', 'claude', 'read', { provider: 'claude', window: 'weekly', used_percent: 100, out: true, resets_at: Math.floor(now / 1000) - 60, read_at: new Date(now - 180_000).toISOString(), source: 'test' });
+  const before = now - 120_000, blocked = (role) => role === 'opus-1', says = (io) => f.says(io)[id];
+  readOnce(f.s, () => {
+    assert.match(says({ now: before }), /claude is out of its limit/); assert.ok(says({ now }).startsWith(start), says({ now }));
+    assert.match(says({ now, room: { load: 0, mem: 1 } }), /1 MB available/); assert.ok(says({ now }).startsWith(start));
+    const name = (check) => f.as('lead', () => freeName(f.s, { model: NEW }, null, null, check));
+    assert.deepEqual(name(), { role: 'opus-1' }); assert.deepEqual(name(() => false), { role: 'opus-1' }); assert.match(name(blocked).why, /opus-1 is blocked/); assert.deepEqual(name(), { role: 'opus-1' });
+  });
+  // The memory of the machine is no record: each task asks it anew.
+  const second = f.task('B', { priority: 1 }); let reads = 0;
+  const got = f.says({ room: { load: 0, get mem() { reads += 1; return reads > 1 ? 64_000 : 1; } } });
+  assert.match(got[second === f.would()[0].id ? second : id], /1 MB available/); assert.equal(Object.values(got).filter((x) => x.startsWith(start)).length, 1);
+  initWorkspace(f.s, 'other', fixtureConfig); f.s.use('team');
+  const plain = (answer) => askOnce(f.s, ['question'], () => answer), ask = (answer) => inLook(f.s, () => plain(answer));
+  readOnce(f.s, () => {
+    assert.equal(ask('team'), 'team');
+    f.s.use('other'); assert.equal(ask('other'), 'other'); assert.equal(plain('other, asked directly'), 'other, asked directly');
+    f.s.use('team'); assert.equal(ask('again'), 'team');
+  });
+  assert.equal(ask('later'), 'later');
+  // A memory given is kept for the workspace it was first used for.
+  const kept = new Map(), given = (answer) => readOnce(f.s, () => plain(answer), kept);
+  assert.equal(given('team'), 'team'); assert.equal(given('again'), 'team');
+  f.s.use('other'); assert.equal(given('other'), 'other'); f.s.use('team'); assert.equal(given('back'), 'team');
+});
+
+test('what holds one ready task back is read for all of them and holds only that one, and the next look reads it anew (T6687)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), [a, b, c] = [f.task('A'), f.task('B'), f.task('C')];
+  const start = `start ${NEW} as opus-1`, says = () => Object.values(f.says());
+  const e = f.s.event('task-handoff', a, 'pending', { from: 'opus-1', to: 'opus-2' });
+  const session = Number(f.s.run("INSERT INTO sessions(workspace_id,role,provider,external_id,started_at,last_seen_at,ended_at) VALUES(?,'sol-2','codex','x',?,?,?)", f.s.ws, ...Array(3).fill(new Date().toISOString())).lastInsertRowid);
+  f.s.run("INSERT INTO checkout_bindings VALUES('b1',?,?,'sol-2',?,'/x','0','0',?,'codex','x','coding',?,NULL)", f.s.ws, Number(b.slice(1)), f.checkout, session, new Date().toISOString());
+  const got = f.says();
+  assert.match(got[a], /a hand-over of it is open/); assert.match(got[b], /a checkout is bound to it/); assert.doesNotMatch(got[c], /hand-over|checkout is bound to it/);
+  f.s.event('task-handoff', a, 'cancelled', { pending_event: `E${e}` });
+  f.s.run("UPDATE checkout_bindings SET released_at=? WHERE id='b1'", new Date().toISOString());
+  assert.ok(f.says()[a].startsWith(start)); assert.deepEqual(says().filter((x) => /hand-over|bound to it/.test(x)), []);
 });
 
 test('a start that fails is logged once a round and takes no place from the next task (T4727)', (t) => {

@@ -14,6 +14,7 @@ import { now } from './errors.js';
 import type { Recommendation } from './model-recommendation.js';
 import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
+import { inLook } from './look.js';
 
 export const PICK_MIN_MB = 3000;
 // Daily feedback stays in task listings. Explicit ownership, or routing it to a kind of worker, turns it into work.
@@ -50,7 +51,10 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
   return pickWithCapacity(s, options, machine());
 }
 
-function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof machine>, ready?: (task: string) => boolean): PickResult {
+/** T6687: one look: what is the same for every ready task is read once. */
+const pickWithCapacity = (s: Store, options: PickOptions, m: ReturnType<typeof machine>, ready?: (task: string) => boolean): PickResult =>
+  inLook(s, () => pickNow(s, options, m, ready));
+function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, ready?: (task: string) => boolean): PickResult {
   const slots = options.slots ?? 1;
   const load = options.load ?? loadavg()[0], cores = m.cores, mem = options.mem ?? m.availableMb;
   const base = { load, cores, mem_mb: mem };
