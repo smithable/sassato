@@ -28,7 +28,7 @@ export interface Slots { kind: string; slots: string[]; left: { role: string; wh
  * The slots of a kind: agent roles of the supervisor policy (every agent role without one) named NAME-<number>, the
  * name before the number exactly, whose model family is the name's first word and advisor family its second, if any.
  */
-export const slotsOf = (s: Store, kind: string): Slots => once(['slots', kind], () => readSlots(s, kind));
+export const slotsOf = (s: Store, kind: string): Slots => once(s, ['slots', kind], () => readSlots(s, kind));
 function readSlots(s: Store, kind: string): Slots {
   kindValue(kind);
   const prefix = kind.slice(0, -2), [family, advisor, ...more] = prefix.split('-'), settings = workspaceSettings(s), out = keptOut(s);
@@ -55,7 +55,7 @@ export function kindsOf(s: Store, role: string): string[] {
 }
 
 /** When the role's current session began: its running managed generation's launch intent, else its live session's start. */
-export const sessionOf = (s: Store, role: string): { at: string; worker?: Row } | undefined => once(['session', role], () => readSession(s, role));
+export const sessionOf = (s: Store, role: string): { at: string; worker?: Row } | undefined => once(s, ['session', role], () => readSession(s, role));
 function readSession(s: Store, role: string): { at: string; worker?: Row } | undefined {
   const w = s.get("SELECT * FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, role);
   const at = w ? s.get('SELECT min(created_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at : undefined;
@@ -65,7 +65,7 @@ function readSession(s: Store, role: string): { at: string; worker?: Row } | und
 }
 /** The first task the role claimed since its current session began, if any: a slot with none is fresh. */
 export function tookSince(s: Store, role: string, at: string): string | undefined {
-  return once(['took', role, at], () => searchLog(s, `took:${role}:${at}`, (after, upto, found) => found
+  return once(s, ['took', role, at], () => searchLog(s, `took:${role}:${at}`, (after, upto, found) => found
     ?? s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND created_at>=? AND id>? AND id<=? ORDER BY id LIMIT 1", s.ws, role, at, after, upto)))?.entity_id as string | undefined;
 }
 export function fresh(s: Store, role: string): boolean {
@@ -75,7 +75,7 @@ export function fresh(s: Store, role: string): boolean {
 
 export const SAME_FILES_MS = 8 * 3_600_000;
 /** T6687: every same-files offer made to this generation of the role, read once for a look at many tasks. */
-export const offersTo = (s: Store, role: string, worker: Row): { at: string; detail: Row }[] => once(['offers-to', role, worker.id, worker.generation], () =>
+export const offersTo = (s: Store, role: string, worker: Row): { at: string; detail: Row }[] => once(s, ['offers-to', role, worker.id, worker.generation], () =>
   s.all(`SELECT created_at,detail FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id=? AND action='offered'
     AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC`, s.ws, role, worker.id, worker.generation)
     .map(e => ({ at: String(e.created_at), detail: JSON.parse(String(e.detail)) })));

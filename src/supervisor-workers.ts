@@ -27,19 +27,19 @@ const number = (role: string): number => Number(/\d+$/.exec(role)?.[0] ?? 0);
 
 /** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free. */
 export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked?: (role: string) => boolean): { role: string } | { why: string } {
-  const provider = providerOfFamily(familyOf(m.model)), barred = once(['barred'], () => barredRoles(s)), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
+  const provider = providerOfFamily(familyOf(m.model)), barred = once(s, ['barred'], () => barredRoles(s)), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
   const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
   if (!names.length) return { why: `has no ${family} name under the setting` };
   const reasons: string[] = [];
   for (const role of names) {
     // Asked once for every task of a look (T6687): only what this model and kind ask of the name is new.
-    const runs = (): string | null => once(['role', role], () => s.role(role)).provider;
+    const runs = (): string | null => once(s, ['role', role], () => s.role(role)).provider;
     const why = barred.includes(role) ? `${role} is a human, a coordinator or outside open_work_roles`
-      : once(['stop', role], () => activeStop(s, [role])) ? `a STOP is active for ${role}`
-      : once(['blocked', role, !!blocked], () => blocked ? blocked(role) : blockedRole(s, role)) ? `${role} is blocked or in recovery`
+      : once(s, ['stop', role], () => activeStop(s, [role])) ? `a STOP is active for ${role}`
+      : (blocked ? blocked(role) : once(s, ['blocked', role], () => blockedRole(s, role))) ? `${role} is blocked or in recovery`
       : runs() !== provider ? `${role} is a ${runs() ?? 'providerless'} role`
       : kind && !target && !slotOf(s, role, kind) ? `${role} is no slot of ${kind}`
-      : once(['start-block', role], () => startBlock(s, role));
+      : once(s, ['start-block', role], () => startBlock(s, role));
     if (!why) return { role };
     reasons.push(why);
   }
@@ -48,12 +48,12 @@ export function freeName(s: Store, m: Model, kind: string | null, target: string
 
 /** The task is on offer to a worker that has not answered yet: on the same files, or as a fresh slot of its kind. */
 export const onOffer = (s: Store, row: Row, now: number): boolean => allOnOffer(s, now).has(`T${row.id}`)
-  || once(['running'], () => s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws)).some((w) => standingOffer(s, row, String(w.role), w));
+  || once(s, ['running'], () => s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws)).some((w) => standingOffer(s, row, String(w.role), w));
 
 /** Two starts for the task that were refused since the task or the settings last changed, in a day: no third (T4268's rule). */
 function refusedTwice(s: Store, task: string, now: number): boolean {
   // T6687: read once for all tasks.
-  return once(['refused-twice', now], () => {
+  return once(s, ['refused-twice', now, s.actor], () => {
     const refused = s.all(`SELECT r.id,json_extract(q.detail,'$.task') task FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
     WHERE r.workspace_id=? AND r.entity=? AND r.action='refused' AND json_extract(q.detail,'$.by')=? AND r.created_at>=?
       AND r.id>coalesce((SELECT max(id) FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'),0)`,
@@ -109,7 +109,9 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
     at = undefined;
     try {
       const line = s.tx(() => {
-        const x = readOnce(s, () => wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io.blocked) }))?.find((d) => d.kind !== 'finished' && d.start);
+        // The supervisor's own check of a role, asked once in this look.
+        const seen = new Map<string, boolean>(), blocked = (role: string): boolean => { if (!seen.has(role)) seen.set(role, io.blocked(role)); return seen.get(role)!; };
+        const x = readOnce(s, () => wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, blocked) }))?.find((d) => d.kind !== 'finished' && d.start);
         if (!x) return undefined;
         at = x.id;
         const heavy = !x.read && s.task(x.id).heavy === 1, made = start(s, x);

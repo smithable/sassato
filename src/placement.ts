@@ -194,7 +194,7 @@ export function parseClause(textValue: string): Clause {
 }
 interface Rule { key: string; version: number; clause: Clause }
 /** The placement rules in force; one whose text no longer parses is skipped with a warning finding. */
-const rulesNow = (s: Store): { rules: Rule[]; broken: Finding[] } => once(['placement-rules'], () => { const broken: Finding[] = []; return { rules: rulesInForce(s, broken), broken }; });
+const rulesNow = (s: Store): { rules: Rule[]; broken: Finding[] } => once(s, ['placement-rules'], () => { const broken: Finding[] = []; return { rules: rulesInForce(s, broken), broken }; });
 function rulesInForce(s: Store, broken: Finding[]): Rule[] {
   const rows = s.all(`SELECT v.key,v.version,v.text FROM rule_versions v WHERE v.workspace_id=? AND v.status='in-force' AND v.key LIKE 'placement.%'
     AND v.version=(SELECT max(w.version) FROM rule_versions w WHERE w.workspace_id=v.workspace_id AND w.key=v.key) ORDER BY v.key`, s.ws);
@@ -251,14 +251,14 @@ const fits = (e: Entry, who: Who & { role: string }, f: Facts): boolean =>
 export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who }
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
-  const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : once(['role', role], () => s.role(role)), out: Finding[] = [];
+  const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : once(s, ['role', role], () => s.role(role)), out: Finding[] = [];
   if (r.kind === 'human') return out;
   const at = new Date().toISOString();
   const authors = act === 'read' ? authorsOf(s, task, input.pending) : [];
   const primary = new Set(authors.map(a => a.family).filter((x): x is string => !!x));
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
-  const me = input.subject ? { ...input.subject, session: null, advisor: null } : once(['snapshot', role], () => snapshotOf(s, role)), who = { role, family: me.family, advisor_family: me.advisor_family };
+  const me = input.subject ? { ...input.subject, session: null, advisor: null } : once(s, ['snapshot', role], () => snapshotOf(s, role)), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = input.subject ? input.subject.provider : r.provider;
   const geminiModel = provider === 'gemini' ? me.model ?? null : null;
   if (me.family === 'gemini' && provider && provider !== 'gemini')
@@ -401,7 +401,7 @@ export function takeRefused(s: Store, task: Row, role: string): boolean {
 }
 
 /** The kinds of worker a new worker for a task could be: the family and advisor of each agent role of the task's class. */
-export const newWorkerKinds = (s: Store, needs: string): Who[] => once(['worker-kinds', needs], () => workerKinds(s, needs));
+export const newWorkerKinds = (s: Store, needs: string): Who[] => once(s, ['worker-kinds', needs], () => workerKinds(s, needs));
 function workerKinds(s: Store, needs: string): Who[] {
   const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();
   for (const r of s.all("SELECT name,provider,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)) {

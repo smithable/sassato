@@ -13,14 +13,17 @@ let look: { s: Store; ws: number; answers: Answers } | undefined;
 export function readOnce<T>(s: Store, read: () => T, answers: Answers = new Map()): T {
   const before = look;
   look = { s, ws: s.ws, answers };
-  try { return withSettings(s, once(['settings'], () => settingsNow(s)), read); } finally { look = before; }
+  try { return withSettings(s, once(s, ['settings'], () => settingsNow(s)), read); } finally { look = before; }
 }
-/** T6687: the same for a reading that may be part of a larger look at the same workspace: then it shares that one's answers. */
-export const inLook = <T>(s: Store, read: () => T): T => look?.s === s && look.ws === s.ws ? read() : readOnce(s, read);
-/** The question names everything its answer depends on beside the records: a time, a machine given, a check given. */
-export function once<T>(question: unknown[], read: () => T): T {
-  if (!look) return read();
-  const { answers } = look, key = JSON.stringify(question);
+/** T6687: a look holds for one store at one workspace; a question about another is read anew. */
+const within = (s: Store): Answers | undefined => look?.s === s && look.ws === s.ws ? look.answers : undefined;
+/** The same for a reading that may be part of a larger look: then it shares that one's answers. */
+export const inLook = <T>(s: Store, read: () => T): T => within(s) ? read() : readOnce(s, read);
+/** The question names everything its answer depends on beside the records, such as a time or a machine given. */
+export function once<T>(s: Store, question: unknown[], read: () => T): T {
+  const answers = within(s);
+  if (!answers) return read();
+  const key = JSON.stringify(question);
   if (!answers.has(key)) answers.set(key, read());
   return answers.get(key) as T;
 }

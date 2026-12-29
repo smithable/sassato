@@ -82,7 +82,7 @@ const handoffs = (of: string): string => `SELECT p.* FROM events p WHERE p.works
     AND CASE WHEN json_valid(f.detail) THEN json_extract(f.detail,'$.pending_event') END='E'||p.id)`;
 const unresolvedHandoffs = handoffs(' AND p.entity_id=?');
 /** T6687: the tasks with a hand-over open, for a look at many tasks. */
-export const allHandedOff = (s: Store): Set<string> => once(['handed-off'], () => new Set(s.all(handoffs(''), s.ws).map((e) => String(e.entity_id))));
+export const allHandedOff = (s: Store): Set<string> => once(s, ['handed-off'], () => new Set(s.all(handoffs(''), s.ws).map((e) => String(e.entity_id))));
 export function pendingHandoff(s: Store, row: Row): boolean {
   return Boolean(s.get(`${unresolvedHandoffs} LIMIT 1`, s.ws, taskId(row)));
 }

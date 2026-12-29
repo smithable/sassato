@@ -728,13 +728,13 @@ test('two readings in one look share no answer that a time, a machine, a check o
     assert.match(says({ now: before }), /claude is out of its limit/); assert.ok(says({ now }).startsWith(start), says({ now }));
     assert.match(says({ now, room: { load: 0, mem: 1 } }), /1 MB available/); assert.ok(says({ now }).startsWith(start));
     const name = (check) => f.as('lead', () => freeName(f.s, { model: NEW }, null, null, check));
-    assert.deepEqual(name(), { role: 'opus-1' }); assert.match(name(blocked).why, /opus-1 is blocked/); assert.deepEqual(name(), { role: 'opus-1' });
+    assert.deepEqual(name(), { role: 'opus-1' }); assert.deepEqual(name(() => false), { role: 'opus-1' }); assert.match(name(blocked).why, /opus-1 is blocked/); assert.deepEqual(name(), { role: 'opus-1' });
   });
   initWorkspace(f.s, 'other', fixtureConfig); f.s.use('team');
-  const ask = (answer) => inLook(f.s, () => askOnce(['question'], () => answer));
+  const plain = (answer) => askOnce(f.s, ['question'], () => answer), ask = (answer) => inLook(f.s, () => plain(answer));
   readOnce(f.s, () => {
     assert.equal(ask('team'), 'team');
-    f.s.use('other'); assert.equal(ask('other'), 'other');
+    f.s.use('other'); assert.equal(ask('other'), 'other'); assert.equal(plain('other, asked directly'), 'other, asked directly');
     f.s.use('team'); assert.equal(ask('again'), 'team');
   });
   assert.equal(ask('later'), 'later');
