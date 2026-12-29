@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { Store, type Row } from './storage.js';
 import { integer } from './errors.js';
 import { processIdentity, sessionState } from './coordination.js';
+import { positivelyGone } from './supervisor-monitor.js';
 import { requestStop, stopStatus, type StopRequest } from './control.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { observeBusyChecks, type BusyStatus } from './busy-checks.js';
@@ -56,12 +57,15 @@ function forceSignals(store:Store,requested:StopRequest[],signal:'SIGTERM'|'SIGK
       const reused=identity!==null&&identity!==row.process_start;
       // Historical ended registrations can still own a live process. Inspect every row,
       // but do not turn harmless archived/dead rows into force-stop failures.
-      if(state!=='running'&&!(row.id===rows[0].id&&(state==='unknown'||reused)))continue;
-      considered=true;
       const key=`${row.pid}:${row.process_start}`;
       if(targets&&!targets.has(key))continue;
+      // A SIGTERM target can be older than the newest registration. Report it even if its identity went unreadable.
+      const reportUnverified=targets!==undefined||row.id===rows[0].id;
+      if(state!=='running'&&!(reportUnverified&&(state==='unknown'||reused)))continue;
+      considered=true;
       if(handled.has(key))continue;
       handled.add(key);
+      if(targets&&!identity) {result(row,'refused','Process exit is uncertain after SIGTERM. Cannot verify identity for SIGKILL.');continue;}
       if(!protectedPids) {result(row,'refused','Cannot establish this CLI process ancestry safely');continue;}
       if(!row.pid||protectedPids.has(Number(row.pid))) {result(row,'refused','Refusing to signal this CLI, its ancestors, or a missing PID');continue;}
       if(row.provider!=='claude'&&row.provider!=='codex') {result(row,'refused','Only registered Claude/Codex providers support force stop');continue;}
@@ -143,7 +147,7 @@ export async function stop(store:Store,selected:string[],options:StopOptions={})
     }
     const graceDeadline=Math.min(deadline,performance.now()+1000);
     while(pending.size&&!options.signal?.aborted&&performance.now()<graceDeadline) {
-      for(const [pid,identity] of pending)if(processIdentity(pid)!==identity){pending.delete(pid);targets.delete(`${pid}:${identity}`);}
+      for(const [pid,identity] of pending)if(positivelyGone(pid,identity)){pending.delete(pid);targets.delete(`${pid}:${identity}`);}
       if(!pending.size)break;
       await new Promise<void>(resolveDelay=>{
         const done=()=>{clearTimeout(timer);options.signal?.removeEventListener('abort',done);resolveDelay();};

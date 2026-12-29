@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,7 +11,7 @@ import { now } from '../dist/errors.js';
 import { processIdentity, registerSession } from '../dist/coordination.js';
 import { requestStop, stopStatus, acknowledgeStop, resumeWork } from '../dist/control.js';
 import { stop } from '../dist/stop.js';
-import { planLaunch, launch } from '../dist/launch.js';
+import { planLaunch, launch, unlockLaunch } from '../dist/launch.js';
 import { addTask, takeTask } from '../dist/tasks.js';
 
 function fixture(t) {
@@ -100,6 +101,59 @@ test('force gives SIGTERM a bounded grace period before escalating a stubborn pr
   assert(performance.now()-began>=900,'provider received the grace period');
   assert(performance.now()-began<2500,'force remains bounded');assert.equal((await p.exit).signal,'SIGKILL');
   assert.deepEqual(f.s.all("SELECT detail FROM events WHERE action='force-stop-signal' ORDER BY id").map(row=>JSON.parse(row.detail).signal),['SIGTERM','SIGKILL']);
+});
+
+function hideIdentity(path) {
+  const read = fs.readFileSync;
+  fs.readFileSync = (file, ...args) => {
+    if (file === path) throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+    return read(file, ...args);
+  };
+  syncBuiltinESMExports();
+  return () => { fs.readFileSync = read; syncBuiltinESMExports(); };
+}
+
+test('launch-unlock leaves an unreadable live launcher reserved until reuse or exit is proven', async t => {
+  const f = fixture(t), p = await provider(f,t), pid = p.child.pid;
+  const dir = join(f.s.path + '.launch', 'test'), path = join(dir, 'a.lock');
+  mkdirSync(dir, { recursive: true });
+  const identity = processIdentity(pid);
+  assert.ok(identity);
+  const lock = JSON.stringify({ pid, identity });
+  writeFileSync(path, lock);
+  for (const blocked of [`/proc/${pid}/stat`, '/proc/sys/kernel/random/boot_id']) {
+    const restore = hideIdentity(blocked);
+    try {
+      assert.throws(() => unlockLaunch(f.s, ['a']), /exit is uncertain/);
+      assert.equal(readFileSync(path, 'utf8'), lock);
+    } finally { restore(); }
+  }
+  writeFileSync(path, JSON.stringify({ pid, identity: identity + '0' }));
+  assert.deepEqual(unlockLaunch(f.s, ['a']), { unlocked: ['a'] });
+  writeFileSync(path, lock);
+  p.child.kill();
+  await p.exit;
+  assert.deepEqual(unlockLaunch(f.s, ['a']), { unlocked: ['a'] });
+  assert.equal(existsSync(path), false);
+});
+
+for (const missing of ['stat', 'boot id']) test(`force reports an unreadable ${missing} after SIGTERM without escalating`, async t => {
+  const f = fixture(t), p = await provider(f,t,'claude',"process.on('SIGTERM',()=>{});");
+  const pid = p.child.pid;
+  register(f.s, pid);
+  // A more recent dead registration must not hide this target during escalation.
+  rawSession(f.s, { pid: 2147483647, fingerprint: 'old:1', ended: now() });
+  const stopping = stop(f.s, ['a'], { force: true });
+  const restore = hideIdentity(missing === 'stat' ? `/proc/${pid}/stat` : '/proc/sys/kernel/random/boot_id');
+  try {
+    const result = await stopping;
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.signals.map(row => [row.pid, row.signal, row.status]),
+      [[pid, 'SIGTERM', 'sent'], [pid, 'SIGKILL', 'refused']]);
+    assert.match(result.signals[1].reason, /uncertain/);
+    assert.equal(f.s.get("SELECT count(*) n FROM events WHERE action='force-stop-signal'").n, 1);
+    process.kill(pid, 0);
+  } finally { restore(); }
 });
 
 test('force respects resume and cancellation during its grace period',async t=>{

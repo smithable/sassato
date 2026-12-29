@@ -1732,7 +1732,7 @@ and written just after), and `hold show` marks it provisional. Each step is an e
 | `stop [ROLE...] [--all] --as alice` | Request cooperative stop and wait; defaults to all agent roles |
 | `stop [ROLE...] --timeout SECONDS --as alice` | Bound the wait; timeout exits 4 and leaves requests active |
 | `stop [ROLE...] --no-wait --as alice` | Request stop and return immediately |
-| `stop [ROLE...] --force --as alice` | SIGTERM verified registered provider PIDs, allow up to one second, then SIGKILL verified survivors |
+| `stop [ROLE...] --force --as alice` | SIGTERM verified registered provider PIDs, allow up to one second, then SIGKILL verified survivors. An unreadable identity with no proof of exit is reported as a refusal. |
 | `stop-status [ROLE...]` | Read active stop requests and their observed state |
 | `stop-status [ROLE...] --quiet [--stop-file PATH]` | Print no normal output; exit 4 if stop intent or the optional stop file is active, otherwise 0 |
 | `stopped R123 --as ROLE` | Acknowledge this exact current request after tools stop and WIP is saved |

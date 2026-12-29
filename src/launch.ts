@@ -13,6 +13,7 @@ import { relaysSaid } from './said.js';
 import { check, id, name, now, text } from './errors.js';
 import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER } from './coordination.js';
 import { validateRoleOptions } from './role-options.js';
+import { positivelyGone } from './supervisor-monitor.js';
 import { assertWorkAllowed } from './control.js';
 import { workspaceSettings, roleAutocompact, roleRemoteControl, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
 import { launchGeminiReview } from './gemini-review.js';
@@ -288,8 +289,8 @@ function lockHeld(path:string,role:string):Error {
   let detail='Another launcher may be active. Use launch-unlock only after checking it has stopped.';
   try {
     const lock=JSON.parse(readFileSync(path,'utf8'));
-    if(process.platform==='linux'&&Number.isInteger(lock.pid)&&lock.pid>0&&typeof lock.identity==='string'
-      &&(!existsSync(`/proc/${lock.pid}`)||(processIdentity(lock.pid)??lock.identity)!==lock.identity))
+    if(process.platform==='linux'&&Number.isSafeInteger(lock.pid)&&lock.pid>0&&typeof lock.identity==='string'
+      &&positivelyGone(lock.pid,lock.identity))
       detail=`Its launcher (pid ${lock.pid}) has exited, so it is stale: a human clears it with launch-unlock ${role}.`;
   } catch {}
   return new Error(`Launch lock exists for ${role}. ${detail}`);
@@ -346,8 +347,9 @@ export function unlockLaunch(store:Store,roles:string[]):{unlocked:string[]} {
       check(entry.isFile(),`Launch lock for ${role} is not a plain file; inspect ${path} manually`,4);
       let lock:{pid?:number;identity?:string};
       try{lock=JSON.parse(readFileSync(path,'utf8'));}catch{throw new Error(`Unreadable launch lock for ${role}; inspect ${path} manually`);}
-      check(Number.isInteger(lock.pid)&&!!lock.identity,`Unverifiable lock for ${role}; inspect ${path} manually`,4);
-      check(processIdentity(lock.pid!)!==lock.identity,`Launcher for ${role} is still running`,4);
+      check(typeof lock.pid==='number'&&Number.isSafeInteger(lock.pid)&&lock.pid>0&&typeof lock.identity==='string'&&lock.identity,
+        `Unverifiable lock for ${role}; inspect ${path} manually`,4);
+      check(positivelyGone(lock.pid,lock.identity),`Launcher for ${role} is still running or its exit is uncertain`,4);
       unlinkSync(path);unlocked.push(role);
       if(store.relay)store.event('launch-lock',role,'unlocked',{pid:lock.pid,identity:lock.identity});
     }
