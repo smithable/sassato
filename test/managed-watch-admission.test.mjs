@@ -108,3 +108,15 @@ test('a frozen worker\'s refusal still goes to stderr and keeps its error (T2480
   assert.equal(JSON.parse(lines[0]).action, 'refused');
   assert.deepEqual(f.log(), []);
 });
+
+test('a deferred refusal is recorded in the workspace it was made in, not one chosen before the transaction ends (T2480)', (t) => {
+  const f = fixture(t);
+  const team = f.operator.ws;
+  initWorkspace(f.operator, 'other', { roles: [{ name: 'human', kind: 'human' }] });
+  f.operator.use('team');
+  f.operator.tx(() => {
+    assert.throws(() => assertOrdinaryLaunchAllowed(f.operator, 'b'), /reserved/);
+    f.operator.use('other');
+  });
+  assert.deepEqual(f.operator.all("SELECT workspace_id FROM events WHERE entity='watch-admission'").map((r) => r.workspace_id), [team]);
+});

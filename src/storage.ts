@@ -95,12 +95,15 @@ export class Store {
   }
   close(): void { this.db.close(); }
   authenticateManaged():void { assertManagedIdentity(this,this.credentials); }
-  /** A second connection as this one. With `busyTimeout` it waits that long for a writer and never retries. */
-  writableFork(busyTimeout?:number):Store {
+  /**
+   * A second connection as this one, or as `as`: who and where this one was when a later write was decided. With
+   * `busyTimeout` it waits that long for a writer and never retries.
+   */
+  writableFork(busyTimeout?:number,as:{actor:string|null;workspace:string;relay:string|null}=this):Store {
     check(this.path!==':memory:','Runtime observation needs a file-backed coordination database',4);
-    const fork=new Store(this.path,this.actor??undefined,{managedCredentials:this.credentials,managedWriteMode:this.managedWriteMode,busyTimeout,onBusy:busyTimeout===undefined?this.onBusy:undefined});
-    try {fork.use(this.workspace);} catch (error) {fork.close();throw error;}
-    fork.relay=this.relay;return fork;
+    const fork=new Store(this.path,as.actor??undefined,{managedCredentials:this.credentials,managedWriteMode:this.managedWriteMode,busyTimeout,onBusy:busyTimeout===undefined?this.onBusy:undefined});
+    try {fork.use(as.workspace);} catch (error) {fork.close();throw error;}
+    fork.relay=as.relay;return fork;
   }
   private prepare(sql: string): StatementSync {
     let statement = this.statements.get(sql);
