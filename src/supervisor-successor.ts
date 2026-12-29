@@ -10,7 +10,7 @@ import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld, hasPendingRetirementHandoff, jobTarget } from './supervisor-retire.js';
 import { placementRound } from './supervisor-placement.js';
-import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
+import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, reportWaiting, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { changeOf, nextStartProblems, roleAtNextStart } from './role-next.js';
@@ -251,8 +251,6 @@ const enrolled = (s: Store, role: string): boolean => {
   return !!settings.actuate_roles?.includes(role) && !!settings.replace_roles?.includes(role);
 };
 const SWITCHED_OFF = 'The role was taken out of actuate_roles';
-/** So often a generation is made ready again after a refusal before its signal; the next one is told like any failure. */
-const BACK_TO_READY = 5;
 
 const unreadable = <T>(fn: () => T): T | 'unreadable' => { try { return fn(); } catch { return 'unreadable'; } };
 const lockReads = (io: RoundIo): string[] | 'unreadable' => io.locks.length ? unreadable(() => heldLocks(io.locks, '/proc/locks', true)) : 'unreadable';
@@ -363,6 +361,12 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   const reads = readNow(s, role, now, io), answer = decideReplacement(reads);
   if (answer.verdict === 'would replace' && answer.planned) return { kind: 'planned' };
   io.log({ event: 'actuation', role, step: 'none', ...answer });
+  tellWaiting(s, role, now, io, answer.because.join('; '));
+}
+/** A generation that wrote ready and cannot be ended for long is told once, while the rounds go on looking (T6554). */
+function tellWaiting(s: Store, role: string, now: number, io: RoundIo, reason: string): void {
+  const to = reportWaiting(s, role, now, reason);
+  if (to) io.log({ event: 'actuation', role, step: 'waiting', to, reason });
 }
 
 /** A generation whose launch intent is recorded: its unit, its registration, the reads again and its release. */
@@ -572,20 +576,18 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
 
 /**
  * T6554: refused with certainty before any signal: the same live process is ready again and the next round looks. What
- * comes in the last moment (a job, a task, a read, a STOP) is no reason to leave the role to a human. False when the
- * process or the record is not what it was, or when it goes on: then the role is blocked as for any other failure.
+ * comes in the last moment (a process, a job, a task, a read, a STOP) is no reason to leave the role to a human; one that
+ * stays is said once (reportWaiting). False when the process or the record is not what it was: then the role is blocked.
  */
 function backToReady(s: Store, role: string, old: { id: string; generation: number; pid: number; process_start: string }, transition: string, locks: readonly [SupervisorLease, SupervisorLease], reason: string): boolean {
   if (processIdentity(old.pid) !== old.process_start) return false;
   try {
     return s.tx(() => {
-      const before = s.get("SELECT count(*) n FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='unchanged' AND json_extract(detail,'$.back_to_ready')=? AND json_extract(detail,'$.generation')=?", s.ws, role, old.id, old.generation)!.n;
-      if (before >= BACK_TO_READY) return false;
       for (const lease of locks) requireSupervisorLease(lease, 'exclusive');
       const at = new Date().toISOString(), one = (sql: string, ...values: (string | number)[]) => check(s.run(sql, at, ...values).changes === 1, 'The record changed', 4);
       one("UPDATE managed_workers SET state='ready',updated_at=? WHERE id=? AND generation=? AND state='retiring' AND pid=? AND process_start=?", old.id, old.generation, old.pid, old.process_start);
       one("UPDATE managed_transitions SET state='ready',updated_at=? WHERE id=? AND worker_id=? AND generation=? AND state='retiring'", transition, old.id, old.generation);
-      s.event('supervisor-replace', role, 'unchanged', { reason, back_to_ready: old.id, generation: old.generation });
+      s.event('supervisor-replace', role, 'unchanged', { reason, back_to_ready: true });
       return true;
     });
   } catch { return false; }
@@ -685,8 +687,10 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
       if (s.get('SELECT state FROM managed_workers WHERE id=?', w.id)?.state === 'ready') { record(s, role, 'unchanged', { reason }); throw error; } // an ordinary stand-down
       phase = 'retiring';
     }
-    if (phase === 'retiring' && (untouched || error instanceof RefusedBeforeSignal) && backToReady(s, role, old, drain.id, [lock, maintenance], reason))
-      return void io.log({ event: 'actuation', role, step: 'back to ready', reason });
+    if (phase === 'retiring' && (untouched || error instanceof RefusedBeforeSignal) && backToReady(s, role, old, drain.id, [lock, maintenance], reason)) {
+      io.log({ event: 'actuation', role, step: 'back to ready', reason });
+      throw error; // an ordinary stand-down from here
+    }
     // The controller's own record is suspended where it can be. An exited generation it cannot suspend: the block holds it.
     blockRole(s, io, role, phase, reason, { transition: drain.id }, { controller: () => controller, maintenance });
   }
@@ -1011,7 +1015,9 @@ async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
         });
         if (!first) continue;
       }
-      io.log({ event: 'actuation', role, step: 'stand-down', reason: String((error as Error).message ?? error) });
+      const reason = String((error as Error).message ?? error);
+      io.log({ event: 'actuation', role, step: 'stand-down', reason });
+      tellWaiting(s, role, now, io, reason);
     }
   }
 }

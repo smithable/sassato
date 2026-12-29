@@ -610,15 +610,37 @@ test('only a separate job as it was judged lets the signal through (T6554)',asyn
   });
 });
 
-test('a generation refused again and again before its signal is told in the end (T6554)',async t=>{
+test('a process that comes between the looks at the tree leaves the worker ready, and is said once when it stays (T6554)',async t=>{
+  for(const stays of [false,true])await t.test(stays?'one that stays':'one that is gone in the next round',async t=>{
+    const {f,io,log,units,ready,fake}=await idleHandover(t);json(await ready());
+    const helper=spawn('/usr/bin/sleep',['120'],{stdio:'ignore'});t.after(()=>helper.kill('SIGKILL'));
+    const members=units.members,{pid}=worker(f);let seen=false;
+    units.members=group=>{const own=members(group);if(own.length&&(worker(f)?.state==='retiring'||stays&&seen)){seen=true;return [...own,helper.pid];}return own;};
+    t.after(()=>{units.members=members;});
+    log.length=0;await successorRound(f.s,Date.now(),io);
+    assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/marked process tree changed/,JSON.stringify(log));
+    assert.equal(log.some(e=>e.step==='signal'),false);assert.equal(worker(f).state,'ready');assert.equal(worker(f).pid,pid);
+    if(!stays){
+      units.members=members;await successorRound(f.s,Date.now(),io);
+      assert.equal(worker(f),undefined,JSON.stringify(log));return assert.equal(fake.termed(2),true);
+    }
+    const told=()=>f.s.all("SELECT body FROM messages WHERE body LIKE '%declared ready%could not be ended%'");
+    await successorRound(f.s,Date.now(),io);assert.equal(told().length,0,'not before half an hour');
+    for(let i=0;i<3;i++)await successorRound(f.s,Date.now()+31*60_000,io);
+    assert.equal(told().length,1,JSON.stringify(log));
+    assert.equal(blockedRole(f.s,'builder'),false);assert.equal(worker(f).state,'ready');assert.equal(fake.termed(2),false);
+  });
+});
+
+test('a failure after the signal blocks the role, whatever its words (T6554)',async t=>{
   const {f,io,log,ready}=await idleHandover(t);json(await ready());
-  const {id,generation,pid}=worker(f);
-  for(let i=0;i<5;i++)f.s.event('supervisor-replace','builder','unchanged',{reason:'earlier',back_to_ready:id,generation});
-  atSignal(io,()=>job(f));
+  const {pid}=worker(f);
+  // The process is ended by the real helper; what follows then fails with the words of a refusal before the signal.
+  const controller=FixtureController.prototype.recordFixtureExit;t.after(()=>{FixtureController.prototype.recordFixtureExit=controller;});
+  FixtureController.prototype.recordFixtureExit=async()=>{throw new Error('A running/unknown protected job arrived before signal');};
   await successorRound(f.s,Date.now(),io);
   assert.equal(log.some(e=>e.step==='back to ready'),false,JSON.stringify(log));
-  assert.equal(blockedRole(f.s,'builder'),true);assert.ok(mailTo(f,'first').length);
-  assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+  assert.equal(blockedRole(f.s,'builder'),true,JSON.stringify(log));assert.throws(()=>process.kill(pid,0));
 });
 
 test('a review asked of the role after ready still stops the end of a name under the workers setting (T6609)',async t=>{

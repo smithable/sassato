@@ -11,6 +11,7 @@ import { isOwnedUnblockedOpenTask } from './checkouts.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { askStart, noPlace, openStart, startable, type Asked } from './supervisor-start.js';
 import { change, pendingHandoff } from './tasks.js';
+import { readyEvent } from './supervisor-idle.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck, roleClasses } from './placement.js';
 import { isModelTier } from './model-needs.js';
@@ -208,6 +209,21 @@ export function endEndedHolds(s: Store, which: (role: string) => boolean = () =>
     if (endReservation(s, task, r.request, 'the start it was held for is over and its generation did not take it')) back.push(task);
   }
   return back;
+}
+
+/** How long a generation that wrote ready may wait for its end before somebody is told, once (T6554). */
+const WAITING_MS = 30 * 60_000;
+export function reportWaiting(s: Store, role: string, now: number, reason: string): string | undefined {
+  return s.tx(() => {
+    const w = s.get("SELECT * FROM managed_workers WHERE workspace_id=? AND role=? AND state='ready'", s.ws, role), settings = workspaceSettings(s);
+    const at = w && s.get('SELECT created_at FROM events WHERE id=?', readyEvent(s, w))?.created_at;
+    if (!w || !at || !(now - Date.parse(at) >= WAITING_MS) || said(s, w, 'waiting')) return undefined;
+    const to = (settings.replace_tells ?? nudgeChain(settings)).find((r) => r !== role && r !== s.actor);
+    if (!to) return undefined;
+    send(s, [to], `Supervisor: ${role} (generation ${w.generation}) declared ready ${Math.floor((now - Date.parse(at)) / 60_000)} minutes ago and could not be ended yet: ${reason.slice(0, 1000)}. Nothing was signalled, and every round looks again. This is said once.`, {});
+    s.event(IDLE, role, 'waiting', { worker_id: w.id, generation: w.generation, to, reason });
+    return to;
+  });
 }
 
 /** One mail when a generation that may be finished has been at work for a day. Nothing is ended. */

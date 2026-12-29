@@ -1163,8 +1163,9 @@ A worker proven gone is retired, and started again, under the same rule, and wai
 for a job in its way; ending a silent one, or one resumed after a suspension, looks
 at every job.
 After any refusal that certainly came before a signal (the guard says so itself) the
-worker is ready again and the next round looks: up to five times for one generation,
-then the role is blocked and told, as after a signal or in doubt.
+worker is ready again and the next round looks. After a signal, or in doubt, the role
+is blocked and told. A generation that wrote ready and could not be ended for half an
+hour is told once by ordinary mail, with the reason; every round goes on looking.
 Waiting jobs, unknown scopes or runners, and unresolved descendants block lifecycle
 work. Install, rebind, recovery and attended handover check the whole inventory.
 Lifecycle work takes the exclusive maintenance lock nonblocking before final idle
