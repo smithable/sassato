@@ -23,6 +23,7 @@ import { endReservation, WORKERS_BY } from './supervisor-next.js';
 import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js';
 import { idleBlocker } from './supervisor-idle.js';
 import { once, readOnce, type Answers } from './look.js';
+import { taskHeld } from './supervisor-workers.js';
 import { underWorkers, workspaceSettings } from './workspace-settings.js';
 
 export { once, readOnce };
@@ -98,15 +99,17 @@ export function contextOf(s: Store, role: string, row: Row, now: number, worker:
   return hit ? { task: `T${hit.id}`, area: areas(hit).filter((a) => mine.includes(a)).join(',') || null, dependency: deps.has(Number(hit.id)), at: hit.at } : undefined;
 }
 
-const classesOf = (s: Store, role: string): string[] => once(s, ['classes', role], () => roleClasses(s, role));
+const classesOf = (s: Store, role: string): string[] => once(s, ['classes', role], () => roleClasses(s, role, !liveWorker(s, role)));
 
 /** Why the role cannot take this task now, or undefined when it can: model fit, the placement rules, a STOP, the barred roles. */
-function unfit(s: Store, role: string, row: Row, barred: string[]): string | undefined {
+function unfit(s: Store, role: string, row: Row, barred: string[], now: number, round: Round): string | undefined {
   if (barred.includes(role)) return `${role} is a human, a coordinator or outside open_work_roles`;
   if (once(s, ['stop', role], () => activeStop(s, [role]))) return `a STOP is active for ${role}`;
   const r = once(s, ['role', role], () => s.role(role)), needs = row.needs ?? 'opus';
   if (!classesOf(s, role).includes(needs)) return `${role} (${r.provider} ${r.model ?? 'no model'}) does not do ${needs}`;
-  const refused = placementCheck(s, { act: 'take', role, task: row }).find((f) => f.level === 'refuse');
+  // This step starts no owned or routed task.
+  const canStart = (other: Row) => !other.owner && !other.for_role && !taskHeld(s, other, now) && !noRoomNow(s, other, round.room, round.heavyGiven);
+  const refused = placementCheck(s, { act: 'take', role, task: row, starting: !liveWorker(s, role), canStart }).find((f) => f.level === 'refuse');
   return refused ? `placement refuses ${role}: ${refused.text}` : undefined;
 }
 
@@ -143,7 +146,7 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
   if (target && (!roles.includes(target) || liveWorker(s, target))) return undefined;
   if (target) return { outcome: 'waiting', reason: `${row.owner ? 'its owner' : 'it is routed to'} ${target}, which has no live generation; the supervisor starts none for a named task` };
   const needs = row.needs ?? 'opus', fits: string[] = [], refusals: string[] = [];
-  for (const role of roles) { const why = unfit(s, role, row, barred); if (why) refusals.push(why); else fits.push(role); }
+  for (const role of roles) { const why = unfit(s, role, row, barred, now, round); if (why) refusals.push(why); else fits.push(role); }
   if (!fits.length) return { outcome: 'waiting', reason: `no role in placement_roles fits: ${refusals.join('; ') || 'none listed'}` };
   // Model first: the best-fitting class; within it, live context, newest first, then the role name.
   const best = Math.min(...fits.map((r) => fitRank(s, r, needs))), first = fits.filter((r) => fitRank(s, r, needs) === best).sort();
@@ -274,7 +277,7 @@ function planKind(s: Store, row: Row, now: number, round: Round, start: (role: s
   const wait = (reason: string): Plan => ({ outcome: 'waiting', reason, kind });
   if (!candidates.length) return wait(`no slot of ${kind} is in placement_roles${out.length ? ` (opted out: ${out.join(', ')})` : ''}; a fresh slot may take it itself`);
   const fits: string[] = [], refusals: string[] = [];
-  for (const role of candidates) { const why = unfit(s, role, row, barred); if (why) refusals.push(why); else fits.push(role); }
+  for (const role of candidates) { const why = unfit(s, role, row, barred, now, round); if (why) refusals.push(why); else fits.push(role); }
   if (!fits.length) return wait(`no slot of ${kind} fits: ${refusals.join('; ')}`);
   const live = fits.map((role) => ({ role, worker: liveWorker(s, role)! })).filter((c) => c.worker && !queuedFor(s, c.role));
   const newest = (a: Row, b: Row) => String(b.evidence.at).localeCompare(String(a.evidence.at)) || a.role.localeCompare(b.role);

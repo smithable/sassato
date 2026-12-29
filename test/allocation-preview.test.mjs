@@ -32,7 +32,7 @@ test('only pure model matching, with no ambient probes, writes or reservations',
   const code = readFileSync(new URL('../dist/allocation-preview.js', import.meta.url), 'utf8');
   const modelNeeds = readFileSync(new URL('../dist/model-needs.js', import.meta.url), 'utf8');
   const ambient = /\b(import|require|process|fetch|globalThis|Date|performance|crypto|setTimeout|random)\b/;
-  assert.doesNotMatch(code.replace("import { isModelTier, modelTier, providerOfFamily, TASK_NEEDS } from './model-needs.js';", ''), ambient);
+  assert.doesNotMatch(code.replace(/^import \{[^\n]+\} from '\.\/model-needs\.js';$/m, ''), ambient);
   assert.doesNotMatch(modelNeeds, ambient);
   const a = snapshot();
   a.candidates.push({ role: 'opus-4', disposition: 'unsuitable', rank: 0 });
@@ -52,14 +52,14 @@ test('only pure model matching, with no ambient probes, writes or reservations',
 });
 
 test('synthetic allocation matches both tier providers and refuses missing advisors and reserved work', () => {
-  for (const [needs, provider, model, advisor] of [
-    ['tier-1', 'codex', 'astra', null], ['tier-1', 'claude', 'fable', null],
+  for (const [needs, provider, model, advisor, modelVersion] of [
+    ['tier-1', 'codex', 'astra', null], ['tier-1', 'claude', 'opus', null, 'claude-opus-5-6'],
     ['tier-2', 'codex', 'sol', null], ['tier-2', 'claude', 'opus', null],
     ['tier-3', 'codex', 'terra', null], ['tier-3', 'claude', 'sonnet', 'opus'],
   ]) {
     const s = snapshot();
     s.task.needs = needs;
-    Object.assign(s.template, { provider, model, advisor });
+    Object.assign(s.template, { provider, model, advisor, modelVersion });
     assert.equal(preview(s).outcome, 'proposed');
   }
   const s = snapshot();
@@ -70,7 +70,11 @@ test('synthetic allocation matches both tier providers and refuses missing advis
   s.task.ui = 'final-look';
   s.task.workType = 'review';
   Object.assign(s.template, { provider: 'claude', model: 'fable' });
-  assert.match(preview(s).reason, /Astra/);
+  assert.equal(preview(s).outcome, 'refused');
+  Object.assign(s.template, { provider: 'codex', model: 'astra' });
+  assert.match(preview(s).reason, /Opus 5.6 at high/);
+  Object.assign(s.template, { provider: 'claude', model: 'opus', modelVersion: 'claude-opus-5-6' });
+  assert.equal(preview(s).outcome, 'proposed');
   s.task.target = 'fable-1';
   assert.equal(preview(s).reason, 'preserve named route');
 });

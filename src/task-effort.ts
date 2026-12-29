@@ -2,8 +2,9 @@
 // decided on T3133); below medium it is not passed and the role's is used (decisions.effort-medium-default: medium
 // unless there is a reason to raise it, never lowered). No effort on either passes nothing, as before. An effort the
 // provider does not know is refused at the start, before anything is launched.
-import type { Store } from './storage.js';
+import type { Row, Store } from './storage.js';
 import { check } from './errors.js';
+import { isAstra, isOpus56, isUiSpecialistWork } from './model-needs.js';
 import { PROVIDER_EFFORTS } from './role-options.js';
 
 const RANK = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -11,14 +12,29 @@ const FLOOR = RANK.indexOf('medium');
 
 export interface StartEffort { effort: string | null; source: string }
 
+export const isCritical = (row: Row): boolean => Number(row.critical) === 1 || row.category === 'sassato' || row.needs === 'core';
+
 /** The effort for a start of `role` on `task` (the task it holds at that moment), and where it came from. */
-export function startEffort(s: Store, role: string, task: string | null | undefined, r = s.role(role)): StartEffort {
+export function startEffort(s: Store, role: string, task: string | null | undefined, r = s.role(role), read = false): StartEffort {
+  return effortForTask(task ? s.task(task) : undefined, r, read);
+}
+
+export function effortForTask(t: Row | undefined, r: Row, read = false): StartEffort {
   const own: string | null = r.reasoning_effort ?? null;
-  const t = task ? s.task(task) : undefined, wanted: string | null = t?.effort ?? null, id = t ? `T${t.id}` : '';
+  const wanted: string | null = t?.effort ?? null, id = t ? `T${t.id}` : '';
+  const opus = r.provider === 'claude' && /^(?:claude-)?opus(?:-|$)/.test(r.model ?? '');
+  if (read && t && isCritical(t) && r.provider === 'codex' && isAstra(r.model))
+    return { effort: 'high', source: 'critical Astra review' };
+  if (t && !read && opus && isOpus56(r.model) && isUiSpecialistWork(t.ui, t.work_type))
+    return { effort: 'high', source: 'Opus UI specialist' };
+  if (opus && isOpus56(r.model) && (read ? t && isCritical(t) : t?.needs === 'tier-1'))
+    return { effort: read && own === 'xhigh' ? 'xhigh' : 'high', source: read ? 'critical Opus review' : 'Opus tier-1' };
+  const opusTier2 = opus && !read && t?.needs === 'tier-2';
+  if (!wanted && opusTier2) return { effort: 'medium', source: 'Opus tier-2' };
   if (!wanted) return own ? { effort: own, source: 'role' } : { effort: null, source: 'none' };
   const known = PROVIDER_EFFORTS[r.provider as string] ?? [];
   check(known.includes(wanted), `${id}'s effort ${wanted} is not one ${r.provider ?? 'this provider'} knows (${known.join(', ') || 'none'}): nothing was started; set the task's effort again (sassato update ${id} --effort LEVEL)`, 4);
-  if (RANK.indexOf(wanted) >= FLOOR) return { effort: wanted, source: `task ${id}` };
+  if (opusTier2 || RANK.indexOf(wanted) >= FLOOR) return { effort: wanted, source: `task ${id}` };
   return { effort: own, source: own ? `role (${id}'s ${wanted} is below medium)` : `none (${id}'s ${wanted} is below medium)` };
 }
 
@@ -38,10 +54,28 @@ export function recordEffort(s: Store, role: string, generation: { worker_id: st
   s.tx(() => { s.event('supervisor-replace', role, 'effort', { worker_id: generation.worker_id, generation: generation.generation, effort: decided.effort, source: decided.source }); });
 }
 
-/** The effort kept for this generation; with none kept (a supervisor of an older build started it) it is decided now. */
-export function launchEffort(s: Store, role: string, generation: { worker_id: string; generation: number }, task: string | null | undefined): StartEffort {
-  const kept = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='effort' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, role, generation.worker_id, generation.generation);
-  if (!kept) { const now = startEffort(s, role, task); return { effort: now.effort, source: `${now.source}, decided at the bootstrap` }; }
+/** Read the decision for this exact generation without inferring an effort from current settings. */
+export function recordedEffort(s: Store, role: string, generation: { worker_id: string; generation: number }): StartEffort | undefined {
+  const kept = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='effort' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, role, generation.worker_id, generation.generation);
+  if (!kept) return undefined;
   const d = JSON.parse(kept.detail as string) as { effort: string | null; source: string };
   return { effort: d.effort ?? null, source: d.source };
+}
+
+/** Older ordinary launches may use the bootstrap fallback. A required specialist effort needs a record. */
+export function launchEffort(s: Store, role: string, generation: { worker_id: string; generation: number },
+  task: string | null | undefined, read = false, r = s.role(role)): StartEffort {
+  const kept = recordedEffort(s, role, generation);
+  const t = task ? s.task(task) : undefined;
+  if (t && read && isCritical(t) && r.provider === 'codex' && isAstra(r.model)) {
+    check(kept?.effort === 'high', 'No recorded high launch effort for the critical Astra reviewer', 4);
+  } else if (t && r.provider === 'claude' && isOpus56(r.model)) {
+    if (!read && (isUiSpecialistWork(t.ui, t.work_type) || t.needs === 'tier-1'))
+      check(kept?.effort === 'high', 'No recorded high launch effort for the Opus tier-1 or UI worker', 4);
+    else if (read && isCritical(t))
+      check(kept?.effort === 'high' || kept?.effort === 'xhigh', 'No recorded high or xhigh launch effort for the critical Opus reviewer', 4);
+  }
+  if (kept) return kept;
+  const now = effortForTask(t, r, read);
+  return { effort: now.effort, source: `${now.source}, decided at the bootstrap` };
 }

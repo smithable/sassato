@@ -20,3 +20,23 @@ export function searchLog(s: Store, key: string, read: (after: number, upto: num
   if (!s.uncommitted) of.set(name, { upto, archived, ...(found ? { found } : {}) });
   return found;
 }
+
+/** How far the ids and the times of two writers may disagree (T2583). */
+export const SKEW_MS = 60_000;
+
+/**
+ * An event id from which every event at or after a time follows, by bisection on the primary key: a few reads, never a scan (T2568).
+ * Ids and times rise together only to within a little (two writers' clocks, T2583), so the search is for a minute before the time:
+ * the id may be a little early, never late, and the caller's own time test (created_at >= from) keeps the answer exact.
+ * `margin` is how far a clock may have been set back in the log without hiding an event (T6688).
+ */
+export function firstIdFrom(s: Store, from: string, margin = SKEW_MS): number {
+  const at = Date.parse(from), bound = Number.isNaN(at) ? from : new Date(at - margin).toISOString();
+  const top = s.get('SELECT max(id) m FROM events WHERE workspace_id=?', s.ws)?.m;
+  let lo = 0, hi = Number(top ?? 0) + 1;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2), row = s.get('SELECT created_at FROM events WHERE id>=? ORDER BY id LIMIT 1', mid);
+    if (!row || String(row.created_at) >= bound) hi = mid; else lo = mid + 1;
+  }
+  return lo;
+}

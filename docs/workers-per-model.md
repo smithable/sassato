@@ -84,7 +84,12 @@ two tasks on the same files. Nothing else hangs on it.
   word is the advisor's family), from the names a human put under the setting, and writes the entry's model and
   advisor on the role's row in the transaction that makes the generation. This is the path T4672 built
   for a stored change; the supervisor now uses it itself.
-- Effort is not in the setting. It stays on the role's row, and a task's own effort still wins.
+- The setting counts workers by model and advisor. A fresh Opus 5.6 generation starts at high
+  for tier-1 work and at high for a critical read. A fresh Opus generation starts at medium for
+  tier-2 work unless the task sets its own effort. A live Opus 5.6 generation counts as tier-1
+  when its recorded launch effort is high. It can take tier-2 work when no eligible tier-1 task
+  is ready. Fable takes only untiered business or whole-setup architecture work named for it
+  by a human or the orchestrator. Fable cannot review work or advise another model.
 - No name is created by the supervisor. A human adds names (`supervise add-roles`), as today. When
   every name of a family is in use the task waits and says so.
 - Which names are under the setting is a human's list, never a pattern: a name is moved under it by
@@ -129,7 +134,7 @@ workers are started for reads and never for build tasks.
 
 Exceptions are named by the kind of work, never by a name. They are placement rules in the
 workspace's database (`docs/placement.md`), each approved by a human, and only a human adds one. The
-first exists already as a built-in check: UI drafts go to Astra, and Astra does the final look.
+first exists already as a built-in check. Opus 5.6 at high effort makes UI drafts and does the final look.
 
 ## The long-running sessions
 

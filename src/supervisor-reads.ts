@@ -9,6 +9,7 @@ import { holdActive } from './install-hold.js';
 import { kindsOf, slotOf, slotsOf } from './kinds.js';
 import { providerOfFamily } from './model-needs.js';
 import { familyOf, placementCheck } from './placement.js';
+import { recordedEffort } from './task-effort.js';
 import { idleRequest } from './supervisor-idle.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { submissionOf } from './submission.js';
@@ -29,11 +30,11 @@ export function openReads(s: Store): OpenRead[] {
   return out.sort((a, b) => a.submission - b.submission);
 }
 
-type Runs = { model: string | null; advisor: string | null };
+type Runs = { model: string | null; advisor: string | null; effort: string | null };
 /** Why the review rules keep this model from the read: its author's own model, or a placement rule. */
-export function readRefused(s: Store, read: OpenRead, role: string, { model, advisor }: Runs): string | undefined {
+export function readRefused(s: Store, read: OpenRead, role: string, { model, advisor, effort }: Runs): string | undefined {
   if (read.row.owner === role) return `${role} owns ${read.task}`;
-  const family = familyOf(model), subject = { provider: providerOfFamily(family) ?? null, family, advisor_family: familyOf(advisor), model };
+  const family = familyOf(model), subject = { provider: providerOfFamily(family) ?? null, family, advisor_family: familyOf(advisor), model, effort };
   if (!family) return 'its model has no known family';
   return placementCheck(s, { act: 'read', role, task: read.row, subject }).find((f) => f.level === 'refuse')?.text;
 }
@@ -191,4 +192,21 @@ export function assertRead(s: Store, role: string, task: string, ref: ReadRef, r
   check(ref.kind ? read.kinds.includes(ref.kind) && slotOf(s, role, ref.kind) && !read.named.includes(role) : read.named.includes(role), `The read of ${task} is not asked of ${role}`, 4);
   const why = readRefused(s, read, role, runs);
   check(!why, `${role} may not read ${task}: ${why}`, 4);
+}
+
+/** Placement of the task that this generation keeps, at the admission boundary. */
+export function assertGenerationPlacement(s: Store, role: string, context: Row, runs: Runs & { provider: string }): void {
+  if (context.read) return assertRead(s, role, context.task_id, context.read, runs);
+  const task = s.task(context.task_id), subject = { ...runs, family: familyOf(runs.model), advisor_family: familyOf(runs.advisor) };
+  const refused = placementCheck(s, { act: 'take', role, task, subject }).find(f => f.level === 'refuse');
+  check(!refused, `Placement refuses ${role} for ${context.task_id}: ${refused?.text}`, 4);
+}
+
+/** Recheck the retained task or read against this exact generation's captured model and effort. */
+export function assertRecordedPlacement(s: Store, role: string, worker: { id: string; generation: number }, context: Row): void {
+  if (!Array.isArray(context.configuration.argv_template)) return; // Fixture-only configuration.
+  const { model, provider, argv_template: argv } = context.configuration;
+  const advisorIndex = argv.indexOf('--advisor');
+  const effort = recordedEffort(s, role, { worker_id: worker.id, generation: worker.generation })?.effort ?? null;
+  assertGenerationPlacement(s, role, context, { provider, model: model ?? null, advisor: advisorIndex < 0 ? null : argv[advisorIndex + 1], effort });
 }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { copyFileSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fixture } from './fixtures/controller.mjs';
 import { processIdentity, setRole } from '../dist/coordination.js';
@@ -38,11 +39,65 @@ function setup(t) {
   return {f,s,root,stop,io,release,finish,restarts:()=>restarts};
 }
 
+test('a reused PID publishes a private receipt beside stale temporary files and still requires the same boot and start', t => {
+  const { s } = fixture(t), pid = 12345678, cli = resolve('bin/sassato.js');
+  const file = s.path + '.supervisor-' + pid, legacy = file + '.tmp';
+  writeFileSync(legacy, 'stale');
+  const original = Object.getOwnPropertyDescriptor(process, 'pid');
+  const { readFileSync: read, openSync: open } = fs;
+  let boot = 'boot-a', ticks = 100;
+  const temporary = [];
+  try {
+    Object.defineProperty(process, 'pid', { value: pid });
+    fs.readFileSync = (path, ...args) => {
+      if (path === '/proc/sys/kernel/random/boot_id') return boot;
+      if (path === `/proc/${pid}/stat`) return `${pid} (fixture) S ${'0 '.repeat(18)}${ticks}`;
+      return read(path, ...args);
+    };
+    fs.openSync = (path, flags, mode) => {
+      if (typeof path === 'string' && path.startsWith(file + '.') && flags !== 'r') {
+        assert.equal(flags, 'wx');
+        assert.equal(mode, 0o600);
+        temporary.push(path);
+      }
+      return open(path, flags, mode);
+    };
+    syncBuiltinESMExports();
+    const { build } = readRelease(process.cwd());
+    const publish = () => publishRelease(s, cli, build);
+    const verify = start => verifyRelease(s, pid, start, s.actor, cli);
+    const close = publish();
+    try {
+      assert.equal(verify('boot-a:100').build, build);
+      ticks++;
+      assert.throws(() => verify('boot-a:100'), /Restart/);
+      ticks--;
+      boot = 'boot-b';
+      assert.throws(() => verify('boot-a:100'), /Restart/);
+    } finally { close(); }
+    assert.equal(temporary.length, 1);
+    copyFileSync(legacy, temporary[0]);
+    const finish = publish();
+    try {
+      assert.equal(verify('boot-b:100').build, build);
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      assert.equal(new Set(temporary).size, 2);
+      assert.equal(read(legacy, 'utf8'), 'stale');
+      assert.equal(read(temporary[0], 'utf8'), 'stale');
+    } finally { finish(); }
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    Object.defineProperty(process, 'pid', original);
+    fs.readFileSync = read;
+    fs.openSync = open;
+    syncBuiltinESMExports();
+  }
+});
+
 test('repointing the CLI after load leaves a pending request untouched even with no install hold', async t=>{
   const {s,dir}=fixture(t), link=join(dir,'sassato'), cli=resolve('bin/sassato.js');
   symlinkSync(cli,link);
   assert.throws(()=>publishRelease(s,link,'wrong'),/Restart/);
-  writeFileSync(s.path+'.supervisor-'+process.pid+'.tmp','stale');
   const close=publishRelease(s,link,readRelease(process.cwd()).build);
   try {
     const start=processIdentity(process.pid);

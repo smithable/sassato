@@ -1,8 +1,8 @@
 // T4155: work for a kind of worker (NAME-*, such as 'astra-*'), done by any fresh slot of that kind (docs/kinds.md).
 import { check } from './errors.js';
-import { searchLog } from './log-search.js';
-import { familyOf, reportLine } from './placement.js';
-import { modelTier, type ModelTier } from './model-needs.js';
+import { firstIdFrom, searchLog } from './log-search.js';
+import { classesFor, familyOf, reportLine, startSubject } from './placement.js';
+import { isTopReader, type ModelTier } from './model-needs.js';
 import { once } from './look.js';
 import type { Row, Store } from './storage.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
@@ -63,10 +63,11 @@ function readSession(s: Store, role: string): { at: string; worker?: Row } | und
   const live = s.get('SELECT started_at FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role);
   return live ? { at: String(live.started_at) } : undefined;
 }
-/** The first task the role claimed since its current session began, if any: a slot with none is fresh. */
+/** The first task the role claimed since its current session began, if any: a slot with none is fresh. T6688: a first search begins a day before
+ * that time, not at the start of the log: a claim missed would give a used worker a task, so a clock set back by hours must hide none. */
 export function tookSince(s: Store, role: string, at: string): string | undefined {
   return once(s, ['took', role, at], () => searchLog(s, `took:${role}:${at}`, (after, upto, found) => found
-    ?? s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND created_at>=? AND id>? AND id<=? ORDER BY id LIMIT 1", s.ws, role, at, after, upto)))?.entity_id as string | undefined;
+    ?? s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND created_at>=? AND id>? AND id<=? ORDER BY id LIMIT 1", s.ws, role, at, after || firstIdFrom(s, at, 86_400_000) - 1, upto)))?.entity_id as string | undefined;
 }
 export function fresh(s: Store, role: string): boolean {
   const session = sessionOf(s, role);
@@ -165,13 +166,14 @@ export function kindSubject(kind: string): { family: string; advisor_family: str
 }
 
 /** Use a configured slot for tier checks, including kinds whose names omit an advisor. */
-export function tierKindSubject(s: Store, kind: string, tier: ModelTier) {
-  const subject = kindSubject(kind), settings = workspaceSettings(s);
+export function tierKindSubject(s: Store, kind: string, task: Row, tier: ModelTier, read = false) {
   for (const role of slotsOf(s, kind).slots) {
-    const provider = s.role(role).provider, advisor_family = familyOf(roleAdvisor(settings, role));
-    if (modelTier(provider, subject.family, advisor_family) === tier) return { ...subject, provider, advisor_family };
+    const subject = startSubject(s, role, task, read);
+    const { provider = null, family, advisor_family, model = null, effort = null } = subject;
+    if (advisor_family !== 'fable' && (read ? isTopReader(provider, family, model, effort) : classesFor(provider, model, advisor_family, effort).includes(tier)))
+      return subject;
   }
-  return { ...subject, provider: null };
+  return { ...kindSubject(kind), provider: null };
 }
 /** A kind must have a slot now to be written; the refusal lists what was left out. */
 export function requireSlots(s: Store, kind: string): void {

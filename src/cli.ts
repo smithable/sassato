@@ -260,6 +260,9 @@ Kinds:      kinds 'NAME-*' (the slots of a kind now, those left out and why, and
 Placement:  placement tier-map [--limit N] (read-only inventory)
             placement review-advice T1 --commit FULL_SHA
             placement check T1 ROLE [--act route|take|read] (writes nothing) | placement overrides [--since DATE] [--limit N]
+            Tier-1 includes Opus 5.6 at high. Fresh Opus tier-2 work defaults to medium.
+            Fable requires named, untiered business or whole-setup architecture work and cannot review.
+            Critical reads require recorded high effort for Astra or recorded high or xhigh effort for Opus 5.6, with family independence.
             rules are rule propose placement.NAME with a JSON clause (docs/placement.md); --ui, --scope, --critical on add and update;
             --placement-reason TEXT (15+ characters) notes why a write goes ahead on warnings; a refusal has no override
 Topics:     topic add TITLE [--body TEXT] [--keeper ROLE] [--link T1,H1,fact:KEY,owner/repo#N,PATH] (wakes nobody)

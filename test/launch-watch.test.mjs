@@ -674,6 +674,17 @@ test('the sidecar queues the real prompt once with the seeded thread, and starts
   assert.equal(log[0].thread,thread);
   assert.equal(f.operator.get("SELECT count(*) n FROM events WHERE entity='wake-enrollment'").n,0,'no grant was asked, no watch started');
 });
+test('the sidecar waits while the record still has the predecessor\'s conversation, and refuses another one once it has reconciled (T6615)',async t=>{
+  const f=await fixture(t);
+  managed(f,'starting',1,'the-predecessor');
+  const {log,run}=sidecarRun(f,t,{endWindow:()=>{}});
+  await until(()=>log.some(e=>e.step==='prompt queued'));await delay(1500);
+  assert.deepEqual(log.map(e=>e.step),['prompt queued'],'the predecessor\'s id ends nothing');
+  f.operator.run("UPDATE managed_workers SET state='running',external_id='another-thread'");
+  assert.equal(await run,4);
+  assert.deepEqual(log.map(e=>e.step),['prompt queued','refused: the generation registered another conversation','window ended']);
+  assert.equal(log[1].registered,'another-thread');
+});
 test('the sidecar ends when the window never comes up, and queues nothing (T2425)',async t=>{
   const f=await fixture(t);
   managed(f,'running',1);

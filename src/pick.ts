@@ -6,8 +6,8 @@ import { machine } from './jobs.js';
 import { coordinators, takesOpenWork, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
-import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
-import { isModelTier } from './model-needs.js';
+import { classesFor, roleClasses, roleRuns, newWorkerKinds, placementCheck, type Finding } from './placement.js';
+import { isFableScope, isModelTier, isUiSpecialistWork } from './model-needs.js';
 import { settingRefusal, wouldDecide } from './workers.js';
 import { delayText, type TaskDelay } from './task-readiness.js';
 import { now } from './errors.js';
@@ -22,9 +22,10 @@ export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.for_kind IS NOT NULL
 // T3220: what adds almost no load (a read, a document, research, a design note) is still given at a high load, if not heavy.
 export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
-export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[]; /** T4154: the role a new-worker line would go to (offeredTask) */ candidate?: string;
+export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[]; /** T4154: the role a new-worker line would go to (offeredTask) */ candidate?: string; /** Check a specific candidate for a fresh launch. */ starting?: boolean;
   /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean;
-  /** T5100: for a caller that takes the tasks and not their reasons: what the workers setting says of each is not worked out. */ plain?: boolean }
+  /** T5100: for a caller that takes the tasks and not their reasons: what the workers setting says of each is not worked out. */ plain?: boolean;
+  /** T6615: a line that is not for the caller takes no place, not the one heavy task's either. `holder` is the role it goes to; none for a new worker. */ fits?: (row: Row, holder?: string) => boolean }
 export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number; usage_advice?: PlacementAdvice; recommendation?: Recommendation }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; deferred?: TaskDelay[]; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
@@ -84,7 +85,7 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
     const heavy = row.heavy === 1;
     // T4155: work for a kind goes to a fresh slot of it, never to a holder of the same area.
     const kind = row.for_kind && !row.owner ? String(row.for_kind) : undefined;
-    const mine = areas(row), checkAffinity = !target && isModelTier(row.needs);
+    const mine = areas(row), checkAffinity = !target;
     let near: Row | undefined, findings: Finding[] | undefined;
     if (!kind && mine.length) {
       for (const held of doing) {
@@ -103,8 +104,9 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
     // T4154: placement first, so a refused task takes no slot and no heavy place: a line to a role is checked
     // for that role; a new worker for the role asking (offeredTask), or else for every kind of worker of the
     // task's class, and dropped only when none of them fits. Its warnings are said.
-    findings ??= placedFor(s, row, holder ?? options.candidate);
+    findings ??= placedFor(s, row, holder ?? options.candidate, options.starting || (!near && !options.candidate && !!target && !roleRuns(s, target)));
     if (!findings) continue;
+    if (options.fits && !options.fits(row, holder ?? undefined)) continue;
     if (heavy && heavyShown) continue;
     if (!holder && used >= slots) continue;
     if (holder) given.add(holder);
@@ -165,18 +167,18 @@ export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: bo
   return { rows: ready, barred, deferred };
 }
 
-function placedFor(s: Store, row: Row, role: string | undefined): Finding[] | undefined {
+function placedFor(s: Store, row: Row, role: string | undefined, starting = false): Finding[] | undefined {
   const refused = (f: Finding[]) => f.some(x => x.level === 'refuse');
   const kind = row.for_kind && !row.owner ? String(row.for_kind) : undefined;
-  if (role) { if (kind && kindRefusal(s, row, role)) return undefined; const f = placementCheck(s, { act: 'take', role, task: row }); return refused(f) ? undefined : f; }
+  if (role) { if (kind && kindRefusal(s, row, role)) return undefined; const f = placementCheck(s, { act: 'take', role, task: row, starting }); return refused(f) ? undefined : f; }
   if (kind) {
-    if (isModelTier(row.needs)) return slotsOf(s, kind).slots.map(name => placementCheck(s, { act: 'take', role: name, task: row }))
+    if (isModelTier(row.needs) || isUiSpecialistWork(row.ui, row.work_type)) return slotsOf(s, kind).slots.map(name => placementCheck(s, { act: 'take', role: name, task: row, starting: true }))
       .find(findings => !refused(findings));
     const f = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: kindSubject(kind) });
     return refused(f) ? undefined : f;
   }
-  const kinds = newWorkerKinds(s, row.needs ?? 'opus');
-  if (!kinds.length) return isModelTier(row.needs) ? undefined : [];
+  const kinds = newWorkerKinds(s, row);
+  if (!kinds.length) return isModelTier(row.needs) || isFableScope(row.scope) || isUiSpecialistWork(row.ui, row.work_type) ? undefined : [];
   const fits = kinds.map(k => placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: k })).filter(f => !refused(f));
   return fits.length ? fits[0] : undefined;
 }

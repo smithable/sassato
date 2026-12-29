@@ -9,7 +9,7 @@ import { ownCaller, sameWorker, saveHandover, settled } from './attended.js';
 import { activeStop } from './control.js';
 import { context, inbox, registerSession, sessionState, HANDOVER_LINE } from './coordination.js';
 import { assertBindingDirectory, bindCheckout, currentBinding } from './checkouts.js';
-import { passOnReads, type ReadRef } from './supervisor-reads.js';
+import { assertRecordedPlacement, passOnReads, type ReadRef } from './supervisor-reads.js';
 import { validateBriefInput } from './task-briefs.js';
 import { getSupervisorPolicy, askerRoles } from './supervisor-policy.js';
 import { assertSupervisorReservation, assertSupervisorSnapshot, captureHandoverSnapshot, supervisorDigest as digest } from './supervisor-snapshot.js';
@@ -112,6 +112,7 @@ export function reconcileSupervised(s: Store, externalId: string): Row {
     assertSupervisorReservation(s, w.role, snapshot);
     sameWorker(s, w, worker);
     check(digest(latest(s, w)) === digest(t), 'Generation transition changed', 4);
+    assertRecordedPlacement(s, w.role, { id: w.id, generation: w.generation }, snapshot);
     const session = registerSession(s, { provider: w.provider, external_id: externalId, pid: w.pid, replace: true });
     let binding: Row;
     if (prior) {

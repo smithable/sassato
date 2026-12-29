@@ -87,7 +87,8 @@ export function nextStartProblems(s: Store, role: string): string[] {
 /** The role as its next generation will have it. */
 export function roleAtNextStart(s: Store, role: string): Row {
   const r = s.role(role), stored = nextSettings(s, role), change = stored?.provider === r.provider ? stored?.change : undefined;
-  return { ...r, ...(change?.model !== undefined ? { model: change.model } : {}), ...(change?.effort !== undefined ? { reasoning_effort: change.effort } : {}) };
+  return { ...r, advisor: change?.advisor === undefined ? roleAdvisor(workspaceSettings(s), role) : change.advisor,
+    ...(change?.model !== undefined ? { model: change.model } : {}), ...(change?.effort !== undefined ? { reasoning_effort: change.effort } : {}) };
 }
 
 /** T4727: the model and advisor of a name with no generation, as the workers setting chose them for the start asked for in the

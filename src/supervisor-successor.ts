@@ -14,7 +14,8 @@ import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong,
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { changeOf, nextStartProblems, roleAtNextStart } from './role-next.js';
-import { readsJudged } from './supervisor-reads.js';
+import { nextRuleChange } from './placement.js';
+import { assertGenerationPlacement, readsJudged } from './supervisor-reads.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -535,7 +536,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     units.show(probe);
     const configuration = startConfiguration(s, role);
     // T3133: the effort this start passes, decided now so that one the provider does not know refuses before any intent.
-    effort = startEffort(s, role, asked.task);
+    effort = startEffort(s, role, asked.task, s.role(role), !!asked.read);
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
     verifySupervisedOptions(configuration, effort.effort);
     // What was captured, not the records again: a change made and undone between the two reads is seen only here.
@@ -613,7 +614,14 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   const transferring = hasPendingRetirementHandoff(s, w);
   const arrived = idle ? idleBlocker(s, w) : undefined;
   check(!arrived, `Work arrived after the idle handover request: ${arrived}`, 4);
-  let effort = idle || transferring ? undefined : startEffort(s, role, context.task_id as string, roleAtNextStart(s, role));
+  const planEffort = () => {
+    if (idle || transferring) return undefined;
+    const r = roleAtNextStart(s, role);
+    const planned = startEffort(s, role, context.task_id, r, !!context.read);
+    if (supervised) assertGenerationPlacement(s, role, context, { provider: r.provider, model: r.model, advisor: r.advisor, effort: planned.effort });
+    return planned;
+  };
+  let effort = planEffort();
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised && !idle && !transferring) supervisedRuntime(s.path, old.id, old.generation + 1);
@@ -638,10 +646,14 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     const scope = ownTree(scanTree(s, units, old, holder), w, codex);
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
     check(enrolled(s, role) && allowedKind(s, role, context), SWITCHED_OFF, 4);
+    // What the plan was read from may not change until the signal: the guard looks, with the write lock held.
+    // The event first: a rule approved after it is refused by its event, and one before it is in the times read next.
+    const planned = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws)!.n), until = Date.parse(nextRuleChange(s) ?? '');
+    effort = planEffort();
     // T6554: read before the signal is logged; the guard takes no other job, and each of these only as it is here.
     const reads = idle ? readsJudged(s, role) : undefined, target = jobTarget(s, w), separate = target ? separateJobs(s, target) : [];
     const guarded = { ...w, signal_guards: {
-      separate_jobs: separate, reads,
+      separate_jobs: separate, reads, ...(effort ? { plan: { since: planned, task: context.task_id, until: until || null } } : {}),
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
       idle_shutdown: idle, ready_event: readyEvent(s, w), task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,
@@ -677,7 +689,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     const changed = changeOf(s, role, w.id as string, secret.generation);
     if (changed) {
       io.log({ event: 'actuation', role, step: 'settings', generation: secret.generation, ...changed });
-      effort = startEffort(s, role, context.task_id as string);
+      effort = startEffort(s, role, context.task_id as string, s.role(role), !!context.read);
     }
     recordEffort(s, role, secret, effort);
     check(enrolled(s, role), SWITCHED_OFF, 4);

@@ -52,7 +52,8 @@ A human target, such as a human-only task, gets no placement findings.
     while any rule asks about building.
   - `--ui draft|change|complex-change|final-look`.
   - `--scope single-file`.
-  - `--scope architecture|business` explicitly names a decision reserved for Fable.
+  - `--scope architecture` marks architecture across the whole setup. `--scope business` marks
+    whole-project business work. A human or the orchestrator names the Fable role for either scope.
   - `--critical` (only a human clears it). A task is critical when it carries this mark, has
     category sassato, or needs core. A required review alone does not make it critical.
 - **Authors**, kept apart from holders and earlier readers:
@@ -73,15 +74,25 @@ With an explicit cross-provider `--needs` tier, `pick` and the supervisor use th
 
 | Tier | Eligible families |
 | --- | --- |
-| `tier-1` | Astra, Fable or Gemini Argon (`gemini-4-argon`, Vertex AI only) |
-| `tier-2` | Sol, Opus or Gemini Neon (`gemini-4-neon`) |
+| `tier-1` | Astra, Opus 5.6 at high effort or Gemini Argon (`gemini-4-argon`, Vertex AI only) |
+| `tier-2` | Sol, Opus (medium by default) or Gemini Neon (`gemini-4-neon`) |
 | `tier-3` | Terra, Sonnet with an Opus advisor, or Gemini Helium (`gemini-helium`) |
+
+A fresh Opus 5.6 start on tier-1 work uses high effort. A fresh Opus start on tier-2 work uses
+medium unless the task sets its own effort. For a live Opus generation, only recorded high effort
+on Opus 5.6 qualifies for tier-1. It can take tier-2 work when it has no eligible ready tier-1 task.
+
+Fable takes named, untiered work in the architecture and business scopes. Fable cannot review work or
+advise another model. Critical and Sassato reviews require recorded high effort for Astra
+or recorded high or xhigh effort for Opus 5.6. An Opus reviewer cannot review work from the Opus family at any effort.
 
 Gemini workers still need a named assignment. Carbon and unrecognized models are ineligible.
 All Gemini models count as one family for review independence. The required critical and core reads remain restricted.
 
-Tier-tagged UI drafts go to Astra, and Astra does the final look. A dedicated final-look review task
-goes to Astra as its worker. Independence checks still apply when that task itself is reviewed.
+Opus 5.6 at high effort makes UI drafts and does the final look. A final look is a task of its own
+(`--type review --ui final-look`), and that model takes it, also when Opus built the change; give it to
+another session than the builder's, which nothing checks. The look is not the read of the change: that
+follows the ordinary rules, by another model. Any other task marked `final-look` is warned about this.
 Legacy classes and the unset Opus default remain valid. The schema migration keeps all task values
 and references. `sassato placement tier-map` lists retagging candidates without changing records,
 and leaves named, active, human-only and ambiguous work for manual placement.

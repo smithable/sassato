@@ -35,7 +35,7 @@ function fixture(t) {
   const task = (title, o = {}) => as('author', () => {
     const task = addTask(s, { title, forRole: 'author', ...o }).id;
     takeTask(s, task);
-    submitTask(s, task, 'Ready for review', ['reviewer']);
+    submitTask(s, task, 'Ready for review', o.critical ? undefined : ['reviewer']);
     return task;
   });
   return { s, as, task, dir, db };
