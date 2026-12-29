@@ -14,6 +14,7 @@ import { saveCheckpoint } from '../dist/recovery-write.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { addTask, takeTask, noteTask, submitTask, doneTask, updateTask, addDependency, removeDependency, releaseTask } from '../dist/tasks.js';
 import { findStalls, tellStalls } from '../dist/stalls.js';
+import { tookSince } from '../dist/kinds.js';
 import { context, renderContext } from '../dist/coordination.js';
 import { setPace, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { idleReason } from '../dist/wake.js';
@@ -89,6 +90,21 @@ test('roles that wrote nothing for long share one walk back through the log, and
   // Steps of 2000, 4000 and 8000 events reach the start of the log; one walk for each role would be six.
   assert.equal(asked(f.s).filter((sql) => /GROUP BY actor/.test(sql)).length, 3);
   f.as('c', () => send(f.s, ['lead'], 'Back')); assert.deepEqual(idle(), ['idle:b']);
+});
+
+test('what a role claimed since its session began is searched from about that time, and is found where ids and times disagree (T6688)', (t) => {
+  const f = fixture(t), row = (actor, id, at) => f.s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'task',?,?,'claimed','{}',?)", f.s.ws, id, actor, new Date(at).toISOString());
+  const start = Date.now(), began = start + HOUR, since = new Date(began).toISOString();
+  for (let i = 0; i < 500; i++) row('c', 'T7', start + i * 1000);
+  const froms = [], get = f.s.get;
+  f.s.get = function (sql, ...params) { if (/action='claimed'/.test(sql)) froms.push(params[3]); return get.call(this, sql, ...params); };
+  t.after(() => { delete f.s.get; });
+  assert.equal(tookSince(f.s, 'c', since), undefined, 'what it claimed before does not count');
+  assert.ok(froms[0] >= 500, `began at ${froms[0]}`);
+  // A claim just after the start, written before events whose clock was half a minute behind.
+  row('c', 'T8', began + 1); for (let i = 30; i > 0; i--) row('a', 'T9', began - i * 1000);
+  const fresh = new Store(f.s.path ?? f.s.db.location(), 'human'); fresh.use('team'); t.after(() => { if (fresh.db.isOpen) fresh.close(); });
+  assert.equal(tookSince(fresh, 'c', since), 'T8'); assert.equal(tookSince(f.s, 'c', since), 'T8');
 });
 
 test('a doing task with no write for the stall time is found, counting only the time its owner ran', (t) => {

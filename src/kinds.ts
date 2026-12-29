@@ -1,6 +1,6 @@
 // T4155: work for a kind of worker (NAME-*, such as 'astra-*'), done by any fresh slot of that kind (docs/kinds.md).
 import { check } from './errors.js';
-import { searchLog } from './log-search.js';
+import { firstIdFrom, searchLog } from './log-search.js';
 import { familyOf, reportLine } from './placement.js';
 import { modelTier, type ModelTier } from './model-needs.js';
 import { once } from './look.js';
@@ -63,10 +63,10 @@ function readSession(s: Store, role: string): { at: string; worker?: Row } | und
   const live = s.get('SELECT started_at FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role);
   return live ? { at: String(live.started_at) } : undefined;
 }
-/** The first task the role claimed since its current session began, if any: a slot with none is fresh. */
+/** The first task the role claimed since its current session began, if any: a slot with none is fresh. T6688: a first search begins where that time does, not at the start of the log. */
 export function tookSince(s: Store, role: string, at: string): string | undefined {
   return once(s, ['took', role, at], () => searchLog(s, `took:${role}:${at}`, (after, upto, found) => found
-    ?? s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND created_at>=? AND id>? AND id<=? ORDER BY id LIMIT 1", s.ws, role, at, after, upto)))?.entity_id as string | undefined;
+    ?? s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND created_at>=? AND id>? AND id<=? ORDER BY id LIMIT 1", s.ws, role, at, after || firstIdFrom(s, at) - 1, upto)))?.entity_id as string | undefined;
 }
 export function fresh(s: Store, role: string): boolean {
   const session = sessionOf(s, role);

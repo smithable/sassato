@@ -4,6 +4,9 @@ import { OWN_WRITE } from './mail-wait.js';
 import { heldTasksByRole } from './stats.js';
 import { waiterAlive } from './waiter-beat.js';
 import { once } from './look.js';
+import { firstIdFrom, SKEW_MS } from './log-search.js';
+
+export { firstIdFrom };
 
 /**
  * Where each role's time went on one day (T1253), from events alone, minute by minute, summing to the day:
@@ -13,7 +16,7 @@ import { once } from './look.js';
  * nudges of that day: sent, answered (an idle reason or a take before the next one), escalated, and the reasons.
  */
 export type TimeOptions = { day: string; role?: string; now?: Date };
-const MINUTE = 60_000, DAY_MS = 24 * 60 * MINUTE, WORKING_MINUTES = 15, SKEW_MS = MINUTE;
+const MINUTE = 60_000, DAY_MS = 24 * 60 * MINUTE, WORKING_MINUTES = 15;
 
 type Span = { from: number; to: number; what: string; cause: string };
 
@@ -249,22 +252,6 @@ function waitingFor(s: Store, role: string, e: Row, previousArm: number): { what
 function blockWait(s: Store, role: string, e: Row, text: string): { what: string; cause: string } {
   const confirmed = confirmedBlocks(s, role, e, text.split(', '), 0);
   return confirmed.length ? named(s, confirmed.join(', '), true) : UNCONFIRMED;
-}
-
-/**
- * An event id from which every event at or after a time follows, by bisection on the primary key: a few reads, never a scan (T2568).
- * Ids and times rise together only to within a little (two writers' clocks, T2583), so the search is for a minute before the time:
- * the id may be a little early, never late, and the caller's own time test (created_at >= from) keeps the answer exact.
- */
-export function firstIdFrom(s: Store, from: string): number {
-  const at = Date.parse(from), bound = Number.isNaN(at) ? from : new Date(at - SKEW_MS).toISOString();
-  const top = s.get('SELECT max(id) m FROM events WHERE workspace_id=?', s.ws)?.m;
-  let lo = 0, hi = Number(top ?? 0) + 1;
-  while (lo < hi) {
-    const mid = Math.floor((lo + hi) / 2), row = s.get('SELECT created_at FROM events WHERE id>=? ORDER BY id LIMIT 1', mid);
-    if (!row || String(row.created_at) >= bound) hi = mid; else lo = mid + 1;
-  }
-  return lo;
 }
 
 /**
