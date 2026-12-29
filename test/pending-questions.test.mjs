@@ -87,6 +87,41 @@ test('only pending questions, highest task priority first, with the fields a pag
   for (const hidden of ['secretcommand', 'theansweritself', 'Answered', 'waits on the human', '"b"']) assert.ok(!result.stdout.includes(hidden), hidden);
 });
 
+test('the combined queue stays ordered, scoped, and narrow as questions are withdrawn', (t) => {
+  const { db, grant, raw, run } = fixture(t);
+  const job = (title, who, priority) => run(['add', title, '--body', 'private task body', '--for', who, '--priority', String(priority), '--as', 'human']);
+  const queued = job('Queued work', 'human', 60);
+  const secondOnly = job('Second person work', 'second', 70);
+  const mixed = job('Work with two questions', 'human', 60);
+  const askOn = (task, recipient, question) => run(['ask-human', task.id, question, '--for', recipient, '--as', 'human']);
+  const first = askOn(mixed, 'human', 'Which one?');
+  const other = askOn(mixed, 'second', 'When?');
+  const top = askOn(job('Higher priority', 'human', 80), 'human', 'Ready?');
+  const connection = new DatabaseSync(db);
+  connection.prepare('UPDATE tasks SET title=?,created_at=? WHERE id=?').run(KEY, '2026-01-01T00:00:00.000Z', Number(queued.id.slice(1)));
+  connection.prepare('UPDATE questions SET created_at=? WHERE id=?').run('2026-01-01T00:00:00.000Z', Number(first.id.slice(1)));
+  connection.close();
+  assert.equal(grant({ eye: ['human'], ear: ['second'] }).status, 0);
+  const read = (as, who) => raw(['pending-questions', '--for', who, '--include-tasks', '--json', '--as', as]);
+  const items = (as, who) => {
+    const r = read(as, who);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /private task body/);
+    assert.ok(!r.stdout.includes(KEY));
+    return JSON.parse(r.stdout).items;
+  };
+  assert.deepEqual(items('eye', 'human').map(({ id }) => id), [top.id, first.id, queued.id]);
+  assert.deepEqual(items('eye', 'human').at(-1), { kind: 'task', id: queued.id, title: null });
+  assert.deepEqual(items('ear', 'second').map(({ id }) => id), [secondOnly.id, other.id]);
+  refused(read('eye', 'second'), 'recipient mismatch');
+  run(['withdraw', first.id, 'No longer needed', '--as', 'human']);
+  assert.deepEqual(items('eye', 'human').map(({ id }) => id), [top.id, queued.id]);
+  run(['withdraw', other.id, 'No longer needed', '--as', 'human']);
+  assert.deepEqual(items('eye', 'human').filter(({ id }) => id === mixed.id), [{ kind: 'task', id: mixed.id, title: mixed.title }]);
+  assert.equal(grant('none').status, 0);
+  refused(read('eye', 'human'), 'grant revoked');
+});
+
 test('a question that may hold a secret comes without its words', (t) => {
   const { db, ask, grant, read, raw } = fixture(t);
   const one = ask('Key task', 5, 'Is it the right key?', ['--for', 'human', '--options', 'Yes|No']);

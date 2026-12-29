@@ -51,7 +51,7 @@ try {
   await page.check('input[name=choice][value="1"]');
   await page.fill('textarea[name=notes]', 'Friday');
   await page.click('form[data-action=answer] button');
-  await page.getByText('No question waits for you.').waitFor();
+  await page.getByText('No question or task waits for you.').waitFor();
   assert.equal(verifiedBy(s, question).valid, true);
   assert.equal(s.get('SELECT answer FROM questions').answer, '1: Yes\nFriday');
   console.log('answered');

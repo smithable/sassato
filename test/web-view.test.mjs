@@ -212,8 +212,9 @@ test("questions keep sassato's order, mark the recommended option, link only web
   const long = Array.from({ length: 60 }, (_, n) => `line ${n}`).join("\n");
   const port = await start(t, async (...argv) => {
     calls.push(argv);
-    return { for: "alice", questions: [
+    return { for: "alice", items: [
       question("H9", { title: "<u>Colour</u>", question: `Is <script>alert(1)</script> "blue" fine?\nSee http://localhost:8765/a?b=1&c=2, (https://example.org/x_(y)). javascript:alert(2) data:text/html,x\n${long}`, options: ["Yes <b>now</b>", "No"], recommendation: "1" }),
+      { kind: "task", id: "T14", title: "Visit <the shop>" },
       question("H2", { asked_by_self: true }),
       question("H7", { options: ["3", "2", "Later"], recommendation: "2" }),
       question("H8", { options: ["A"], recommendation: "Ask <i>again</i> at https://example.org/z" }),
@@ -224,8 +225,10 @@ test("questions keep sassato's order, mark the recommended option, link only web
   const { status, text, headers } = await send(port, "/questions");
   assert.equal(status, 200);
   assert.equal(headers["cache-control"], "no-store");
-  assert.deepEqual(calls, [["pending-questions", "--for", "alice"]]);
-  assert.deepEqual([...text.matchAll(/<article class="card" id="(H\d+)"/g)].map(([, id]) => id), ["H9", "H7", "H8", "H5", "H4", "H2"]);
+  assert.deepEqual(calls, [["pending-questions", "--for", "alice", "--include-tasks"]]);
+  assert.deepEqual([...text.matchAll(/<article class="card" id="([HT]\d+)"/g)].map(([, id]) => id), ["H9", "T14", "H7", "H8", "H5", "H4", "H2"]);
+  assert.match(text, /5 open questions and 1 task/);
+  assert.match(text, /<a href="\/tasks\?q=T14">T14 · Visit &lt;the shop&gt;<\/a>/);
   assert.ok(text.indexOf('<details class="older"><summary>Older questions, imported (1)') < text.indexOf('id="H2"'));
   assert.equal(text.match(/<details/g).length, 1, "a question is shown whole");
   assert.match(text, /line 59/);
@@ -240,15 +243,15 @@ test("questions keep sassato's order, mark the recommended option, link only web
   assert.equal(text.match(/may hold a password or key/g).length, 2);
   assert.equal(text.match(/A yes may approve/g).length, 1);
   assert.match(text, /A yes may approve 2 commands that are not shown here\.<\/strong> Read them first: <code>sassato show H4<\/code>/);
-  assert.match(text, /5 open\. For now you answer in a terminal/);
+  assert.match(text, /5 open questions and 1 task\. For now you answer in a terminal/);
   for (const path of ["/", "/tasks\\?view=all", "/history"]) assert.match(text, new RegExp(`<a href="${path}"`));
   assert.equal((await send(port, "/questions", { method: "POST" })).status, 405);
 });
 
 test("no questions, a refused read and no human set each have their page", async (t) => {
-  const none = await send(await start(t, async () => ({ for: "alice", questions: [] }), "alice"), "/questions");
+  const none = await send(await start(t, async () => ({ for: "alice", items: [] }), "alice"), "/questions");
   assert.equal(none.status, 200);
-  assert.match(none.text, /No question waits for you/);
+  assert.match(none.text, /No question or task waits for you/);
   assert.doesNotMatch(none.text, /<details/);
   const refused = await send(await start(t, async () => { throw new Error("private refusal"); }, "alice"), "/questions");
   assert.equal(refused.status, 503);
@@ -264,14 +267,14 @@ test("a permission taken back ends the questions page at the next request", asyn
   const port = await start(t, async () => {
     reads++;
     if (!allowed) throw new Error("refused");
-    return { for: "alice", questions: [question("H9")] };
+    return { for: "alice", items: [question("H9"), { kind: "task", id: "T12", title: "Verify the result" }] };
   }, "alice");
   const first = await send(port, "/questions");
   assert.deepEqual([first.status, first.text.includes("Question H9?")], [200, true]);
   allowed = false;
   const second = await send(port, "/questions");
   assert.equal(second.status, 503);
-  assert.doesNotMatch(second.text, /H9/);
+  assert.doesNotMatch(second.text, /H9|Verify the result/);
   assert.equal(reads, 2);
 });
 
@@ -348,7 +351,7 @@ test("ready filters: each with its address and count, opening on the work in pro
 });
 
 test("the questions page says how the human answers, in the workspace's own words when it has them", async (t) => {
-  const page = async (answer_line) => (await send(await start(t, async () => ({ questions: [question("H4")], answer_line }), "alice"), "/questions")).text;
+  const page = async (answer_line) => (await send(await start(t, async () => ({ items: [question("H4")], answer_line }), "alice"), "/questions")).text;
   assert.match(await page(undefined), /1 open\. For now you answer in a terminal: <code>sassato answer<\/code>/);
   const own = await page("You answer in the <b>assistant</b> chat.");
   assert.match(own, /1 open\. You answer in the &lt;b&gt;assistant&lt;\/b&gt; chat\.<\/p>/);

@@ -33,8 +33,10 @@ and the other pages work. Sassato withholds a text that may hold a secret, searc
 anything reaches the web view, which keeps none of it. Other pages on this machine, on another port
 too, can link here but not load or frame these pages.
 
-The Questions page shows the pending questions of the human named by `SASSATO_WEB_HUMAN`. It needs
-`pending-questions`, which a human allows for this viewer and that person:
+The Questions page shows the pending questions and assigned work of the human named by `SASSATO_WEB_HUMAN`,
+ordered together by priority. A task with a pending question appears through its question until the last
+question clears. A standalone task shows its title and a link to the task. The page needs
+`pending-questions --include-tasks`, which a human allows for this viewer and that person:
 `sassato workspace set --question-viewers '{"web-viewer":["HUMAN"]}' --as HUMAN`. Until then, or
 with no human set, it reads as unavailable and the others work. Only http and https addresses
 become links. Questions recorded as asked by the human themself, as an import records them, are folded.

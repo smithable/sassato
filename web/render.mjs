@@ -328,15 +328,23 @@ ${item.withheld ? withheld : `<div class="words markdown">${markdown(item.questi
 ${other ? `<p class="words"><strong>Recommended:</strong> ${linked(other)}</p>` : ""}${commandsNote(item, workspace)}${form ? form(item) : ""}</article>`;
 }
 
-/** Sassato gives them highest task priority first. Those recorded as asked by the human themself came from an import: folded. */
+function humanTaskItem(item) {
+  const title = item.title === null ? "Title not shown: it may hold a password or key" : escape(item.title);
+  return `<article class="card" id="${escape(item.id)}"><h2><a href="/tasks?q=${encodeURIComponent(item.id)}">${escape(item.id)} · ${title}</a></h2></article>`;
+}
+
+/** Sassato orders questions and tasks together. Questions recorded as asked by the human themself came from an import: folded. */
 export function questionsPage({ at, value, line }, { form, lead, workspace } = {}) {
   // How the human answers: the signed-in page's own words, else the workspace's line, else the terminal's.
   const how = lead ?? (line ? escape(line) : "For now you answer in a terminal: <code>sassato answer</code>, with the question's number.");
   const older = value.filter((item) => item.asked_by_self);
   const open = value.filter((item) => !item.asked_by_self);
-  const list = (items) => `<div class="said">${items.map((item) => questionItem(item, form, workspace)).join("\n")}</div>`;
-  return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. ${how}</p>
-${open.length ? list(open) : '<p class="caption">No question waits for you.</p>'}
+  const tasks = open.filter((item) => item.kind === "task").length;
+  const questions = open.length - tasks;
+  const summary = tasks ? `${questions} open ${questions === 1 ? "question" : "questions"} and ${tasks} ${tasks === 1 ? "task" : "tasks"}` : `${questions} open`;
+  const list = (items) => `<div class="said">${items.map((item) => item.kind === "task" ? humanTaskItem(item) : questionItem(item, form, workspace)).join("\n")}</div>`;
+  return layout("/questions", "Questions for you", `<p class="lead subtle">${summary}. ${how}</p>
+${open.length ? list(open) : '<p class="caption">No question or task waits for you.</p>'}
 ${older.length ? `<details class="older"><summary>Older questions, imported (${older.length})</summary>${list(older)}</details>` : ""}`, at);
 }
 

@@ -124,10 +124,12 @@ export async function readSaid(read, query) {
 
 /** The questions that wait on one human. Sassato decides at every request whether this viewer may read them, so nothing is
  * kept here: a permission taken back ends the page at once. */
-export async function readQuestions(read, human) {
+export async function readQuestions(read, human, includeTasks = false) {
   if (!roleName.test(human ?? "")) throw new Error("No human is set for the questions page");
-  const { questions, answer_line: line } = await read("pending-questions", "--for", human);
-  return { at: Date.now(), value: questions, line };
+  const { questions, items, answer_line: line } = await read("pending-questions", "--for", human, ...(includeTasks ? ["--include-tasks"] : []));
+  const value = includeTasks ? items : questions;
+  if (!Array.isArray(value)) throw new Error("Invalid questions response");
+  return { at: Date.now(), value, line };
 }
 
 /** Why tasks are stuck and since when questions wait, by number; read afresh too. */
