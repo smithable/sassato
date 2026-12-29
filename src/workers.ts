@@ -178,7 +178,8 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
     else for (const entry of entries) {
       const slot = kind ? kindSubject(kind) : undefined, family = familyOf(entry.model);
       if (target ? !nameFits(target, entry) : slot!.family !== family || slot!.advisor_family && slot!.advisor_family !== familyOf(entry.advisor)) continue;
-      const why = readRefused(s, read, target ?? 'new reader', { ...entry, effort: effortForTask(read.row, { provider: providerOfFamily(family), model: entry.model }, true).effort }), count = taken(entry), held = holdOn(entry);
+      const planned = plannedEffort(read.row, entry, true), count = taken(entry), held = holdOn(entry);
+      const why = planned.why ?? readRefused(s, read, target ?? 'new reader', { ...entry, effort: planned.effort });
       if (why) waits.push({ key: `unfit:${label(entry)}`, text: `${label(entry)} may not read it: ${why}` });
       else if (count >= entry.number) waits.push({ key: `full:${label(entry)}`, text: `${label(entry)} ${count} of ${entry.number}` });
       else if (held) waits.push({ key: `held:${label(entry)}`, text: `${label(entry)} held, ${held}` });
@@ -275,13 +276,18 @@ export function finishBySetting(s: Store, w: Row, io: Io = {}): Would | undefine
   return x;
 }
 
+/** The effort a start of this model would have. One its provider does not know holds this task only, never the round. */
+function plannedEffort(row: Row, m: Model, read = false): { effort: string | null; why?: string } {
+  try { return { effort: effortForTask(row, { provider: providerOfFamily(familyOf(m.model)) ?? null, model: m.model }, read).effort }; }
+  catch (error) { return { effort: null, why: (error as Error).message }; }
+}
+
 /** Why this model may not do the task: its class or kind (`rule` false: another kind of work), or a placement rule. Work
  * named for a role keeps an older class or a kind that does not fit: whoever named it chose so. A tier always holds. */
 export function unfit(s: Store, row: Row, m: Model, named = false, role = 'new worker'): { rule: boolean; text: string } | undefined {
   const family = familyOf(m.model), advisor_family = familyOf(m.advisor), provider = providerOfFamily(family) ?? null, needs = String(row.needs ?? 'opus');
-  let effort: string | null;
-  try { effort = effortForTask(row, { provider, model: m.model }).effort; }
-  catch (error) { return { rule: true, text: (error as Error).message }; }
+  const { effort, why } = plannedEffort(row, m);
+  if (why) return { rule: true, text: why };
   if ((!named || isModelTier(needs)) && !classesFor(provider, m.model, m.advisor, effort).includes(needs)) return { rule: false, text: `does not do ${needs}` };
   if (row.for_kind && !named) {
     const kind = kindSubject(String(row.for_kind));

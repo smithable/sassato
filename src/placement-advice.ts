@@ -1,5 +1,6 @@
 import { activeStop } from './control.js';
 import { holdActive, holdReason } from './install-hold.js';
+import { inLook } from './look.js';
 import { barredRoles, pick, type PickOptions } from './pick.js';
 import { familyOf, newWorkerKinds, placementCheck, roleClasses } from './placement.js';
 import { recommend } from './model-recommendation.js';
@@ -44,7 +45,7 @@ function reserved(s: Store, task: Row): boolean {
 
 /** Evaluated on the same read snapshot as the ordinary pick. Advice never goes into a take, reservation or dispatch. */
 export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.now()) {
-  return s.snapshot(() => {
+  return s.snapshot(() => inLook(s, () => {
     const result = pick(s, options);
     if (!result.picked.length) return result;
     const settings = workspaceSettings(s), barred = new Set(barredRoles(s)), usage = advisoryUsageStatus(s, now);
@@ -85,5 +86,5 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
         return { ...line, usage_advice, ...(recommendation ? { recommendation } : {}) };
       }),
     };
-  });
+  }));
 }
