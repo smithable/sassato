@@ -150,7 +150,8 @@ function sessionCard(session) {
 ${session.attention ? '<p class="notice">It should be working and is not.</p>' : ""}
 <dl><dt>Last sign</dt><dd>${time(session.seen)}</dd><dt>Work</dt><dd>${work}</dd>
 ${session.supervision ? `<dt>Supervisor</dt><dd>${escape(session.supervision)}</dd>` : ""}</dl>
-<div class="checkpoint"><p class="subtle">Checkpoint ${checkpoint ? `${escape(checkpoint.id)} · ${time(checkpoint.time)} · ${escape(checkpoint.state)}` : "—"}</p>
+<div class="checkpoint"><p class="subtle">Checkpoint ${checkpoint ? `${escape(checkpoint.id)}${checkpoint.timeout ? "" : ` · ${time(checkpoint.time)} · ${escape(checkpoint.state)}`}` : "—"}</p>
+${checkpoint?.timeout ? slowRead(checkpoint.timeout) : ""}
 ${checkpoint?.current ? `<p>${escape(checkpoint.current)}</p>` : ""}
 ${checkpoint?.next ? `<p><strong>Next</strong> ${escape(checkpoint.next)}</p>` : ""}</div></article>`;
 }

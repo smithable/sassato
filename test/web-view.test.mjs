@@ -3,7 +3,7 @@ import { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { request } from "node:http";
 import test from "node:test";
-import { readSassato } from "../web/read.mjs";
+import { readSassato, ReadTimeout } from "../web/read.mjs";
 import { webView } from "../web/server.mjs";
 
 const stamp = "2026-01-02T03:04:00.000Z";
@@ -190,6 +190,29 @@ test("a timeout response does not wait for the CLI process to exit", async (t) =
   assert.match(response.text, /The <code>supervise status<\/code> read timed out/);
   assert.equal(kill.mock.callCount(), 1);
   assert.deepEqual(kill.mock.calls[0].arguments, ["SIGKILL"]);
+});
+
+test("a checkpoint timeout keeps the sessions visible and the next request retries", async (t) => {
+  const { read, calls } = fixture();
+  let first = true;
+  const port = await start(t, async (...command) => {
+    if (command[0] === "checkpoint" && first) {
+      first = false;
+      throw new ReadTimeout(command);
+    }
+    return read(...command);
+  });
+  const result = await send(port, "/sessions");
+  assert.equal(result.status, 200);
+  assert.match(result.text, /Checkpoint E5/);
+  assert.match(result.text, /The <code>checkpoint show<\/code> read timed out/);
+  assert.match(result.text, /T5/);
+  assert.doesNotMatch(result.text, /unavailable/);
+  const retry = await send(port, "/sessions");
+  assert.equal(retry.status, 200);
+  assert.match(retry.text, /Checkpoint E5.*current/);
+  assert.doesNotMatch(retry.text, /timed out/);
+  assert.equal(calls.filter(([read]) => read === "supervise").length, 2);
 });
 
 const said = (id, fields = {}) => ({ id, said_at: stamp, by: "human", to: "helper", state: "kept", text: `Words ${id}`, question: false, reply: "none", replies: [], unanswered: null, led_to: [], open: false, ...fields });

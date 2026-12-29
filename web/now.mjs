@@ -92,6 +92,7 @@ export function nowPage({ at, tasks, sessions, questions, line, waits, off = {} 
     !parts.questions.length && !yours.length && none(off.questions ? "No task waits for you." : "Nothing waits for you."),
     older && `<p class="caption subtle"><a href="/questions">${plural(older, "older question")}</a> came with an import.</p>`,
   ];
+  const checkpointTimeout = workers.find(({ checkpoint }) => checkpoint?.timeout)?.checkpoint.timeout;
   const titles = new Map(tasks.map((task) => [task.id, task]));
   const stuck = [
     ...workers.map((worker) => row(`<strong>${escape(worker.role)}</strong> ${worker.silent ? "is not answering" : "has stopped"}${worker.holds.length ? ` and has ${worker.holds.map(taskLink).join(", ")}` : ""}`,
@@ -104,7 +105,7 @@ export function nowPage({ at, tasks, sessions, questions, line, waits, off = {} 
   const start = tasks.length ? "" : `<p class="caption">There are no tasks yet. An agent or you add the first: <code>sassato add "WHAT TO DO"${workspace ? ` --workspace ${escape(workspace)}` : ""} --as ${escape(human ?? "ROLE")}</code></p>`;
   return layout("/", "Now", `<p class="sum">${escape(lead)}.</p>
 <section><h2>Waiting for you</h2>${waiting.filter(Boolean).join("\n")}</section>
-<section><h2>Stuck</h2>${off.sessions instanceof ReadTimeout ? slowRead(off.sessions) : off.sessions ? '<p class="notice">Whether the workers answer could not be read just now. Reload the page to try again.</p>' : ""}${off.waits instanceof ReadTimeout ? slowRead(off.waits) : ""}${stuck.length ? rows(stuck) : none("Nothing is stuck.")}</section>
+<section><h2>Stuck</h2>${off.sessions instanceof ReadTimeout ? slowRead(off.sessions) : off.sessions ? '<p class="notice">Whether the workers answer could not be read just now. Reload the page to try again.</p>' : ""}${off.waits instanceof ReadTimeout ? slowRead(off.waits) : ""}${checkpointTimeout ? slowRead(checkpointTimeout) : ""}${stuck.length ? rows(stuck) : none("Nothing is stuck.")}</section>
 <section><h2>Being worked on</h2>${inWork.length ? rows(inWork) : none("Nobody works on anything right now.")}
 <p class="caption"><a href="/tasks?view=finished">${parts.finished} finished today</a>, <a href="/tasks?view=next">${parts.next} next</a>. <a href="/sessions">All sessions</a></p>${start}</section>`, at);
 }

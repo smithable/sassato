@@ -25,10 +25,12 @@ const allowing = (path, human, workspace) => `sassato workspace set ${allows[pat
 
 /** The pages without a server around them: `render` gives a page's status and HTML or where it moved to, or null for an address there is no page at. `line` says how the human answers, in place of the workspace's own words. */
 export function pages(read, human, prices, workspace, line) {
-  const sessions = cached(() => readSessions(read));
-  const everySession = cached(() => readSessions(read, true));
+  const sessionCache = (all, wants) => cached(() => readSessions(read, all, wants), undefined,
+    ({ sessions }) => !sessions.some(({ checkpoint }) => checkpoint?.timeout));
+  const sessions = sessionCache(false);
+  const everySession = sessionCache(true);
   const tasks = cached(() => readTasks(read));
-  const workers = cached(() => readSessions(read, false, ({ stuck }) => stuck));
+  const workers = sessionCache(false, ({ stuck }) => stuck);
   // Whether the changes are set up, which only decides if the menu names them: the page itself asks at every request.
   const changesOn = cached(() => readChanges(read, 1).then(() => true, (error) => !refused(error)));
   async function nowView() {

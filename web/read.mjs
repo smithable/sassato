@@ -64,11 +64,12 @@ export async function readSessions(read, all = false, wants = () => true) {
   const listed = roles.filter((role) => all || role.attention || role.shown)
     .sort((a, b) => Number(b.attention) - Number(a.attention) || Number(b.shown) - Number(a.shown));
   const sessions = await Promise.all(listed.map(async ({ worker, work, active, state, attention, silent, stuck }) => {
-    let checkpoint;
+    let checkpoint, timeout;
     if (worker.checkpoint?.id && wants({ stuck })) {
       try {
         checkpoint = await read("checkpoint", "show", worker.role);
-      } catch {
+      } catch (error) {
+        if (error instanceof ReadTimeout) timeout = error;
         // A missing or unreadable checkpoint must not hide the rest of the session list.
       }
     }
@@ -83,6 +84,7 @@ export async function readSessions(read, all = false, wants = () => true) {
       checkpoint: worker.checkpoint?.id ? {
         id: worker.checkpoint.id,
         state: checkpoint?.state ?? "unavailable",
+        timeout,
         time: checkpoint?.saved_at,
         current: checkpoint?.current,
         next: checkpoint?.next,
@@ -185,14 +187,15 @@ export async function readPrices(path) {
   }
 }
 
-export function cached(load, milliseconds = 10_000) {
+export function cached(load, milliseconds = 10_000, keep = () => true) {
   let snapshot;
   let pending;
   return async () => {
     if (snapshot && Date.now() - snapshot.at < milliseconds) return snapshot;
     pending ??= Promise.resolve().then(load).then((value) => {
-      snapshot = { at: Date.now(), value };
-      return snapshot;
+      const result = { at: Date.now(), value };
+      if (keep(value)) snapshot = result;
+      return result;
     }).finally(() => { pending = undefined; });
     return pending;
   };
