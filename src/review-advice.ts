@@ -79,9 +79,11 @@ export function reviewAdvice(s: Store, task: string, head: string, now = Date.no
     const submitted = submissionOf(s, task);
     const ordinary = { task, commit: head, critical, mode: 'ordinary' };
     if (!submitted || !['review', 'doing', 'done'].includes(row.status)) return { ...ordinary, reason: 'No current submission with review evidence' };
+    const named = submitted.reviewers ?? [];
     const required: string[][] = [
-      ...(submitted.reviewers ?? []).map(role => [role]),
-      ...(submitted.reviewer_kinds ?? []).map(kind => slotsOf(s, kind).slots),
+      ...named.map(role => [role]),
+      // A named reader owes a read of its own: it does not also give its kind's (T6748).
+      ...(submitted.reviewer_kinds ?? []).map(kind => slotsOf(s, kind).slots.filter(role => !named.includes(role))),
     ];
     const roles = s.all("SELECT * FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 ORDER BY name", s.ws);
     const eligibleTop = (role: Row) => {

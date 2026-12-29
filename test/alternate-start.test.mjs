@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { checkAlternateStart } from '../dist/alternate-start.js';
 import { bindCheckout } from '../dist/checkouts.js';
 import { processIdentity, registerSession, setRole } from '../dist/coordination.js';
 import { assertNoOrdinaryLauncher, launchLockPath } from '../dist/launch-admission.js';
@@ -207,6 +209,23 @@ test('a slow probe holds no writer lock, and the launch lock stays (T6683)', asy
 test('another codex on PATH during the probe is the one the digest is made of (T6683)', async t => {
   const f = setup(t), digest = passed(f.preview()).configuration_digest;
   refused(await during(f, () => { unlinkSync(f.provider); writeFileSync(f.provider, '#!/bin/sh\nexit 98\n', { mode: 0o700 }); }, digest), /configuration changed after review/);
+});
+
+test('a codex swapped while the processes are looked through is the one the digest is made of (T6745)', t => {
+  const f = setup(t), path = process.env.PATH, read = fs.readdirSync, other = join(f.dir, 'other');
+  writeFileSync(join(f.dir, 'first'), '#!/bin/sh\nexit 97\n', { mode: 0o700 }); writeFileSync(other, '#!/bin/sh\nexit 98\n', { mode: 0o700 });
+  const point = target => { unlinkSync(f.provider); symlinkSync(target, f.provider); };
+  point(join(f.dir, 'first'));
+  let swap = false;
+  fs.readdirSync = (dir, ...args) => { if (dir === '/proc' && swap) { swap = false; point(other); } return read(dir, ...args); };
+  syncBuiltinESMExports(); process.env.PATH = f.env.PATH;
+  try {
+    const { configuration_digest: digest } = checkAlternateStart(f.s, f.file);
+    assert.equal(checkAlternateStart(f.s, f.file, digest).configuration_digest, digest);
+    swap = true;
+    assert.throws(() => checkAlternateStart(f.s, f.file, digest), /configuration changed after review/);
+    assert.equal(swap, false, 'the processes were looked through');
+  } finally { fs.readdirSync = read; syncBuiltinESMExports(); process.env.PATH = path; }
 });
 
 const changes = {
