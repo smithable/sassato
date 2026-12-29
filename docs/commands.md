@@ -367,7 +367,8 @@ with the build under test: `migrate` then `doctor` (both exit 0); `context --bri
 wake loop (`findStalls`, which must run) under 1 s; a wake for the role ends within 150 s naming an urgent mail sent to it. The copy holds people's
 words: none of it goes into a repository, CI, a pull request or a reviewer's input. Exit 0 on PASS, 1 on FAIL, 2 on a usage error.
 
-**Compared with the installed build (T6784).** The check ends with `scripts/real-db-compare.mjs`, which can also be run alone
+**Compared with the installed build (T6784).** `scripts/install.sh` runs `scripts/real-db-compare.mjs` on its copy of the live
+database before it switches anything, in a dry run too, and installs nothing when it fails; the check above ends with it as well. It can also be run alone
 (`node scripts/real-db-compare.mjs NEW_BUILD DB [--installed DIR] [--workspace NAME] [--role ROLE]`, about half a minute). Each build
 migrates a copy of its own, then runs `context --brief`, `inbox`, `tasks`, `pick`, `workers`, `supervise status`, a wake's look and the
 supervisor's round, twice each from the same clock; the second run is counted. `scripts/query-count.mjs` counts the SQL statements from outside, so the load of the

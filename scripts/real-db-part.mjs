@@ -11,7 +11,8 @@ if (part === 'look') {
   const { runRound } = await from('supervisor-service.js'), { successorRound } = await from('supervisor-successor.js'), { getSupervisorPolicy } = await from('supervisor-policy.js');
   const s = new Store(db, role); s.use(workspace);
   const controller = getSupervisorPolicy(s)?.controller_role;
-  if (!controller) throw new Error('No supervisor policy'); s.actor = controller;
+  if (!controller) process.exit(3); // no supervisor in this workspace: real-db-compare.mjs's ABSENT
+  s.actor = controller;
   const io = { log: () => {}, locks: [] }, now = Date.now();
   runRound(s, now, io); await successorRound(s, now, io); s.close();
 }

@@ -34,6 +34,7 @@ test('a program under the write lock is a fault only where the installed build h
   const slow = judge('round', ran(10), ran(10, { cpu_ms: 5000 })); assert.deepEqual(slow.fail, []); assert.match(slow.warn[0], /processor time/);
   assert.match(judge('round', ran(10), { exit: 1, why: 'ended with 1' }).fail[0], /ended with 1/);
   assert.match(judge('round', ran(10), undefined).fail[0], /did not run/);
+  assert.deepEqual(judge('round', { exit: 3 }, { exit: 3 }).fail, []); assert.equal(judge('round', ran(10), { exit: 3, why: 'x' }).fail.length, 1);
   const fresh = judge('round', { exit: 1 }, ran(10)); assert.deepEqual(fresh.fail, []); assert.match(fresh.warn[0], /nothing to compare/);
 });
 

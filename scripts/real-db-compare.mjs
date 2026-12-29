@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-export const SHARE = 1.2, AT_LEAST = 20;
+export const SHARE = 1.2, AT_LEAST = 20, ABSENT = 3;
 const here = fileURLToPath(new URL('.', import.meta.url));
 
 /** The lines of real-db-allowed.txt: how many queries a command may ask. */
@@ -28,7 +28,8 @@ export function allowedFrom(text) {
 /** What is said of one command: `fail` holds the reasons it does not pass. */
 export function judge(name, before, after, allowed = {}) {
   const fail = [], warn = [];
-  if (!after || after.exit !== 0) fail.push(after?.why ?? 'did not run in the new build');
+  if (before?.exit === ABSENT && after?.exit === ABSENT) warn.push('not measured: the workspace has no supervisor');
+  else if (!after || after.exit !== 0) fail.push(after?.why ?? 'did not run in the new build');
   else if (!before || before.exit !== 0) warn.push('did not run in the installed build, so there is nothing to compare');
   else {
     const grown = after.queries >= before.queries * SHARE && after.queries - before.queries >= AT_LEAST, let_ = allowed[name];
@@ -93,8 +94,9 @@ async function main(given) {
     const started = performance.now(), source = new DatabaseSync(db, { readOnly: true }), sides = {};
     const workspace = options.workspace ?? 'smithable', ws = source.prepare('SELECT id FROM workspaces WHERE name=?').get(workspace)?.id;
     if (!ws) throw new Error('No such workspace in the database');
-    const role = options.role ?? source.prepare("SELECT role FROM managed_workers WHERE workspace_id=? AND state='running' ORDER BY role LIMIT 1").get(ws)?.role;
-    if (!role) throw new Error('No worker runs: name one with --role');
+    const role = options.role ?? source.prepare("SELECT role FROM managed_workers WHERE workspace_id=? AND state='running' ORDER BY role LIMIT 1").get(ws)?.role
+      ?? source.prepare("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' ORDER BY name LIMIT 1").get(ws)?.name;
+    if (!role) throw new Error('No agent role: name one with --role');
     for (const side of ['installed', 'new']) { sides[side] = join(folder, side); mkdirSync(sides[side], { mode: 0o700 }); }
     const first = join(sides.installed, 'copy.db'), second = join(sides.new, 'copy.db');
     await backup(source, first, { rate: 100_000 }); source.close();
