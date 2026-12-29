@@ -30,6 +30,7 @@ import { preflightGeminiWorker, rehearseGeminiWorkerCompletion } from '../dist/g
 import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completion.js';
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
+import { openReads } from '../dist/supervisor-reads.js';
 import { addTask, noteTask, submitTask } from '../dist/tasks.js';
 
 const linux = { skip: process.platform !== 'linux' };
@@ -176,6 +177,25 @@ test('refuses incompatible task purposes, unassigned reviewers and own work', li
   assert.throws(() => f.preview(reviewer), /leased build assignment/);
   assert.throws(() => f.preview(reviewer, { purpose: 'reviewer' }), /outside the submitted review assignment/);
   assert.throws(() => f.preview(ownWork, { purpose: 'reviewer' }), /cannot review their own work/);
+});
+
+test('refuses a reviewer when the submission does not say whom it asks (T6719)', linux, t => {
+  const f = fixture(t), review = () => f.preview(task, { purpose: 'reviewer' });
+  const submitted = detail => f.s.run("INSERT INTO events(workspace_id,entity,entity_id,action,actor,detail,created_at) VALUES(?,'task',?,'submitted','author',?,?)",
+    f.s.ws, task, detail, new Date().toISOString());
+  let task = f.review();
+  review();
+  // Submitting it again mends it.
+  submitted('{"reviewers":"gemini-worker"}');
+  assert.throws(review, /does not say who is asked/);
+  f.s.actor = 'author';
+  try { submitTask(f.s, task, 'Submitted again', ['gemini-worker']); } finally { f.s.actor = 'human'; }
+  review();
+  for (const detail of ['{"reviewers":', 'null', '[]', '"x"', '{"reviewers":[["gemini-worker"]]}', '{"reviewers":["gemini-worker"],"reviewer_kinds":{}}']) {
+    submitted(detail);
+    assert.deepEqual(openReads(f.s).filter(read => read.task === task).flatMap(read => [...read.named, ...read.kinds]), []);
+    assert.throws(review, /does not say who is asked/, detail);
+  }
 });
 
 test('refuses a stopped worker or a builder with an expired lease', linux, t => {

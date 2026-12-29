@@ -12,6 +12,7 @@ import { familyOf, placementCheck } from './placement.js';
 import { recordedEffort } from './task-effort.js';
 import { idleRequest } from './supervisor-idle.js';
 import { sessionsGone } from './supervisor-sessions.js';
+import { submissionOf } from './submission.js';
 import { aboveNumber } from './workers.js';
 import { underWorkers, workspaceSettings } from './workspace-settings.js';
 
@@ -23,10 +24,8 @@ export interface OpenRead { task: string; row: Row; submission: number; named: s
 export function openReads(s: Store): OpenRead[] {
   const out: OpenRead[] = [];
   for (const row of s.all("SELECT * FROM tasks WHERE workspace_id=? AND status='review' AND reviewed_by IS NULL AND human_only=0", s.ws)) {
-    const e = s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, `T${row.id}`);
-    if (!e) continue;
-    const d = JSON.parse(String(e.detail)), list = (v: unknown): string[] => Array.isArray(v) ? v.map(String) : [];
-    out.push({ task: `T${row.id}`, row, submission: Number(e.id), named: list(d.reviewers), kinds: list(d.reviewer_kinds) });
+    const e = submissionOf(s, `T${row.id}`);
+    if (e) out.push({ task: `T${row.id}`, row, submission: e.id, named: e.reviewers ?? [], kinds: e.reviewer_kinds ?? [] });
   }
   return out.sort((a, b) => a.submission - b.submission);
 }
@@ -51,6 +50,34 @@ export const readOf = (w: Row): (ReadRef & { task: string }) | undefined => {
   return context.read ? { ...context.read, task: context.task_id } : undefined;
 };
 
+/** T6719: the role's session was asked to end and has declared ready: it gives no read any more, and no successor comes. */
+function ending(s: Store, role: string): boolean {
+  const w = live(s, role);
+  return !!w && ['ready', 'retiring'].includes(w.state) && !!idleRequest(s, w);
+}
+/** Nothing says that a session reads; it was started for this submission, or was told that the read is its own. */
+const begun = (s: Store, read: OpenRead, role: string): boolean => {
+  const w = live(s, role);
+  return !!w && readOf(w)?.submission === read.submission || told(s, read, role);
+};
+/** Whom a read of the role goes over to when its session ends. */
+const passesTo = (s: Store, role: string): string | undefined => underWorkers(s, role) ? kindsOf(s, role)[0] : undefined;
+/** The kind asked in place of a role whose session has declared ready to end (tasks.ts, submitTask). */
+export const readsPassTo = (s: Store, role: string): string | undefined => ending(s, role) ? passesTo(s, role) : undefined;
+/**
+ * T6719: the reads asked of the role by name that it has not begun go over to its kind, in the write in which it declares
+ * ready to end. A name that is a slot of no kind keeps its read, and so does one whose kind is asked already, for two reads
+ * asked are two reads given: a start by that name takes it up once the session is gone.
+ */
+export function passOnReads(s: Store, role: string): { task: string; kind: string }[] {
+  const kind = passesTo(s, role);
+  if (!kind) return [];
+  return openReads(s).filter((read) => read.named.includes(role) && !read.kinds.includes(kind) && !begun(s, read, role)).map(({ task, submission }) => {
+    s.event('task', task, 'read-passed-on', { submission, from: role, kind });
+    return { task, kind };
+  });
+}
+
 export interface Reader { role: string; /** started or told for it; gave the task's last verdict; or there with no work */ how: 'its own' | 'last verdict' | 'free' }
 /**
  * The slot a kind's read belongs to, so that no second one is started, woken or heard for it: the one a start is asked for, or
@@ -65,10 +92,10 @@ export function readerOf(s: Store, read: OpenRead, kind: string): Reader | undef
   const free = readers(s, read, kind).find((role) => !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR owner IS NULL AND for_role=?) AND status NOT IN ('done','dropped','blocked') LIMIT 1", s.ws, role, role) && takesNew(s, role) && !reads(role));
   return free === undefined ? undefined : { role: free, how: 'free' };
 }
-/** The slots that are there and may give the read. */
+/** The slots that are there and may give the read. Not one that is asked by name too: two reads asked are two readers (T6719). */
 const readers = (s: Store, read: OpenRead, kind: string): string[] => slotsOf(s, kind).slots.filter((role) => {
   const w = live(s, role), own = w && readOf(w)?.task;
-  return (w || attended(s, role)) && (!own || own === read.task) && mayGive(s, read, role);
+  return !read.named.includes(role) && (w || attended(s, role)) && (!own || own === read.task) && (!ending(s, role) || begun(s, read, role)) && mayGive(s, read, role);
 });
 function chosenReader(s: Store, read: OpenRead, kind: string): Reader | undefined {
   const asked = requests(s, read, undefined, kind).find((e) => pending(s, e));
@@ -118,9 +145,10 @@ const takesNew = (s: Store, role: string): boolean => {
   return !activeStop(s, [role]) && (!w || w.state === 'running' && !idleRequest(s, w) && !(underWorkers(s, role) && aboveNumber(s, role)));
 };
 
-/** The read a live worker under the setting still has to give. It keeps its generation, at number 0 too. */
-export const readHeld = (s: Store, role: string): string | undefined => !underWorkers(s, role) ? undefined
-  : openReads(s).find((read) => read.named.includes(role) ? mayGive(s, read, role) : read.kinds.some((kind) => readerOf(s, read, kind)?.role === role))?.task;
+/** The read a live worker under the setting still has to give. It keeps its generation, at number 0 too. T6719: one that
+ * declares ready to end, or has, is held only by a read it has begun. */
+export const readHeld = (s: Store, role: string, ready = ending(s, role)): string | undefined => !underWorkers(s, role) ? undefined
+  : openReads(s).filter((read) => !ready || begun(s, read, role)).find((read) => read.named.includes(role) ? mayGive(s, read, role) : read.kinds.some((kind) => readerOf(s, read, kind)?.role === role))?.task;
 
 /** For the last guard before a signal (T6690): every read asked for up to this event is judged here, by the rules above and
  * the slots there are, and none is the role's. The guard refuses on a later one that names the role or asks one of these
@@ -161,7 +189,7 @@ export function assertRead(s: Store, role: string, task: string, ref: ReadRef, r
   check(underWorkers(s, role), `A start for a read is only for a name under the workers setting, and ${role} is not`, 4);
   const read = openReads(s).find((r) => r.task === task);
   check(read && read.submission === ref.submission, `${task} is no longer in review at submission E${ref.submission}, or its verdict was given`, 4);
-  check(ref.kind ? read.kinds.includes(ref.kind) && slotOf(s, role, ref.kind) : read.named.includes(role), `The read of ${task} is not asked of ${role}`, 4);
+  check(ref.kind ? read.kinds.includes(ref.kind) && slotOf(s, role, ref.kind) && !read.named.includes(role) : read.named.includes(role), `The read of ${task} is not asked of ${role}`, 4);
   const why = readRefused(s, read, role, runs);
   check(!why, `${role} may not read ${task}: ${why}`, 4);
 }

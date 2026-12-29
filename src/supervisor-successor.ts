@@ -7,7 +7,7 @@ import { verifySupervisedOptions } from './launch.js';
 import { sweepClaims } from './kind-mail.js';
 import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
-import { idleAlreadyAsked, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
+import { idleAlreadyAsked, idleBlocker, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld, hasPendingRetirementHandoff, jobTarget } from './supervisor-retire.js';
 import { placementRound } from './supervisor-placement.js';
 import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, reportWaiting, returnPicked, startNext } from './supervisor-next.js';
@@ -613,7 +613,8 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   const idle = !!idleRequest(s,w);
   // A person may cancel the hand-over at any moment, so it is read again before the signal and in the retirement (T6682).
   let transferring = hasPendingRetirementHandoff(s, w);
-  if (idle) check(idleWorkFinished(s,w), 'Work arrived after the idle handover request', 4);
+  const arrived = idle ? idleBlocker(s, w) : undefined;
+  check(!arrived, `Work arrived after the idle handover request: ${arrived}`, 4);
   const planEffort = () => {
     if (idle || transferring) return undefined;
     const r = roleAtNextStart(s, role);

@@ -6,9 +6,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { observeBusyChecks } from './busy-checks.js';
 import { activeStop } from './control.js';
 import { processIdentity } from './coordination.js';
-import { check } from './errors.js';
+import { AppError, check } from './errors.js';
 import { holdActive } from './install-hold.js';
-import type { Store } from './storage.js';
+import type { Row, Store } from './storage.js';
 import { serviceProcess } from './supervisor-check.js';
 import { acquireSupervisorLock } from './supervisor-locks.js';
 import { positivelyGone } from './supervisor-monitor.js';
@@ -68,31 +68,54 @@ function inventory(s: Store, policy: SupervisorPolicy, groupOfService: string, i
   if (c) check(c.workspace_id === s.ws && c.role === policy.controller_role && c.lock_path === realpathSync(policy.controller_lock) &&
     c.pid && c.process_start && ((proc && c.pid === proc.pid && c.process_start === proc.identity) || io.gone(c.pid,c.process_start)), 'Controller ownership uncertain', 4);
   const workers = s.all('SELECT * FROM managed_workers WHERE workspace_id=? OR controller_id=? ORDER BY role',s.ws,policy.controller_id);
-  check(!workers.length || c && workers.map(w => w.role as string).filter(takesPlace(s)).length <= policy.maximum_workers,'Missing controller or inconsistent capacity',4);
-  return workers.map(w => {
-    check(w.workspace_id === s.ws && w.controller_id === policy.controller_id && policy.worker_roles.includes(w.role),'Unrecognized worker',4);
-    const unit = unitName(w.id,w.generation), state = io.units.show(unit), group = io.units.cgroup(unit);
-    const t = s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid DESC LIMIT 1',w.id,w.generation);
-    check(t && group !== groupOfService,'Missing transition or shared supervisor group',4);
-    if (w.state === 'running') {
-      check(t.state === 'complete' && t.bootstrap_released_at && t.bootstrap_pid === w.pid && t.bootstrap_start === w.process_start &&
-        Number.isSafeInteger(w.pid) && w.pid > 0 && w.process_start, 'Uncertain worker identity',4);
-      // The worker can exit before the operator runs or during the restart.
-      // Its record and reservation stay intact for controller reconciliation.
-      const live = io.identity(w.pid) === w.process_start;
-      check(live ? state.active === 'active' && state.cgroup === group &&
-        io.units.cgroupOf(w.pid) === group && io.units.members(group).includes(w.pid)
-        : io.gone(w.pid,w.process_start) && ['inactive','failed'].includes(state.active) &&
-          state.mainPid === 0 && (state.cgroup === '' || state.cgroup === group) && !io.units.members(group).length,
-      'Running worker identity or separation uncertain',4);
-    } else {
-      const payload = JSON.parse(t.payload);
-      check(w.state === 'blocked' && t.state === 'blocked' && payload.cancelled === true && payload.suspended_from === 'starting' &&
-        !t.launch_token_hash && !t.bootstrap_released_at && !w.pid && !w.process_start && !t.bootstrap_pid && !t.bootstrap_start &&
-        ['inactive','failed'].includes(state.active) && !io.units.members(group).length,
-        'Pending or uncertain worker transition. Leave it reserved and reconcile before restart',4);
-    }
-    return [w.id,w.generation,w.state,w.pid,w.process_start,w.checkout_id,t.id,t.state];
+  settledCapacity(s, policy, !!c, workers);
+  return workers.map(w => settledWorker(s, policy, groupOfService, io, w));
+}
+
+function settledCapacity(s: Store, policy: SupervisorPolicy, controller: boolean, workers: Row[]): void {
+  check(!workers.length || controller && workers.map(w => w.role as string).filter(takesPlace(s)).length <= policy.maximum_workers,'Missing controller or inconsistent capacity',4);
+}
+
+/** The worker as the restart keeps it, or a refusal that names it (T6716). */
+function settledWorker(s: Store, policy: SupervisorPolicy, groupOfService: string, io: Pick<InstallHost, 'units' | 'identity' | 'gone'>, w: Row) {
+  const who = `${w.role} generation ${w.generation} (${w.state})`;
+  check(w.workspace_id === s.ws && w.controller_id === policy.controller_id && policy.worker_roles.includes(w.role),`${who}: Unrecognized worker`,4);
+  const unit = unitName(w.id,w.generation), state = io.units.show(unit), group = io.units.cgroup(unit);
+  const t = s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid DESC LIMIT 1',w.id,w.generation);
+  check(t && group !== groupOfService,`${who}: Missing transition or shared supervisor group`,4);
+  if (w.state === 'running') {
+    check(t.state === 'complete' && t.bootstrap_released_at && t.bootstrap_pid === w.pid && t.bootstrap_start === w.process_start &&
+      Number.isSafeInteger(w.pid) && w.pid > 0 && w.process_start, `${who}: Uncertain worker identity`,4);
+    // The worker can exit before the operator runs or during the restart.
+    // Its record and reservation stay intact for controller reconciliation.
+    const live = io.identity(w.pid) === w.process_start;
+    check(live ? state.active === 'active' && state.cgroup === group &&
+      io.units.cgroupOf(w.pid) === group && io.units.members(group).includes(w.pid)
+      : io.gone(w.pid,w.process_start) && ['inactive','failed'].includes(state.active) &&
+        state.mainPid === 0 && (state.cgroup === '' || state.cgroup === group) && !io.units.members(group).length,
+    `${who}: Running worker identity or separation uncertain`,4);
+  } else {
+    const payload = JSON.parse(t.payload);
+    check(w.state === 'blocked' && t.state === 'blocked' && payload.cancelled === true && payload.suspended_from === 'starting' &&
+      !t.launch_token_hash && !t.bootstrap_released_at && !w.pid && !w.process_start && !t.bootstrap_pid && !t.bootstrap_start &&
+      ['inactive','failed'].includes(state.active) && !io.units.members(group).length,
+      `${who}${w.pid && !io.gone(w.pid, w.process_start) ? `, its program ${w.pid} not known to be gone` : ''}: Pending or uncertain worker transition. Leave it reserved and reconcile before restart`,4);
+  }
+  return [w.id,w.generation,w.state,w.pid,w.process_start,w.checkout_id,t.id,t.state];
+}
+
+/** What would refuse the supervisor's restart after an install, worker by worker: asked before anything is changed (T6716). */
+export function restartBlockers(s: Store, io: Pick<InstallHost, 'units' | 'identity' | 'gone'> = operator): string[] {
+  const policy = getSupervisorPolicy(s);
+  if (!policy) return [];
+  const group = io.units.cgroup(supervisorUnit);
+  const refused = (ask: () => unknown): string[] => {
+    try { ask(); return []; } catch (error) { if (error instanceof AppError) return [error.message]; throw error; }
+  };
+  return s.snapshot(() => {
+    const workers = s.all('SELECT * FROM managed_workers WHERE workspace_id=? OR controller_id=? ORDER BY role', s.ws, policy.controller_id);
+    const controller = !!s.get('SELECT 1 FROM managed_controllers WHERE id=?', policy.controller_id);
+    return [...refused(() => settledCapacity(s, policy, controller, workers)), ...workers.flatMap(w => refused(() => settledWorker(s, policy, group, io, w)))];
   });
 }
 

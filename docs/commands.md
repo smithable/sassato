@@ -59,6 +59,9 @@ See [Delayed starts after an install](supervisor.md#start-at-service-start-and-t
 `last_start_outcome` with the outcome, time and any refusal reason. A missed ping,
 stale checkpoint or missing waiter never authorizes termination or replacement.
 
+`supervise restart-check` names the workers that would refuse the supervisor's restart
+after an install, and then exits 4. Any role can run it; it only reads.
+
 `supervise check ROLE [--task T] [--checkout ID]` lists the conditions for a
 first start and gives a fix for each unmet condition. Any role can run it. It
 uses the role's single owned candidate task and its registered working directory
@@ -654,7 +657,7 @@ The checks, the snapshots they read and the clause's keys are in [placement.md](
 | `add TITLE --for 'NAME-*'` | Work any fresh slot of the kind may take; no owner, not human-only or spare |
 | `kinds 'NAME-*'` | The kind's slots, the roles left out and why, and the fresh slots; writes nothing |
 | `handoff T1 'NAME-*' REASON` | Gives the work back to the kind: no owner, open or blocked |
-| `submit T1 SUMMARY --reviewer 'NAME-*'` | One read by any slot of the kind, counted once per submission |
+| `submit T1 SUMMARY --reviewer 'NAME-*'` | One read by any slot of the kind, counted once per submission. `NAME-1` whose session has declared ready to end is read as `NAME-*`, and the command says so (T6719) |
 | `--context TEXT` on `add`, `update`, `handoff`, `submit` | Why a named slot and not its kind (15 characters or more), kept in the event |
 | `workspace set --named-roles ROLE,ROLE\|none` / `--slot-context warn\|refuse` | Roles kept out of every kind; whether naming a slot without `--context` warns or refuses an agent |
 
@@ -1106,6 +1109,8 @@ action.
 A database copy preserves the audit and its grants cannot execute from the copy. If the launcher died without a
 recorded outcome, the human checks the actual result, releases any abandoned launch lock or claim through the
 existing recovery procedure, and records the verified outcome with `grant reconcile G1 GU1 failed` or `succeeded`.
+Reconciliation requires evidence that the launcher and any recorded installer have exited or their process IDs
+have been reused. If either process cannot be identified and its exit is uncertain, the use stays reserved.
 The original one-shot approval commands continue to use their existing references and checks.
 
 ## Offline alternate-provider admission
@@ -1122,6 +1127,8 @@ The check acquires and releases the trusted role launch lock. It refuses STOP, a
 hold, another reservation, an open waiter enrollment, or live or uncertain local session
 evidence. The raw-process check observes the registered checkout on the local machine.
 Direct starts outside the trusted lock are outside its synchronization guarantee. The
+slow observations hold no database lock: afterwards every condition is checked again, and
+a role, checkout or launch lock that changed meanwhile refuses the check. The
 command starts no provider or watcher and records no launch request. The digest is
 review evidence and grants no activation authority.
 

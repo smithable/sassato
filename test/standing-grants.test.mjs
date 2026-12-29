@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { backup } from 'node:sqlite';
+import { dirname, join, resolve } from 'node:path';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { initWorkspace } from '../dist/admin.js';
 import { registerCheckout } from '../dist/checkouts.js';
+import { processIdentity } from '../dist/coordination.js';
 import { requestStop } from '../dist/control.js';
 import { SCHEMA_VERSION, Store } from '../dist/storage.js';
 import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
-import { checkRunningStandingUse, checkStandingGrant, endStandingGrantBeta, finishStandingUse, issueStandingGrant, previewStandingGrant, recordStandingRefusal, reserveStandingUse, revokeStandingGrant, showStandingGrant, startStandingUse } from '../dist/standing-grants.js';
+import { checkRunningStandingUse, checkStandingGrant, endStandingGrantBeta, finishStandingUse, issueStandingGrant, previewStandingGrant, reconcileStandingUse, recordStandingRefusal, reserveStandingUse, revokeStandingGrant, showStandingGrant, startStandingUse } from '../dist/standing-grants.js';
 import { authorizeStandingInstallSwitch, installReplayConfiguration, recordInstallReview, runStandingInstall, verifyReviewedMerge } from '../dist/standing-install.js';
 import { stripStandingGrantsSql } from './fixtures/team.mjs';
 import { fixtureCredentials, managedEffort } from './fixtures/managed-effort.mjs';
@@ -361,12 +363,95 @@ function installFixture(t) {
   return { ...f, baseline, evidence, request, observations, grant };
 }
 
+/** An installed package with the files a build is read from. */
+function installedPackage(f, build) {
+  const path = join(dirname(f.s.path), 'package');
+  mkdirSync(join(path, 'dist'), { recursive: true });
+  writeFileSync(join(path, 'INSTALLED_COMMIT'), build.commit);
+  writeFileSync(join(path, 'INSTALLED_COORDINATION'), build.coordination);
+  writeFileSync(join(path, 'dist/build-info.json'), JSON.stringify({ build: build.build }));
+  return path;
+}
+
 async function asRelay(s, action) {
   const prior = process.env.SASSATO_ROLE;
   process.env.SASSATO_ROLE='hassist'; s.relay='hassist';
   try { return await action(); }
   finally { s.relay=null; if(prior===undefined)delete process.env.SASSATO_ROLE;else process.env.SASSATO_ROLE=prior; }
 }
+
+for (const live of ['launcher', 'installer']) test(`reconciliation requires positive exit evidence for the ${live}`, linux, t => {
+  const f = installFixture(t), { s, grant, baseline, request } = f, path = installedPackage(f, baseline);
+  const identity = processIdentity(process.pid);
+  assert.ok(identity);
+  // The installer case must get past the launcher check even when /proc is unreadable.
+  const launcher = live === 'launcher' ? { pid: process.pid, stdout: identity } :
+    spawnSync(process.execPath, ['--input-type=module', '-e',
+      "import { processIdentity } from './dist/coordination.js'; process.stdout.write(processIdentity(process.pid))"],
+    { encoding: 'utf8' });
+  assert.ok(launcher.stdout);
+  const use = s.run(`INSERT INTO standing_grant_uses(grant_id,action_index,request_digest,pid,process_identity,reserved_at)
+    VALUES(?,0,?,?,?,?)`, Number(grant.slice(1)), request.commit, launcher.pid,
+    launcher.stdout, new Date().toISOString()).lastInsertRowid;
+  s.run(`INSERT INTO standing_install_uses(use_id,receipt,checkout,merge_commit,ci_run,child_pid,child_identity)
+    VALUES(?,?,?,?,?,?,?)`, use, Number(request.receipt.slice(2)), request.checkout, request.commit, request.ciRun,
+    live === 'installer' ? process.pid : null, live === 'installer' ? identity : null);
+  const reconcile = () => reconcileStandingUse(s, grant, 'GU' + use, 'failed', () => path);
+  const reason = live === 'launcher' ? /Standing grant use/ : /installer/;
+  assert.throws(reconcile, reason);
+  const read = fs.readFileSync;
+  const stat = `/proc/${process.pid}/stat`;
+  try {
+    for (const blocked of [stat, '/proc/sys/kernel/random/boot_id']) {
+      fs.readFileSync = (path, ...args) => {
+        if (path === blocked) throw Object.assign(new Error('unreadable'), { code: 'EACCES' });
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports();
+      assert.equal(processIdentity(process.pid), null);
+      assert.throws(reconcile, reason);
+      assert.equal(s.get('SELECT finished_at FROM standing_grant_uses WHERE id=?', use).finished_at, null);
+    }
+    // A readable, different start time proves the recorded process is gone.
+    fs.readFileSync = (path, ...args) => {
+      if (path === stat) return `${process.pid} (fixture) S ${'0 '.repeat(18)}999999999999`;
+      return read(path, ...args);
+    };
+    syncBuiltinESMExports();
+    assert.equal(reconcile().uses[0].outcome, 'failed');
+  } finally { fs.readFileSync = read; syncBuiltinESMExports(); }
+});
+
+test('reconciliation asks npm without the writer lock, and checks everything again after it (T6683)', linux, t => {
+  const f = installFixture(t), { s, grant, baseline, request } = f, path = installedPackage(f, baseline);
+  const over = spawnSync(process.execPath, ['--input-type=module', '-e',
+    "import { processIdentity } from './dist/coordination.js'; process.stdout.write(processIdentity(process.pid))"], { encoding: 'utf8' });
+  let use;
+  const reserve = () => {
+    use = Number(s.run(`INSERT INTO standing_grant_uses(grant_id,action_index,request_digest,pid,process_identity,reserved_at)
+      VALUES(?,0,?,?,?,?)`, Number(grant.slice(1)), request.commit, over.pid, over.stdout, new Date().toISOString()).lastInsertRowid);
+    s.run('INSERT INTO standing_install_uses(use_id,receipt,checkout,merge_commit,ci_run) VALUES(?,?,?,?,?)',
+      use, Number(request.receipt.slice(2)), request.checkout, request.commit, request.ciRun);
+  };
+  reserve();
+  const other = new DatabaseSync(s.path, { timeout: 0 });
+  t.after(() => other.close());
+  let asked = 0;
+  const reconcile = (meanwhile = () => {}, outcome = 'failed') => reconcileStandingUse(s, grant, 'GU' + use, outcome, () => {
+    asked++; other.exec('BEGIN IMMEDIATE'); meanwhile(); other.exec('COMMIT'); return path;
+  });
+  const open = () => assert.equal(s.get('SELECT finished_at FROM standing_grant_uses WHERE id=?', use).finished_at, null);
+  assert.throws(() => reconcile(undefined, 'succeeded'), /never started/);
+  assert.equal(asked, 0, 'npm is not asked for an outcome the store refuses');
+  assert.throws(() => reconcile(() => installedPackage(f, { ...baseline, build: 'f'.repeat(16) })), /do not match the reconciled outcome/); open();
+  assert.throws(() => reconcile(() => installedPackage(f, { ...baseline, coordination: '0'.repeat(64) })), /not the installed Sassato coordination database/); open();
+  installedPackage(f, baseline);
+  assert.equal(reconcile().uses[0].outcome, 'failed');
+  assert.throws(() => reconcile(), /missing, finished/);
+  reserve();
+  assert.throws(() => reconcile(() => other.prepare('UPDATE standing_install_uses SET child_pid=?,child_identity=? WHERE use_id=?')
+    .run(process.pid, processIdentity(process.pid), use)), /installer is still running/); open();
+});
 
 test('reviewed install checks green exact CI and the tree, and rechecks at the inert switch', linux, async t => {
   const f=installFixture(t), { s, request, observations, grant, baseline }=f;
