@@ -361,6 +361,9 @@ test('two commands on one role are told apart by their place in the question, wi
   const warnings = ok(answering(f, h, entry, 'the first', both[0])).warnings.join();
   assert.match(warnings, /\(command 2 of 2, role set worker\)/);
   assert.doesNotMatch(warnings, /high|first-model/);
+  // Another program with the same words is not taken for it.
+  const other = ask(f, 'And these?', [`echo ${both[1].replace(/^sassato /, '')}`, ...both].join('\n')), yes = f.said({ words: 'the first again' });
+  assert.match(ok(answering(f, other, yes, 'the first again', both[0])).warnings.join(), /\(command 3 of 3, role set worker\)/);
 });
 
 test('an answer approves some of several commands, and a failed one may be tried again (T3751)', t => {

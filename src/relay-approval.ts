@@ -79,17 +79,20 @@ function meaning(argv: string[], read: ReadArgv): string | null {
   } catch { return null; }
 }
 
-/** The sassato commands in a text, each with what it does. One for another database or workspace is not one of them. */
-function sassatoCommands(s: Store, source: string, read: ReadArgv, origin: string): Map<string | null, string[]> {
+/** The sassato commands in a text, each with what it does. One for another database or workspace is not one of them.
+ * `places` is given each one's place among the text's commands, counted from 1. */
+function sassatoCommands(s: Store, source: string, read: ReadArgv, origin: string, places?: Map<string, number>): Map<string | null, string[]> {
   const here = s.get('SELECT name FROM workspaces WHERE id=?', s.ws)!.name, found = new Map<string | null, string[]>();
   // Non-command text in a question grants nothing. Every part of --approves
   // must be readable, including a shell expression next to a valid command.
-  for (const [program, ...argv] of shellCommands(source, () => found.set(null, []))) {
+  for (const [at, [program, ...argv]] of shellCommands(source, () => found.set(null, [])).entries()) {
     if (program !== 'sas' && program !== 'sassato') { found.set(null, argv); continue; }
     const does = meaning(argv, read);
     check(does !== null, `This build cannot read a Sassato command ${origin}. Check command and flag support before recording approval.`, 4);
     const v = read(argv).v;
-    found.set(v.db === undefined && (v.workspace === undefined || v.workspace === here) ? does : null, argv);
+    const key = v.db === undefined && (v.workspace === undefined || v.workspace === here) ? does : null;
+    if (key !== null) places?.set(key, at + 1);
+    found.set(key, argv);
   }
   return found;
 }
@@ -129,9 +132,9 @@ export function unapprovedCommands(s: Store, question: string, approves: string 
   try {
     const given = approves === undefined ? new Map() : sassatoCommands(s, approves, read, 'given with --approves');
     // Its place among the question's commands, as two that differ only in a value read the same without it.
-    const all = shellCommands(asked.command);
-    const left = [...sassatoCommands(s, asked.command, read, `recorded on ${question}`)].filter(([does]) => does !== null && !given.has(does))
-      .map(([does, argv]) => `command ${all.findIndex(([, ...other]) => meaning(other, read) === does) + 1} of ${all.length}, ${argv.slice(0, 3).join(' ')}`);
+    const places = new Map<string, number>(), total = shellCommands(asked.command).length;
+    const left = [...sassatoCommands(s, asked.command, read, `recorded on ${question}`, places)].filter(([does]) => does !== null && !given.has(does))
+      .map(([does, argv]) => `command ${places.get(does!)} of ${total}, ${argv.slice(0, 3).join(' ')}`);
     return left.length ? [`${question} named ${left.length === 1 ? 'a command' : `${left.length} commands`} this answer does not approve (${left.join('; ')}). It cannot be added now. For a yes, give --approves for each as the answer is recorded.`] : [];
   } catch { return []; }
 }
