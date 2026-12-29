@@ -10,11 +10,13 @@ import { send } from './coordination.js';
 import { isOwnedUnblockedOpenTask } from './checkouts.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { askStart, noPlace, openStart, startable, type Asked } from './supervisor-start.js';
+import { settleReassign } from './reassign.js';
 import { change, pendingHandoff } from './tasks.js';
 import { readyEvent } from './supervisor-idle.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck, roleClasses, startsAboveTier } from './placement.js';
 import { isModelTier } from './model-needs.js';
+import { mustOf } from './task-levels.js';
 import { coordinators, nudgeChain, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 /** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
@@ -40,14 +42,14 @@ function free(s: Store, role: string, room: Room, starting = false): { lines: Pi
   const fits = (row: Row) => (!row.for_kind || slotOf(s, role, row.for_kind)) &&
     !placementCheck(s, { act: 'take', role, task: row, starting }).some((f) => f.level === 'refuse');
   // Another role's task is not this one's to take, so it takes no heavy place here either.
-  const fitting = (needs: string[]) => {
-    const got = pick(s, { ...room, slots: 1000, needs, fits: (row, holder) => !holder && fits(row) });
+  const fitting = (needs: string[], only?: string) => {
+    const got = pick(s, { ...room, slots: 1000, needs, fits: (row, holder) => !holder && (!only || row.needs === only) && fits(row) });
     return { lines: got.picked, reason: got.reason ?? 'no open task fits' };
   };
   const all = fitting(roleClasses(s, role, starting));
   if (!starting || !all.lines[0] || !startsAboveTier(s, role, s.task(all.lines[0].task))) return all;
   // Asked for alone: the pick shows one heavy task, and the tier-2 one may have hidden it.
-  const top = fitting(['tier-1']);
+  const top = fitting(['tier-1'], 'tier-1');
   return top.lines.length ? top : all;
 }
 
@@ -165,7 +167,7 @@ export function assertFinishStart(s: Store, role: string, asked: Finish): void {
   if (!asked.picked) return;
   const r = s.role(role), needs = s.task(asked.task).needs ?? 'opus';
   check(r.provider === asked.provider && r.model === asked.model, `${asked.task} was picked for ${asked.provider} ${asked.model}, and ${role} is now ${r.provider} ${r.model}`, 4);
-  check(roleClasses(s, role, true).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
+  check(!!mustOf(s.task(asked.task)) || roleClasses(s, role, true).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
   if (isModelTier(needs)) {
     const refusal = placementCheck(s, { act: 'take', role, task: s.task(asked.task), starting: true }).find(f => f.level === 'refuse');
     check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
@@ -181,6 +183,7 @@ export function returnPicked(s: Store, role: string, asked: Finish, reason: stri
   // Handed or directed by anyone since, to this role too, it is their assignment and stays.
   if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>?
     AND (json_type(detail,'$.after.owner') IS NOT NULL OR json_type(detail,'$.after.for_role') IS NOT NULL) LIMIT 1`, s.ws, asked.task, asked.id)) return;
+  if (settleReassign(s, row, { note: `The supervisor's start of ${role} was refused: ${reason}` })) return;
   change(s, row, { owner: null, for_role: null }, 'released', { note: `The supervisor's start of ${role} was refused, so the task is free again: ${reason}` });
 }
 

@@ -69,6 +69,8 @@ no session starts only when the model has a free place, and waits with the reaso
 1. Its tier gives the models that may do it. An exception rule (below) may narrow them.
 2. Of those, the first entry in the setting's order whose count is below its number, and for which the
    checks of a first start pass (STOP, holds, provider limit, memory, load), gets a fresh start.
+   For a task with a SHOULD (T6781) its model's entry is asked first, whatever the order, and then the others that
+   meet the MUST. When another entry is chosen the task keeps the reason the SHOULD was left.
 3. If none does, the task waits. `sassato workers` and `pick` say why, per model:
    `tier-2: claude-opus-5-6 4 of 4, sol reviews only`.
 
@@ -88,7 +90,7 @@ two tasks on the same files. Nothing else hangs on it.
   for tier-1 work and at high for a critical read. A fresh Opus generation starts at medium for
   tier-2 work unless the task sets its own effort. A live Opus 5.6 generation counts as tier-1
   when its recorded launch effort is high. It can take tier-2 work when no eligible tier-1 task
-  is ready. Fable takes only untiered business or whole-setup architecture work named for it
+  is ready. Fable takes only business or whole-setup architecture work, untiered or within a MUST it meets, named for it
   by a human or the orchestrator. Fable cannot review work or advise another model.
 - No name is created by the supervisor. A human adds names (`supervise add-roles`), as today. When
   every name of a family is in use the task waits and says so.

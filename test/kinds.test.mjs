@@ -138,9 +138,9 @@ test('handoff to a kind gives the task back to it; a named handoff or retarget c
   // A coordinator retargets open, unowned kind work; naming a slot clears the kind.
   as(s, 'human', () => setWorkspaceSettings(s, { orchestrator: 'astra-2' }));
   const open = kindTask(s);
-  const named = as(s, 'astra-2', () => updateTask(s, open.id, { version: open.version, forRole: 'opus-3', context: 'opus-3 holds the review of the same files' }));
+  const named = as(s, 'astra-2', () => updateTask(s, open.id, { version: open.version, forRole: 'opus-3', context: 'opus-3 holds the review of the same files', placementReason: 'The files are read there already' }));
   assert.deepEqual([named.for_role, named.for_kind], ['opus-3', null]);
-  const again = as(s, 'astra-2', () => updateTask(s, open.id, { version: named.version, forRole: 'opus-*' }));
+  const again = as(s, 'astra-2', () => updateTask(s, open.id, { version: named.version, forRole: 'opus-*', placementReason: 'The files are read there already' }));
   assert.deepEqual([again.for_role, again.for_kind], [null, 'opus-*']);
 });
 

@@ -78,11 +78,15 @@ With an explicit cross-provider `--needs` tier, `pick` and the supervisor use th
 | `tier-2` | Sol, Opus (medium by default) or Gemini Neon (`gemini-4-neon`) |
 | `tier-3` | Terra, Sonnet with an Opus advisor, or Gemini Helium (`gemini-helium`) |
 
+A task may carry a MUST (lowest tier and effort) and a SHOULD (preferred model and effort) in place of a tier
+alone: [reassigning a task](commands.md#reassigning-a-task-t6781). The rule `must` then refuses, at take and route, a
+session below the MUST, and `should` warns when a session takes a task whose SHOULD is another model.
+
 A fresh Opus 5.6 start on tier-1 work uses high effort. A fresh Opus start on tier-2 work uses
 medium unless the task sets its own effort. For a live Opus generation, only recorded high effort
 on Opus 5.6 qualifies for tier-1. It can take tier-2 work when it has no eligible ready tier-1 task.
 
-Fable takes named, untiered work in the architecture and business scopes. Fable cannot review work or
+Fable takes named work in the architecture and business scopes, untiered or with a MUST that it meets. Fable cannot review work or
 advise another model. Critical and Sassato reviews require recorded high effort for Astra
 or recorded high or xhigh effort for Opus 5.6. An Opus reviewer cannot review work from the Opus family at any effort.
 

@@ -10,6 +10,7 @@ import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleBlocker, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld, hasPendingRetirementHandoff, jobTarget } from './supervisor-retire.js';
 import { placementRound } from './supervisor-placement.js';
+import { assertStays, reassignRound } from './reassign.js';
 import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, reportWaiting, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
@@ -520,7 +521,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     const restartProvider = asked.provider ?? 'codex';
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     assertFinishStart(s, role, asked);
-    assertBySetting(s, role, asked);
+    assertBySetting(s, role, asked); assertStays(s, asked);
     assertRunsOn(s, role, asked);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
@@ -550,7 +551,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
         verifyReservations(s, role, asked, io, confirmed);
         check(openStart(s, role)?.id === asked.id, 'The request was cancelled or refused while the start was made', 4);
         assertFinishStart(s, role, asked);
-        assertBySetting(s, role, asked);
+        assertBySetting(s, role, asked); assertStays(s, asked);
         assertRunsOn(s, role, asked);
       };
     });
@@ -973,6 +974,8 @@ async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
   // kind; a role in recovery keeps its own.
   try { for (const c of s.tx(() => sweepClaims(s, { supervisor: true, keep: pendingRecovery }))) io.log({ event: 'kind-mail', step: 'released', message: `M${c.message_id}`, role: c.role, reason: c.release_reason }); }
   catch (error) { io.log({ event: 'kind-mail', step: 'released', error: String((error as Error).message ?? error).slice(0, 500) }); }
+  // T6781: before anything is placed, so that a task whose holder is gone is placed where it was given.
+  reassignRound(s, io.log);
   // T4227: ready work is placed before any role is looked at, so a worker given work this round is not asked to finish.
   try { placementRound(s, { log: io.log, room: io.room, now, recovering: pendingRecovery }); }
   catch (error) { io.log({ event: 'placement', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }

@@ -7,7 +7,8 @@ import { coordinators, takesOpenWork, workspaceSettings } from './workspace-sett
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
 import { classesFor, roleClasses, roleRuns, newWorkerKinds, placementCheck, type Finding } from './placement.js';
-import { isFableScope, isModelTier, isUiSpecialistWork } from './model-needs.js';
+import { isFableScope, isModelTier, isUiSpecialistWork, MODEL_TIERS } from './model-needs.js';
+import { mustOf } from './task-levels.js';
 import { settingRefusal, wouldDecide } from './workers.js';
 import { delayText, type TaskDelay } from './task-readiness.js';
 import { now } from './errors.js';
@@ -68,7 +69,8 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
   const heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1");
   const { rows: all, barred, deferred } = readyRows(s, { heavyRunning, high });
   const eligible = (role: string) => !barred.includes(role);
-  const fitsClass = (row: Row) => !options.needs || options.needs.includes(row.needs ?? 'opus');
+  // T6781: a MUST is the least that may do the task, so a higher tier may too; the placement check asks for the effort.
+  const fitsClass = (row: Row) => !options.needs || options.needs.includes(row.needs ?? 'opus') || !!mustOf(row) && options.needs.some(n => isModelTier(n) && MODEL_TIERS.indexOf(n) < MODEL_TIERS.indexOf(row.needs));
   const rows = all.filter(fitsClass);
   const delays = deferred.filter(fitsClass).slice(0, 3).map(row => ({ task: `T${row.id}`, not_before: row.not_before }));
   const resultBase = { ...base, ...(delays.length ? { deferred: delays } : {}) };

@@ -17,6 +17,7 @@ import { blockedRole, scanScope, scopeMarker } from './supervisor-successor.js';
 import { FIXTURE, SUPERVISED } from './supervisor-kind.js';
 import { applyNext, type Applied } from './role-next.js';
 import { applyNamedHandoff, pendingBoundHandoffEvents } from './tasks.js';
+import { pendingReassign, settleReassign } from './reassign.js';
 import { startedElsewhere, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 
 /** Linux reports process start times to user space in hundredths of a second. */
@@ -78,13 +79,28 @@ export interface RetiredHandoff { task: string; to: string }
 
 export function hasPendingRetirementHandoff(s: Store, worker: Row): boolean {
   const context = JSON.parse(worker.context);
-  return context.evidence_kind === SUPERVISED && pendingBoundHandoffEvents(s, context.task_id).length > 0;
+  return context.evidence_kind === SUPERVISED && (pendingBoundHandoffEvents(s, context.task_id).length > 0 || !!reassigned(s, worker, context.task_id));
+}
+
+/** T6781: the reassignment of the generation's own task, which takes effect when it is retired. */
+function reassigned(s: Store, worker: Row, task: string): ReturnType<typeof pendingReassign> {
+  const row = s.get('SELECT * FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(task).replace(/^T/, '')));
+  return row?.owner === worker.role ? pendingReassign(s, row!) : undefined;
 }
 
 // Called only inside the retirement transaction after the exact generation is proven gone.
 function finalizeRetirementHandoff(s: Store, worker: Row): RetiredHandoff | undefined {
   const context = JSON.parse(worker.context), task = context.task_id;
   if (context.evidence_kind !== SUPERVISED) return;
+  const asked = reassigned(s, worker, task);
+  if (asked) {
+    check(!activeStop(s, [worker.role, s.requireActor()]), 'A STOP came while the generation was looked at', 4);
+    // This generation's own brief, written with its ready: an earlier one's on the same checkout is no hand-over of this one.
+    const open = pendingBoundHandoffEvents(s, task), brief = s.get('SELECT brief_id id FROM managed_transitions WHERE worker_id=? AND generation=? AND idempotency_key=?', worker.id, worker.generation, `ready-${worker.generation}`);
+    const after = settleReassign(s, s.task(task), { retired_generation: worker.generation, worker_id: worker.id, note: brief?.id ? `Handed over by ${worker.role} in brief ${brief.id}` : `${worker.role}'s session is gone without a hand-over` })!;
+    for (const prior of open) s.event('task-handoff', task, 'superseded', { pending_event: `E${prior.id}`, superseded_by: `E${asked.event}` });
+    return { task, to: after.for_role ?? after.for_kind ?? 'any worker' };
+  }
   const [pending, ...earlier] = pendingBoundHandoffEvents(s, task);
   if (!pending) return;
   check(!activeStop(s, [worker.role, s.requireActor()]), 'A STOP came while the generation was looked at', 4);

@@ -6,9 +6,11 @@ import type { Row, Store } from './storage.js';
 import { check } from './errors.js';
 import { isAstra, isOpus56, isUiSpecialistWork } from './model-needs.js';
 import { PROVIDER_EFFORTS } from './role-options.js';
+import { effortRank, leastEffort, mustOf } from './task-levels.js';
+import { familyOf } from './placement.js';
+import { roleAdvisor, workspaceSettings } from './workspace-settings.js';
 
-const RANK = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-const FLOOR = RANK.indexOf('medium');
+const FLOOR = effortRank('medium');
 
 export interface StartEffort { effort: string | null; source: string }
 
@@ -16,17 +18,24 @@ export const isCritical = (row: Row): boolean => Number(row.critical) === 1 || r
 
 /** The effort for a start of `role` on `task` (the task it holds at that moment), and where it came from. */
 export function startEffort(s: Store, role: string, task: string | null | undefined, r = s.role(role), read = false): StartEffort {
-  return effortForTask(task ? s.task(task) : undefined, r, read);
+  return effortForTask(task ? s.task(task) : undefined, { advisor: roleAdvisor(workspaceSettings(s), role), ...r }, read);
 }
 
 export function effortForTask(t: Row | undefined, r: Row, read = false): StartEffort {
   const own: string | null = r.reasoning_effort ?? null;
   const wanted: string | null = t?.effort ?? null, id = t ? `T${t.id}` : '';
   const opus = r.provider === 'claude' && /^(?:claude-)?opus(?:-|$)/.test(r.model ?? '');
+  const must = t && !read ? mustOf(t) : undefined;
   if (read && t && isCritical(t) && r.provider === 'codex' && isAstra(r.model))
     return { effort: 'high', source: 'critical Astra review' };
   if (t && !read && opus && isOpus56(r.model) && isUiSpecialistWork(t.ui, t.work_type))
     return { effort: 'high', source: 'Opus UI specialist' };
+  // T6781: a marked task starts at its SHOULD's effort, or the role's, raised to the least at which this model meets the MUST.
+  if (must) {
+    const least = leastEffort({ provider: r.provider ?? null, family: familyOf(r.model), advisor: familyOf(r.advisor), model: r.model ?? null }, must) ?? must.effort;
+    const known = PROVIDER_EFFORTS[r.provider as string] ?? [], asked = wanted ?? own;
+    return asked && known.includes(asked) && effortRank(asked) >= effortRank(least) ? { effort: asked, source: wanted ? `${id}'s SHOULD` : 'role' } : { effort: least, source: `${id}'s MUST` };
+  }
   if (opus && isOpus56(r.model) && (read ? t && isCritical(t) : t?.needs === 'tier-1'))
     return { effort: read && own === 'xhigh' ? 'xhigh' : 'high', source: read ? 'critical Opus review' : 'Opus tier-1' };
   const opusTier2 = opus && !read && t?.needs === 'tier-2';
@@ -34,8 +43,21 @@ export function effortForTask(t: Row | undefined, r: Row, read = false): StartEf
   if (!wanted) return own ? { effort: own, source: 'role' } : { effort: null, source: 'none' };
   const known = PROVIDER_EFFORTS[r.provider as string] ?? [];
   check(known.includes(wanted), `${id}'s effort ${wanted} is not one ${r.provider ?? 'this provider'} knows (${known.join(', ') || 'none'}): nothing was started; set the task's effort again (sassato update ${id} --effort LEVEL)`, 4);
-  if (opusTier2 || RANK.indexOf(wanted) >= FLOOR) return { effort: wanted, source: `task ${id}` };
+  if (opusTier2 || effortRank(wanted) >= FLOOR) return { effort: wanted, source: `task ${id}` };
   return { effort: own, source: own ? `role (${id}'s ${wanted} is below medium)` : `none (${id}'s ${wanted} is below medium)` };
+}
+
+/**
+ * T6781: the effort a model prefers for the task, and the lowest that usage may bring it down to; undefined when the model
+ * meets the task's MUST at no effort. The one answer for a start, a change of a running session and an estimate.
+ */
+export function effortRange(t: Row, r: Row): { lowest: string; preferred: string } | undefined {
+  const must = mustOf(t), { effort, source } = effortForTask(t, r), preferred = effort ?? 'medium';
+  if (!must) return { preferred, lowest: t.needs !== 'tier-1' && /^(?:role|none)\b/.test(source) && effortRank(preferred) > FLOOR ? 'medium' : preferred };
+  const least = leastEffort({ provider: r.provider ?? null, family: familyOf(r.model), advisor: familyOf(r.advisor), model: r.model ?? null }, must);
+  if (!least) return undefined;
+  // UI drafts and final looks are done at high, whatever the MUST allows.
+  return { preferred, lowest: source === 'Opus UI specialist' ? preferred : least };
 }
 
 /** The arguments with `effort` in the provider's own form, in place of the role's; null leaves them as they were. */
@@ -70,7 +92,8 @@ export function launchEffort(s: Store, role: string, generation: { worker_id: st
   if (t && read && isCritical(t) && r.provider === 'codex' && isAstra(r.model)) {
     check(kept?.effort === 'high', 'No recorded high launch effort for the critical Astra reviewer', 4);
   } else if (t && r.provider === 'claude' && isOpus56(r.model)) {
-    if (!read && (isUiSpecialistWork(t.ui, t.work_type) || t.needs === 'tier-1'))
+    if (!read && mustOf(t)) check(kept, 'No recorded launch effort for a task with a MUST', 4);
+    else if (!read && (isUiSpecialistWork(t.ui, t.work_type) || t.needs === 'tier-1'))
       check(kept?.effort === 'high', 'No recorded high launch effort for the Opus tier-1 or UI worker', 4);
     else if (read && isCritical(t))
       check(kept?.effort === 'high' || kept?.effort === 'xhigh', 'No recorded high or xhigh launch effort for the critical Opus reviewer', 4);

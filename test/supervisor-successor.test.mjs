@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { join,dirname,resolve } from 'node:path';
 import { fixture,until } from './fixtures/controller.mjs';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
+import { reassign } from '../dist/reassign.js';
 import { runRound } from '../dist/supervisor-service.js';
 import { send,setRole } from '../dist/coordination.js';
 import { openReads,readsToPlace } from '../dist/supervisor-reads.js';
@@ -2175,6 +2176,68 @@ test('T6477 applies a pending task transfer instead of doing a planned same-role
   assert.equal(units.started.length,1);
   assert.equal(outcome().at(-1).by,'finish');
   assert.equal(outcome().at(-1).task,next);
+});
+
+/** The orchestrator (first) gives the running worker's task to somebody else. */
+function reassigned(f,to,askers=['first']){
+  asHuman(f,()=>setWorkspaceSettings(f.s,{orchestrator:'first',handover_askers:askers}));
+  const orchestrator=new Store(f.s.path,'first');orchestrator.use(f.s.workspace);
+  try{return reassign(orchestrator,f.task.id,{version:f.s.task(f.task.id).version,to,reason:'Another worker has the context for this'});}finally{orchestrator.close();}
+}
+
+test('a task given to another by the orchestrator changes hands when the ready worker is retired, never before (T6781)',async t=>{
+  const run=unstarted(t),{f,fake,io,ask,outcome,units,log}=run;
+  json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(fake.seen),'the provider started');
+  const {endWaiter,ready}=await handingOver(run,1);
+  assert.match(reassigned(f,'reviewer').reassigned,/^waits/);
+  assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE handover=1 AND sender='first' AND body LIKE '%changes hands%'").n,1,'asked by the ordinary hand-over request');
+  pickStart(run);
+  const next=newTask(f,'Work after the reassignment',{forRole:'builder'});
+  await endWaiter();
+  for(const {id} of f.s.all("SELECT id FROM messages WHERE handover=1 ORDER BY id"))json(await fake.ask(1,'ack','M'+id));
+  json(await ready());
+  assert.equal(f.s.task(f.task.id).owner,'builder','one holder until it has ended');
+  log.length=0;
+  await successorRound(f.s,Date.now(),io);
+  const task=f.s.task(f.task.id),moved=JSON.parse(f.s.get("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='reassigned'",f.task.id).detail);
+  assert.deepEqual([task.owner,task.for_role,task.status],[null,'reviewer','open'],JSON.stringify(log));
+  assert.match(moved.note,/Handed over by builder in brief/);assert.equal(moved.reason,'Another worker has the context for this');
+  assert.equal(worker(f),undefined);assert.equal(units.started.length,1);
+  assert.equal(outcome().at(-1).task,next,'and the role goes on with its own next work');
+});
+
+test('a reassigned worker is asked to hand over by the supervisor when the orchestrator may not, and only when it holds no other work (T6781)',async t=>{
+  const run=unstarted(t),{f,fake,io,ask}=run;
+  json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(fake.seen),'the provider started');
+  await handingOver(run,1);
+  const other=newTask(f,'Beside it',{forRole:'builder'});
+  f.s.run("UPDATE tasks SET owner='builder',status='doing' WHERE id=?",Number(other.slice(1)));
+  assert.match(reassigned(f,'reviewer',[]).reassigned,/^waits: /);
+  const asks=()=>f.s.all("SELECT sender,body FROM messages WHERE handover=1 AND body LIKE '%changes hands%'");
+  assert.match(mailTo(f,'builder').at(-1).body,/Do no more on it.*go on with/s);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(asks().length,0,'it goes on with its other task');
+  f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(other.slice(1)));
+  await successorRound(f.s,Date.now(),io);await successorRound(f.s,Date.now(),io);
+  assert.equal(asks().length,1,'asked once');assert.notEqual(asks()[0].sender,'first');
+  assert.equal(f.s.task(f.task.id).owner,'builder');
+});
+
+test('a task given to another whose worker died is not restarted on it: it changes hands with the retirement (T6781)',async t=>{
+  // A brief of this checkout that was not written with the dead session's own ready is no hand-over by it.
+  const run=await deadGeneration(t,{beforeExit:async run=>{await pendingTransfer(run);reassigned(run.f,null);}}),{f,io,log,units}=run;
+  asCodex(f,false);
+  await successorRound(f.s,Date.now(),io);
+  const task=f.s.task(f.task.id);
+  assert.deepEqual([task.owner,task.for_role,task.status],[null,null,'open'],JSON.stringify(log));
+  assert.match(JSON.parse(f.s.get("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='reassigned'",f.task.id).detail).note,/gone without a hand-over/);
+  assert.equal(worker(f),undefined);assert.equal(units.started.length,1);
+  assert.ok(!restartEvents(f).some(event=>event.action==='asked'));
+  assert.deepEqual(handoffEnds(f),['superseded','superseded'],'the hand-overs asked for before are closed');
 });
 
 /** A ready worker with a pending hand-over of its task and other work waiting for the role. */

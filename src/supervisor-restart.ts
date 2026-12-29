@@ -9,6 +9,7 @@ import { SUPERVISED } from './supervisor-kind.js';
 import { askStart, openStart } from './supervisor-start.js';
 import { hasPendingRetirementHandoff, JobInTheWay, jobTarget, retireHeld, type RetiredHandoff, type RetireIo } from './supervisor-retire.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
+import { pendingReassign } from './reassign.js';
 import { startNext, type Room } from './supervisor-next.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
@@ -59,7 +60,7 @@ export function triesOf(s: Store, w: Row): { tries: number; last?: number; lived
  */
 function heldTask(s: Store, role: string, launched: string): string | undefined {
   const held = s.all("SELECT * FROM tasks WHERE workspace_id=? AND owner=? AND human_only=0 AND status IN ('doing','review','open') ORDER BY instr('doing review open',status),priority DESC,id", s.ws, role)
-    .filter((t) => t.status !== 'open' || isOwnedUnblockedOpenTask(s, t, role));
+    .filter((t) => (t.status !== 'open' || isOwnedUnblockedOpenTask(s, t, role)) && !pendingReassign(s, t));
   const t = held.find((row) => `T${row.id}` === launched && row.status !== 'open') ?? held[0];
   return t && `T${t.id}`;
 }
