@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # T2578: checks a sassato build against a clone of the real database before it is installed.
-#   scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]
+#   scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE] [--installed DIR]
 # The database is copied with SQLite's own backup (never cp of a live file) into a new private folder (mode 700) under the
 # user's state directory, never inside a repository, and the copy is deleted at the end, also on failure. Everything runs
 # against the copy with the build under test; the real database is only read. No row content is printed: only times,
@@ -8,18 +8,20 @@
 # A wake writes nothing outside the database (no pid or log file); SQLite's -wal and -shm files sit beside the copy, in the private folder.
 # Error text is never printed (it can carry row text): only exit codes and line counts.
 # Checks: migrate; doctor; a wake for ROLE ends within 150 s naming an urgent mail sent to it; one look of the wake loop
-# is under 1 s (read it on an idle machine: gate-idle.sh exit 0; a gate or test run beside it inflates every time); context, inbox, tasks and humans are each under 5 s. The last line is the verdict, for the announcement to quote.
+# is under 1 s; and the queries of each command beside those of the installed build (T6784, real-db-compare.mjs, on copies of its own) (read it on an idle machine: gate-idle.sh exit 0; a gate or test run beside it inflates every time); context, inbox, tasks and humans are each under 5 s. The last line is the verdict, for the announcement to quote.
 set -u
-usage() { echo "usage: $0 BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]" >&2; exit 2; }
+usage() { echo "usage: $0 BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE] [--installed DIR]" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 BUILD=$(cd "$1" 2>/dev/null && pwd) || { echo "no build directory: $1" >&2; exit 2; }
 DB=$2; shift 2
-WORKSPACE=smithable ROLE=c FROM=fable
+WORKSPACE=smithable ROLE=c FROM=fable INSTALLED= AS=()
+HERE=$(cd "$(dirname "$0")" && pwd)
 while [ $# -gt 0 ]; do
   case $1 in
     --workspace) [ $# -ge 2 ] || usage; WORKSPACE=$2; shift 2 ;;
-    --role) [ $# -ge 2 ] || usage; ROLE=$2; shift 2 ;;
+    --role) [ $# -ge 2 ] || usage; ROLE=$2 AS=(--role "$2"); shift 2 ;;
     --from) [ $# -ge 2 ] || usage; FROM=$2; shift 2 ;;
+    --installed) [ $# -ge 2 ] || usage; INSTALLED=$2; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -137,5 +139,7 @@ WAKE_PID=
 
 HEAD_ID=$(cd "$BUILD" && git rev-parse --short HEAD 2>/dev/null || echo unknown)
 rm -rf "$DIR"; [ ! -e "$DIR" ] || { echo "real-db-check FAIL the copy could not be deleted: $DIR"; exit 1; }
+# Does this build ask more of the database than the installed one? The first copy is gone, so there are never three.
+env -u SASSATO_DB node "$HERE/real-db-compare.mjs" "$BUILD" "$DB" --workspace "$WORKSPACE" "${AS[@]}" ${INSTALLED:+--installed "$INSTALLED"} || fail "compared with the installed build (above)"
 if [ "$FAILS" -eq 0 ]; then echo "real-db-check PASS $(date -u +%FT%TZ) build $HEAD_ID"; exit 0; fi
 echo "real-db-check FAIL $FAILS check(s) $(date -u +%FT%TZ) build $HEAD_ID"; exit 1

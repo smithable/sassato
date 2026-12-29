@@ -1,0 +1,2 @@
+# Wanted growth for scripts/real-db-compare.mjs, one line each: COMMAND QUERIES TASK why. The command passes up to that many
+# queries. Added in the pull request that makes it grow, and read there with it; removed once a build with it is installed.
