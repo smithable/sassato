@@ -7,6 +7,7 @@ import { ownBuildInfo } from './install-hold.js';
 // only and never read back. It starts, ends and replaces no session; its protected-job locks are read, never taken.
 import type { Room } from './supervisor-next.js';
 import { usageRound } from './usage-readings.js';
+import { proposalRound } from './worker-proposal.js';
 import { chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -355,6 +356,7 @@ async function serviceLoop(s: Store, opts: Parameters<typeof runService>[1]): Pr
     if (waits) log({ event: 'install-hold', waits });
     else {
       try { usageRound(s, Date.now(), log); } catch (error) { log({ event: 'error', error: `usage reading: ${String((error as Error).message ?? error)}` }); }
+      try { proposalRound(s, Date.now(), log); } catch (error) { log({ event: 'error', error: `workers proposal: ${String((error as Error).message ?? error)}` }); }
       try {
         const now = Date.now();
         runRound(s, now, io);
