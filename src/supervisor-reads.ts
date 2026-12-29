@@ -91,10 +91,10 @@ export function readerOf(s: Store, read: OpenRead, kind: string): Reader | undef
   const free = readers(s, read, kind).find((role) => !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR owner IS NULL AND for_role=?) AND status NOT IN ('done','dropped','blocked') LIMIT 1", s.ws, role, role) && takesNew(s, role) && !reads(role));
   return free === undefined ? undefined : { role: free, how: 'free' };
 }
-/** The slots that are there and may give the read. */
+/** The slots that are there and may give the read. Not one that is asked by name too: two reads asked are two readers (T6719). */
 const readers = (s: Store, read: OpenRead, kind: string): string[] => slotsOf(s, kind).slots.filter((role) => {
   const w = live(s, role), own = w && readOf(w)?.task;
-  return (w || attended(s, role)) && (!own || own === read.task) && (!ending(s, role) || begun(s, read, role)) && mayGive(s, read, role);
+  return !read.named.includes(role) && (w || attended(s, role)) && (!own || own === read.task) && (!ending(s, role) || begun(s, read, role)) && mayGive(s, read, role);
 });
 function chosenReader(s: Store, read: OpenRead, kind: string): Reader | undefined {
   const asked = requests(s, read, undefined, kind).find((e) => pending(s, e));
@@ -188,7 +188,7 @@ export function assertRead(s: Store, role: string, task: string, ref: ReadRef, r
   check(underWorkers(s, role), `A start for a read is only for a name under the workers setting, and ${role} is not`, 4);
   const read = openReads(s).find((r) => r.task === task);
   check(read && read.submission === ref.submission, `${task} is no longer in review at submission E${ref.submission}, or its verdict was given`, 4);
-  check(ref.kind ? read.kinds.includes(ref.kind) && slotOf(s, role, ref.kind) : read.named.includes(role), `The read of ${task} is not asked of ${role}`, 4);
+  check(ref.kind ? read.kinds.includes(ref.kind) && slotOf(s, role, ref.kind) && !read.named.includes(role) : read.named.includes(role), `The read of ${task} is not asked of ${role}`, 4);
   const why = readRefused(s, read, role, runs);
   check(!why, `${role} may not read ${task}: ${why}`, 4);
 }

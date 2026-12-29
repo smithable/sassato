@@ -18,7 +18,7 @@ import { processIdentity, send, setRole } from '../dist/coordination.js';
 import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { drainReported } from '../dist/placement.js';
-import { openReads, readHeld } from '../dist/supervisor-reads.js';
+import { assertRead, openReads, readerOf, readHeld } from '../dist/supervisor-reads.js';
 import { idleOpenWork, nudgeWork, waitForWork } from '../dist/mail-wait.js';
 import { startable } from '../dist/supervisor-start.js';
 import { requestStop, resumeWork } from '../dist/control.js';
@@ -668,6 +668,13 @@ test('a read asked by name of a session that has declared ready to end is asked 
   assert.deepEqual(asks(id), { named: ['sonnet-opus-1'], kinds: ['opus-*'] });
   // Two reads asked are two reads: the name keeps its own beside a kind that is asked too.
   const both = words(['opus-1', 'opus-*']); assert.equal(both.said.includes('declared ready'), false); assert.deepEqual(asks(both.id), { named: ['opus-1'], kinds: ['opus-*'] });
+  // And two readers: a slot that is asked by name does not give the kind's read too.
+  const { id: two } = words(['opus-1', 'opus-2']); assert.deepEqual(asks(two), { named: ['opus-2'], kinds: ['opus-*'] });
+  f.live('opus-2', { model: NEW, launch: two });
+  assert.equal(readerOf(f.s, openReads(f.s).find((read) => read.task === two), 'opus-*'), undefined);
+  assert.throws(() => assertRead(f.s, 'opus-2', two, { submission: openReads(f.s).find((read) => read.task === two).submission, kind: 'opus-*' }, { model: NEW, advisor: null }), /not asked of opus-2/);
+  f.s.run("DELETE FROM managed_transitions WHERE worker_id='w-opus-2'"); f.s.run("DELETE FROM managed_workers WHERE role='opus-2'");
+  f.s.run("UPDATE tasks SET status='doing' WHERE id=?", Number(two.slice(1)));
   f.s.run("UPDATE tasks SET status='doing' WHERE id=?", Number(both.id.slice(1)));
   assert.equal(readHeld(f.s, 'opus-1'), undefined, 'neither it nor the read by name holds the session');
   f.live('opus-2', { model: NEW, launch: id });

@@ -201,7 +201,7 @@ test('the script works under umask 077 and makes its folder and the database cop
   const text = readFileSync(resolve('scripts/install.sh'), 'utf8');
   assert.match(text, /^set -euo pipefail\numask 077/m);
   assert.match(text, /mkdir "\$into"[^\n]*\nchmod 700 "\$into"/);
-  assert.match(text, /chmod 600 "\$into\/before\.db"/);
+  assert.match(text, /&& chmod 600 "\$1"[^]*\ncopy_live "\$into\/before\.db"/);
 });
 
 // T3182: the local npm test is skipped only for a commit on origin/main with a completed, successful CI run of that
