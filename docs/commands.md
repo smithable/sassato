@@ -119,6 +119,10 @@ afresh on the next task `pick` gives, once per finish (docs/supervisor.md, "The 
 T4227: `workspace set --placement-roles a,b` (human only, a subset of `real_roles`, empty by default) lets the supervisor's
 placement step give or queue ready work for a live generation of those roles; `--placement-start-roles a` (a subset of
 `placement_roles`) also lets it start one afresh for a ready task (docs/supervisor.md, "Placing ready work").
+T6227: `workspace set --effort-roles a,b` (human only, a subset of `real_roles`, empty by default) lets the supervisor change the
+effort of a live session of those roles between two tasks, its conversation kept: `take` then answers that the task is not taken
+yet, and a mail says when to take it again. `--effort-saving claude,codex` (human only, empty by default) lets it lower idle ones while
+usage runs out before its reset. `roles` shows `running_effort` (docs/supervisor.md, "Another effort between two tasks").
 T4315: placement also honours what `pick` bars (`barredRoles`): humans, coordinators and, once `open_work_roles` is a list,
 every role outside it (an empty list bars every worker outside the workers setting). The names under that setting count as in
 it by themselves (T6207; [workers-per-model.md](workers-per-model.md)): set their model's number to 0 to give them nothing new. A `placement_roles` list that `pick` bars entirely places nothing;

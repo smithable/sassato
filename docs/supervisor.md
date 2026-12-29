@@ -520,6 +520,45 @@ checkpoint intact. It writes no ready transition or brief and requests no new wo
    “Retiring a record”). Respect any refusal. This command starts nothing. A new start
    requires separate authorization and the usual launch checks.
 
+### Another effort between two tasks (T6227)
+
+A live session keeps its conversation while its effort changes, so a worker need not end because its next task asks for
+another level. `workspace set --effort-roles a,b` (human only, a subset of `real_roles`, empty by default) turns it on.
+
+1. The worker takes a task that asks for another level than it runs at (the task's own effort, else what its tier or kind
+   asks, else the role's: the same decision as for a start). `take` writes a request, answers that the task is **not taken
+   yet** (exit 4), and the worker ends its turn. The placement rules judge that take at the level it would run at.
+2. The supervisor's round changes the level when the session is at rest (below), and mails the worker to take the task again.
+3. The second `take` goes through. A request is answered once for a task and generation: when the level was not changed, the
+   take is judged at the level that runs, so a tier-1 task is refused to an Opus left at medium and goes to another worker.
+
+**At rest** means all of: the same generation and process, no task in `doing`, no STOP, install hold, protected lock or job of
+the role, and a turn that has ended. For Claude that is a turn-end mark at least ten seconds old with nothing written by the
+role since (a hook can hold a turn open after its mark), an armed waiter, and its own terminal, reached through its recorded
+holder, showing the prompt open, empty and not "esc to interrupt". A line somebody half wrote, an open question, a person
+attached to the terminal or a screen that cannot be followed each hold it. For Codex the app server says the conversation is
+idle. A request not carried out in ten minutes is refused. Nothing is changed in the middle of a task.
+
+**How** (`src/effort-adaptors.ts`). Claude Code: Shift+Up or Shift+Down at its prompt, one level a key, which it keeps for the
+session only; `/effort` is not used, since it saves the level as the user's default. It needs Claude Code 2.1.311, and a model
+that keeps its prompt cache over the change (Opus, Sonnet and Haiku from 5.5, Fable from 5.1); any other asks first and would
+read its whole conversation again at full price, so it is left alone. Codex: `thread/settings/update` with the effort alone, on
+the generation's own app server (an experimental method, seen on 0.177.3); what it does to the cache is not documented.
+
+**The record** is never above what runs: a lower level counts from the moment it is given, a higher one once the session shows
+it, for Claude in its next command (`CLAUDE_EFFORT`) or turn-end hook and for Codex in `thread/read`. A supervisor that stops
+half-way leaves a `sent` step which that proof settles. Placement, reviews and the author's record on a task all read this level.
+Events of `supervisor-effort` on the role: `requested`, `sent`, `changed` or `kept` (with `from`, `to`, `source`, `why` and the
+reason it was kept), `level` and `told`; the service log has an `effort` line for each. `roles` shows `running_effort` and
+where it comes from.
+
+**To save usage.** `workspace set --effort-saving claude,codex` (human only, empty by default) lets the round lower idle sessions
+of those providers in `effort_roles` to medium, one a round, without waking them, while the usage advice says that a window
+runs out before its reset (`usage-pace`, confirmed by a fresh reading), and put them back when that is over. An old or
+missing reading changes nothing. Only a role's own default is lowered: never a task's own effort, tier-1, critical or UI work, never
+below medium, and never below what a task the worker still holds in review or parked must have. `taskEffort` in
+`src/effort-change.ts` is the one place that decides this.
+
 ### Another model at the next start (T4672)
 
 `role set` on a role whose supervised generation is running changes the role under it, and the hand-over is then refused

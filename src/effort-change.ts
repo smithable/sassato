@@ -4,9 +4,10 @@
 import { activeStop } from './control.js';
 import { processIdentity } from './coordination.js';
 import { holdActive } from './install-hold.js';
+import { once } from './look.js';
 import type { Row, Store } from './storage.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
-import { EFFORT_RANK as RANK, effortForTask, recordedEffort, type StartEffort } from './task-effort.js';
+import { EFFORT_RANK as RANK, effortForTask, effortRecord, recordedEffort, type StartEffort } from './task-effort.js';
 import { usagePace } from './usage-advisory.js';
 import { busyOf } from './busy.js';
 import { DEFAULT_BUSY_CAP_MINUTES, workspaceSettings } from './workspace-settings.js';
@@ -76,7 +77,7 @@ interface Wanted { effort: string; source: string }
  */
 export function taskEffort(s: Store, role: string, w: Live, row: Row): { preferred: Wanted; least: string } | undefined {
   let wants: StartEffort;
-  try { wants = effortForTask(row, { ...s.role(role), provider: w.provider, model: w.model }); } catch { return undefined; }
+  try { wants = effortForTask(row, { ...once(s, ['role', role], () => s.role(role)), provider: w.provider, model: w.model }); } catch { return undefined; }
   if (!wants.effort) return undefined;
   return { preferred: { effort: wants.effort, source: wants.source }, least: wants.source.startsWith('role') && rank(wants.effort) > MEDIUM ? 'medium' : wants.effort };
 }
@@ -109,14 +110,19 @@ export function changeFor(s: Store, role: string, row: Row, ran?: string, now = 
   return from && from !== to && rank(from) >= 0 && rank(to) >= MEDIUM ? { from, to, source: want.source } : undefined;
 }
 /** For the placement rules: the level a take would run at, when that is higher than the one that runs. A lower one frees nothing. */
-export function raisedFor(s: Store, role: string, row: Row): string | undefined {
+export function raisedFor(s: Store, role: string, row: Row, now: string | null | undefined): string | undefined {
+  // Asked for every ready task of every role: what is the same for all of them is read once in a look, and most end here.
+  const w = once(s, ['effort-worker', role], () => effortWorker(s, role)), wants = w && taskEffort(s, role, w, row);
+  if (!w || !wants || !now) return undefined;
+  const held = once(s, ['effort-held', role], () => stillNeeded(s, role, w));
+  if (Math.max(rank(wants.preferred.effort), held ? rank(held.effort) : -1) <= rank(now)) return undefined;
   const change = changeFor(s, role, row);
   return change && rank(change.to) > rank(change.from) ? change.to : undefined;
 }
 
 /** Whether this session could be raised for a task, so that it is offered and picks what a fresh start of it could do. */
 export function raisable(s: Store, role: string): boolean {
-  const w = effortWorker(s, role);
+  const w = once(s, ['effort-worker', role], () => effortWorker(s, role));
   return !!w && !unchangeable(w) && !inHand(s, role);
 }
 
@@ -157,9 +163,9 @@ export function settleEffort(s: Store, role: string, ran: string | null | undefi
 export function runningEffort(s: Store, role: string): { effort: string; source: string } | undefined {
   const w = s.get("SELECT id,generation,pid,process_start FROM managed_workers WHERE workspace_id=? AND role=? AND state IN ('running','draining')", s.ws, role);
   if (!w?.pid || processIdentity(w.pid) !== w.process_start) return undefined;
-  const kept = recordedEffort(s, role, { worker_id: w.id, generation: w.generation });
+  const at = { worker_id: w.id, generation: w.generation }, kept = recordedEffort(s, role, at);
   const seen = s.get(`SELECT e.id,json_extract(e.detail,'$.effort') effort FROM sessions x JOIN events e ON e.workspace_id=x.workspace_id AND e.entity='session' AND e.entity_id='S'||x.id AND e.action='ran'
     WHERE x.workspace_id=? AND x.role=? AND x.ended_at IS NULL ORDER BY e.id DESC LIMIT 1`, s.ws, role);
-  if (seen?.effort && seen.id > (kept?.event ?? 0)) return { effort: String(seen.effort), source: 'shown by the session' };
+  if (seen?.effort && seen.id > Number(effortRecord(s, role, at)?.id ?? 0)) return { effort: String(seen.effort), source: 'shown by the session' };
   return kept?.effort ? { effort: kept.effort, source: kept.source } : undefined;
 }

@@ -309,7 +309,7 @@ export function startsAboveTier(s: Store, role: string, task: Row): boolean {
 }
 /** T6227: a take that waits for a higher effort is judged at that effort. */
 const atTake = (s: Store, act: Act, role: string, task: Row, now: Snapshot): Snapshot => {
-  const effort = act === 'take' ? raisedFor(s, role, task) : undefined;
+  const effort = act === 'take' ? raisedFor(s, role, task, now.effort) : undefined;
   return effort ? { ...now, effort } : now;
 };
 /** The findings for a role and a task as the write would leave it. Reads only. */
