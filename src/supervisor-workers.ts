@@ -3,6 +3,7 @@
 // fresh start of the first model in the setting's order that may do it and has a free place, on the lowest free name of that
 // model's family. It grants no new launch authority: the start is the existing start request, checked again at its claim and
 // in the transaction of its launch intent. What a finished worker does next is finishBySetting (workers.ts).
+import { awaited } from './effort-change.js';
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
@@ -73,7 +74,8 @@ function refusedTwice(s: Store, task: string, now: number): boolean {
 export const taskHeld = (s: Store, row: Row, now: number): string | undefined => {
   const id = `T${row.id}`;
   return startAskedFor(s, id) ? 'a start is asked for it' : allHandedOff(s).has(id) ? 'a hand-over of it is open' : allBound(s).has(row.id) ? 'a checkout is bound to it'
-    : onOffer(s, row, now) ? 'it is on offer to a worker that has not answered' : refusedTwice(s, id, now) ? 'its start was refused twice in a day' : undefined;
+    : onOffer(s, row, now) ? 'it is on offer to a worker that has not answered' : refusedTwice(s, id, now) ? 'its start was refused twice in a day'
+    : awaited(s, now).has(id) ? `${awaited(s, now).get(id)} takes it once its effort is changed` : undefined;
 };
 
 /** Asks for one start, in the transaction that decided it: the model on the name, the task given to it, the request. */

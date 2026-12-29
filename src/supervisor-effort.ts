@@ -34,11 +34,14 @@ function tell(s: Store, role: string, w: Live): void {
   s.tx(() => {
     const step = lastStepOf(s, role, w);
     if (step?.why !== 'task' || step.action === 'requested' || s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='told' AND id>? LIMIT 1", s.ws, EFFORT, role, step.id)) return;
-    const { task, from, to, source, reason } = step;
-    const mail = send(s, [role], step.action === 'kept'
+    const { task, from, to, source, reason } = step, row = s.task(task!);
+    // Taken meanwhile, by itself or another: nothing to take again. Its own session goes on, any other waits for its next task.
+    const mail = row.owner === role && row.status !== 'open' ? undefined : send(s, [role], row.status !== 'open'
+      ? `${task} is ${row.status} and not for you to take any more. Your effort is ${step.action === 'kept' ? `still ${from}` : to}.`
+      : step.action === 'kept'
       ? `Your effort stays at ${from}: it was not changed to ${to} for ${task} (${reason}). Run sassato take ${task} again: it goes on at ${from} when the rules allow that, and is left to another worker when they do not.`
       : `Your effort is changed from ${from} to ${to} for ${task} (${source}), with your conversation kept. Run sassato take ${task} now.`, { urgent: true });
-    s.event(EFFORT, role, 'told', { worker_id: w.id, generation: w.generation, task, message: mail.id });
+    s.event(EFFORT, role, 'told', { worker_id: w.id, generation: w.generation, task, ...(mail ? { message: mail.id } : {}) });
   });
 }
 const keep = (s: Store, role: string, w: Live, step: Omit<Step, 'id' | 'action' | 'at'>, reason: string): void => {

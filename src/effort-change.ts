@@ -126,12 +126,19 @@ export function raisable(s: Store, role: string): boolean {
   return !!w && !unchangeable(w) && !inHand(s, role);
 }
 
+/** The tasks a session was told to take again once its effort is changed, and by whom: no other worker is started for one meanwhile. */
+export const awaited = (s: Store, now: number): Map<string, string> => once(s, ['effort-awaited', now], () => new Map((workspaceSettings(s).effort_roles ?? []).flatMap((role) => {
+  const w = effortWorker(s, role), last = w && lastStepOf(s, role, w);
+  return last?.task && last.action !== 'kept' && now - Date.parse(last.at) < EFFORT_WAIT_MS && s.task(last.task).status === 'open' ? [[last.task, role] as [string, string]] : [];
+})));
+
 /** In the take's transaction: writes the request once, and gives the words the take is refused with. */
 export function askEffort(s: Store, role: string, row: Row, change: Change): string {
   const w = effortWorker(s, role)!, task = `T${row.id}`;
   // The turn that asks may have marked its end already, when a hook held it open: its real end marks a new one.
   if (busyOf(s, role, DEFAULT_BUSY_CAP_MINUTES)?.state === 'free') s.event('session', role, 'busy', { role });
-  if (lastStepOf(s, role, w, task)?.action !== 'requested') say(s, role, w, 'requested', { why: 'task', task, ...change });
+  const last = lastStepOf(s, role, w);
+  if (last?.action !== 'requested' || last.task !== task) say(s, role, w, 'requested', { why: 'task', task, ...change });
   return `${task} is not taken yet: it asks for ${change.to} effort (${change.source}) and this session runs at ${change.from}. The supervisor changes it, with your conversation kept, once your turn has ended. End your turn now, with your waiter armed and nothing of ${task} started. A mail wakes you within a few minutes; then run sassato take ${task} again`;
 }
 

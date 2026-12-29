@@ -362,7 +362,7 @@ export function assertTakes(s: Store, row: Row, role: string, hours?: number): {
 }
 /** `effort`: the level the asking session's own command shows it runs at (T6227). */
 export function takeTask(s: Store, task: string, options: { hours?: number; placementReason?: string; effort?: string } = {}): Row {
-  s.tx(() => settleEffort(s, s.requireActor(), options.effort));
+  if (options.effort) s.tx(() => settleEffort(s, s.requireActor(), options.effort));
   const taken = s.tx(() => {
     const row = s.task(task), actor = s.requireActor(), { action, patch } = assertTakes(s, row, actor, options.hours);
     const placement = placed(s, { ...row, ...patch }, actor, 'take', options.placementReason), wants = action === 'claimed' ? changeFor(s, actor, row, options.effort) : undefined;

@@ -16,6 +16,8 @@ import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { keepUsageSample } from '../dist/usage-advisory.js';
 import { effortRound, REST_MS } from '../dist/supervisor-effort.js';
 import { EFFORT_WAIT_MS, runningEffort, settleEffort } from '../dist/effort-change.js';
+import { taskHeld } from '../dist/supervisor-workers.js';
+import { workBlocker } from '../dist/supervisor-idle.js';
 import { recordRan } from '../dist/model-ran.js';
 import { fixtureCredentials, managedEffort } from './fixtures/managed-effort.mjs';
 import { fixtureConfig } from './fixtures/team.mjs';
@@ -106,6 +108,8 @@ test('nothing is changed in the middle of a task', async (t) => {
   assert.match(g.waits().at(-1), new RegExp(`in the middle of ${other}`));
   await g.round(EFFORT_WAIT_MS + 1000);
   assert.deepEqual([g.calls, g.steps()], [[], ['requested', 'kept', 'told']]);
+  g.s.run("UPDATE tasks SET status='done' WHERE id=?", Number(other.slice(1)));
+  assert.equal(g.take(wants, 'medium').status, 'doing', 'answered once: it goes on at the level that runs');
   assert.match(g.mails().at(-1), /stays at medium.*not at rest within ten minutes/s);
 });
 
@@ -127,6 +131,22 @@ test('a turn that goes on after its end mark, a missing waiter, a STOP, a lock a
   await f.round();
   assert.ok(stop); assert.equal(f.log.length, looks, 'a STOP: not even a look');
   assert.deepEqual([f.calls, f.steps()], [[], ['requested']]);
+});
+
+test('meanwhile no other worker is started for the task and this one is not asked to finish', async (t) => {
+  const f = live(t), id = f.task({ effort: 'high' }), row = () => f.s.task(id), w = () => f.s.get("SELECT * FROM managed_workers WHERE role='w'");
+  assert.equal(taskHeld(f.s, row(), Date.now()), undefined);
+  f.mark('busy'); refused(() => f.take(id, 'medium'), /not taken yet/);
+  assert.match(f.as('lead', () => taskHeld(f.s, row(), Date.now())), /w takes it once its effort is changed/);
+  assert.match(workBlocker(f.s, { ...w(), context: JSON.stringify({ evidence_kind: 'supervised', read: true }) }), new RegExp(`waits for another effort to take ${id}`));
+  assert.equal(f.as('lead', () => taskHeld(f.s, row(), Date.now() + EFFORT_WAIT_MS + 1000)), undefined, 'ten minutes at most');
+  // Another request between: the first is asked again, not left without an answer.
+  const other = f.task({ effort: 'xhigh' });
+  refused(() => f.take(other, 'medium'), /xhigh/); refused(() => f.take(id, 'medium'), /high effort/);
+  assert.deepEqual(f.steps(), ['requested', 'requested', 'requested']);
+  // Taken by somebody else before the change: said so, and nothing is changed.
+  f.as('a', () => takeTask(f.s, id)); f.mark('free'); await f.round();
+  assert.deepEqual(f.calls, []); assert.match(f.mails().at(-1), /is doing and not for you to take any more\. Your effort is still medium/);
 });
 
 test('a change that did not take leaves the record at what runs, and the take is judged by it', async (t) => {

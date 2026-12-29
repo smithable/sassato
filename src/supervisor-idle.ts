@@ -5,6 +5,7 @@ import type { Row, Store } from './storage.js';
 import { coordinators, underWorkers, workspaceSettings } from './workspace-settings.js';
 import { terminal } from './tasks.js';
 import { send } from './coordination.js';
+import { awaited } from './effort-change.js';
 import { openStart } from './supervisor-start.js';
 import { readHeld } from './supervisor-reads.js';
 
@@ -72,6 +73,8 @@ export function workBlocker(s: Store, w: Row, ready?: boolean): string | undefin
     WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1`, s.ws,w.role,readyEvent(s,w))) return 'has mail not done';
   if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role)) return 'has a job waiting or running';
   if (placed(s, w.role) && openStart(s, w.role)) return 'has a start asked for';
+  const next = ready ? undefined : [...awaited(s, Date.now())].find(([, role]) => role === w.role);
+  if (next) return `waits for another effort to take ${next[0]}`;
   return undefined;
 }
 

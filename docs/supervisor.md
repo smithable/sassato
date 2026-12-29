@@ -538,6 +538,7 @@ role since (a hook can hold a turn open after its mark), an armed waiter, and it
 holder, showing the prompt open, empty and not "esc to interrupt". A line somebody half wrote, an open question, a person
 attached to the terminal or a screen that cannot be followed each hold it. For Codex the app server says the conversation is
 idle. A request not carried out in ten minutes is refused. Nothing is changed in the middle of a task.
+Meanwhile the task is held for that worker: no other is started for it, and the worker is not asked to finish.
 
 **How** (`src/effort-adaptors.ts`). Claude Code: Shift+Up or Shift+Down at its prompt, one level a key, which it keeps for the
 session only; `/effort` is not used, since it saves the level as the user's default. It needs Claude Code 2.1.311, and a model
@@ -555,7 +556,7 @@ where it comes from.
 **To save usage.** `workspace set --effort-saving claude,codex` (human only, empty by default) lets the round lower idle sessions
 of those providers in `effort_roles` to medium, one a round, without waking them, while the usage advice says that a window
 runs out before its reset (`usage-pace`, confirmed by a fresh reading), and put them back when that is over. An old or
-missing reading changes nothing. Only a role's own default is lowered: never a task's own effort, tier-1, critical or UI work, never
+missing reading changes nothing. A Claude session is put back after its next turn, which first shows the level it had. Only a role's own default is lowered: never a task's own effort, tier-1, critical or UI work, never
 below medium, and never below what a task the worker still holds in review or parked must have. `taskEffort` in
 `src/effort-change.ts` is the one place that decides this.
 
