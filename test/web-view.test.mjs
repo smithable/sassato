@@ -152,16 +152,13 @@ test("a failed CLI read shows a safe error and can be retried", async (t) => {
 });
 
 test("a read stopped by its deadline names the read without exposing CLI diagnostics", async (t) => {
-  const script = `
-    if (process.argv[1] === "supervise") {
-      console.error("private diagnostic");
-      setInterval(() => {}, 1_000);
-    } else {
-      console.log(JSON.stringify({ items: [{ id: "T1", title: "Work still visible", status: "doing" }] }));
-    }
-  `;
+  const script = 'console.error("private diagnostic"); setInterval(() => {}, 1_000);';
   const read = readSassato("team", [process.execPath, "-e", script, "--"], process.env, 1_000);
-  const port = await start(t, read);
+  let stalled;
+  const port = await start(t, (command, ...args) => {
+    if (command === "supervise") return stalled ??= read(command, ...args);
+    return { items: [{ id: "T1", title: "Work still visible", status: "doing" }] };
+  });
   const [sessions, now] = await Promise.all([send(port, "/sessions"), send(port, "/")]);
   assert.equal(sessions.status, 503);
   assert.equal(now.status, 200);
