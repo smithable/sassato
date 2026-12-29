@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {spawnSync} from 'node:child_process';
 import {AppError} from '../dist/errors.js';
 import { fixtureConfig, stripRepliesSql } from './fixtures/team.mjs';
-import { managedEffort } from './fixtures/managed-effort.mjs';
+import { fixtureCredentials, managedEffort } from './fixtures/managed-effort.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
@@ -17,7 +17,7 @@ const cli=new URL('../bin/sassato.js',import.meta.url).pathname;
 import {stats,formatStats,taskStats,formatTaskStats,importTokens} from '../dist/stats.js';
 
 function fixture(t){
-  const dir=mkdtempSync(join(tmpdir(),'sassato-stats-')),path=join(dir,'state.db'),s=new Store(path,'a',{create:true});
+  const dir=mkdtempSync(join(tmpdir(),'sassato-stats-')),path=join(dir,'state.db'),s=new Store(path,'a',{create:true,managedCredentials:fixtureCredentials});
   initWorkspace(s,'team',fixtureConfig);s.use('team');
   t.after(()=>{if(s.db.isOpen)s.close();rmSync(dir,{recursive:true,force:true});});
   return s;

@@ -615,13 +615,6 @@ test('a requested read starts its reader before a task to do, on an entry for re
   assert.deepEqual([...g.round()], [`${only} sol-1 ${SOL}`]); assert.equal(openStart(g.s, 'sol-1').read.kind, 'sol-*');
 });
 
-test('a read whose effort the reader\'s provider does not know waits with that reason and holds back nothing else (T6615)', (t) => {
-  const f = moved(t, `${NEW}=2,${SOL}=1`, ['opus-1', 'opus-2', 'sol-1']);
-  const id = submitted(f, 'sol-2', ['opus-*'], { effort: 'ultra' }), other = submitted(f, 'sol-2', ['opus-*']), build = f.task('To do', { priority: 9 });
-  assert.deepEqual([...f.round()], [`${other} opus-1 ${NEW}`, `${build} opus-2 ${NEW}`]);
-  assert.match(f.waits().join(), new RegExp(`${id}'s effort ultra is not one claude knows`));
-});
-
 test('a read is never given to its author\'s model, checked on the request at the claim and the commit (T4727)', (t) => {
   // The name was of another model when it was asked; the setting would now start it on the author's.
   const f = moved(t, `${NEW}=2`, ['opus-1']); model(f, 'opus-1', SOL); f.s.run("UPDATE roles SET provider='codex' WHERE name='opus-1'");

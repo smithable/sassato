@@ -16,7 +16,7 @@ import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { checkRunningStandingUse, checkStandingGrant, endStandingGrantBeta, finishStandingUse, issueStandingGrant, previewStandingGrant, recordStandingRefusal, reserveStandingUse, revokeStandingGrant, showStandingGrant, startStandingUse } from '../dist/standing-grants.js';
 import { authorizeStandingInstallSwitch, installReplayConfiguration, recordInstallReview, runStandingInstall, verifyReviewedMerge } from '../dist/standing-install.js';
 import { stripStandingGrantsSql } from './fixtures/team.mjs';
-import { managedEffort } from './fixtures/managed-effort.mjs';
+import { fixtureCredentials, managedEffort } from './fixtures/managed-effort.mjs';
 import { coordinationIdentity } from '../dist/standing-install-identity.js';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -345,12 +345,13 @@ function installFixture(t) {
   const task=addTask(s,{title:'Reviewed fixture build',forRole:'builder',reviewRequired:true});
   s.actor='builder'; takeTask(s,task.id); submitTask(s,task.id,'Synthetic review request',['reviewer']);
   s.actor='human'; managedEffort(s,f.profile.worktree,'reviewer','high');
-  s.actor='reviewer'; reviewTask(s,task.id,{approve:true,note:'Fixture independent approval',expected_version:s.task(task.id).version});
+  // The reviewer writes as its own generation, whose recorded effort the receipt asks for.
+  const reader=new Store(s.path,'reviewer',{ managedCredentials:fixtureCredentials }); reader.use('fixture'); t.after(()=>reader.close());
+  reviewTask(reader,task.id,{approve:true,note:'Fixture independent approval',expected_version:s.task(task.id).version});
   const baseline={ root:'/fixture/installation', commit:'a'.repeat(40), build:'b'.repeat(16), coordination:coordinationIdentity(s.path) };
   const evidence={pull:31,head:'c'.repeat(40),tree:'d'.repeat(40),baselineCommit:baseline.commit,
     baselineBuild:baseline.build,replayBuild:'e'.repeat(16),replayConfig:installReplayConfiguration(s).configurationFingerprint};
-  const receipt=recordInstallReview(s,task.id,evidence,baseline);
-  s.actor='human';
+  const receipt=recordInstallReview(reader,task.id,evidence,baseline);
   const request={ receipt:receipt.receipt,checkout:f.checkout.checkout_id,commit:'2'.repeat(40),ciRun:51 };
   const install={kind:'reviewed-install',repository:'smithable/sassato',checkout:f.checkout.checkout_id};
   const grant=ok(f.run(['grant','issue',f.preview({actions:[install]}).grant])).grant;
