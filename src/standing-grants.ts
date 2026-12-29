@@ -8,7 +8,7 @@ import type { Row, Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { parseReviewProfile, profileScopeDigest, type ReviewProfile } from './gemini-review-profile.js';
 import { readGeminiFile } from './gemini-review-runtime.js';
-import { coordinationIdentity, installedSassato, SASSATO_INSTALL_REPOSITORY } from './standing-install-identity.js';
+import { coordinationIdentity, installedPackage, readInstalled, SASSATO_INSTALL_REPOSITORY } from './standing-install-identity.js';
 
 const GRANT = /^G[1-9][0-9]{0,11}$/;
 const USE = /^GU[1-9][0-9]{0,11}$/;
@@ -346,11 +346,11 @@ export function finishStandingUse(s: Store, value: string, use: number, outcome:
   });
 }
 
-export function reconcileStandingUse(s: Store, value: string, useRef: string, outcome: string, installed = installedSassato): Row {
+export function reconcileStandingUse(s: Store, value: string, useRef: string, outcome: string, locate = installedPackage): Row {
   const human = s.requireHuman(), use = useKey(useRef);
   check(!s.relay, 'An unknown effect requires reconciliation from the human’s own terminal', 3);
   check(outcome === 'failed' || outcome === 'succeeded', 'Reconcile with failed or succeeded', 2);
-  return s.tx(() => {
+  const admitted = () => {
     const row = grantRow(s, value);
     check(row.human === human, 'Only the approving human can reconcile this grant', 3);
     const attempt = s.get('SELECT * FROM standing_grant_uses WHERE id=? AND grant_id=? AND finished_at IS NULL', use, row.id);
@@ -365,12 +365,23 @@ export function reconcileStandingUse(s: Store, value: string, useRef: string, ou
         && !existsSync(launchLockPath(s,action.role)),
         'Reconcile the role lock and task claim before allowing another review attempt', 4);
     }
+    let evidence: Row | undefined;
     if (action.kind === 'reviewed-install') {
-      const evidence = s.get(`SELECT u.*,r.baseline_commit,r.baseline_build,r.replay_build FROM standing_install_uses u
+      evidence = s.get(`SELECT u.*,r.baseline_commit,r.baseline_build,r.replay_build FROM standing_install_uses u
         JOIN standing_install_reviews r ON r.id=u.receipt WHERE u.use_id=?`, use);
       check(evidence && (evidence.child_pid === null || positivelyGone(evidence.child_pid, evidence.child_identity)),
         'Installation evidence is missing, the installer is still running or its exit is uncertain', 4);
-      const build = installed();
+    }
+    return { row, evidence };
+  };
+  // npm is asked before the writer lock, once all else allows the outcome; under the lock all of it is checked again,
+  // and the installed build is read from its files as it stands then (T6683).
+  const path = s.snapshot(admitted).evidence && locate();
+  return s.tx(() => {
+    const { row, evidence } = admitted();
+    if (evidence) {
+      check(path, 'The installed Sassato package was not located', 4);
+      const build = readInstalled(path);
       check(build.coordination === coordinationIdentity(s.path),'This is not the installed Sassato coordination database',4);
       check(outcome === 'failed' ? build.commit === evidence.baseline_commit && build.build === evidence.baseline_build
         : !!evidence.switching_at && build.commit === evidence.merge_commit && build.build === evidence.replay_build,

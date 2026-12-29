@@ -1127,6 +1127,8 @@ The check acquires and releases the trusted role launch lock. It refuses STOP, a
 hold, another reservation, an open waiter enrollment, or live or uncertain local session
 evidence. The raw-process check observes the registered checkout on the local machine.
 Direct starts outside the trusted lock are outside its synchronization guarantee. The
+slow observations hold no database lock: afterwards every condition is checked again, and
+a role, checkout or launch lock that changed meanwhile refuses the check. The
 command starts no provider or watcher and records no launch request. The digest is
 review evidence and grants no activation authority.
 
