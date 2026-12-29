@@ -831,6 +831,12 @@ test('a start after a finish goes to ready tier-one work before an explicit high
   f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(made.top).id);assert.deepEqual(refused(true),[]);
 });
 
+test('a start after a finish passes over untiered UI work that its model may not do (T6615)',async t=>{
+  const {f,made,retire}=await finished(t,({f})=>({look:newTask(f,'A draft',{needs:'opus',ui:'draft',priority:9}),plain:newTask(f,'Other work',{needs:'opus',priority:1})}),'claude-opus-5-5');
+  await retire();
+  assert.deepEqual(starts(f).map(e=>[e.action,e.task]),[['requested',made.plain]]);assert.equal(f.s.task(made.look).owner,null);
+});
+
 test('a finished worker is retired with nothing started when the list, the pick or a STOP says so (T3577)',async t=>{
   for(const [name,arrange,step] of [
     ['not in pick_start_roles',({f})=>{newTask(f,'Next work');asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),pick_start_roles:[]}));},undefined],
