@@ -14,12 +14,12 @@ import { execFileSync } from 'node:child_process';
 import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs,{ chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
+import fs,{ chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,readlinkSync,statSync,existsSync } from 'node:fs';
 import { spawn,spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { workerEnvironment } from '../dist/supervisor-successor.js';
-import { cgroupMembers,handOver,mainOfService,unitArguments,unitName } from '../dist/supervisor-unit.js';
+import { cgroupMembers,handOver,inContainer,mainOfService,systemdUnits,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
 import { join,dirname,resolve } from 'node:path';
 import { fixture,until } from './fixtures/controller.mjs';
@@ -210,6 +210,48 @@ test('only the running main process of a service of its own is shown to be start
     'a generation of ours':{at:'/user.slice/app.slice/sassato-gen-w-1.service',show:()=>({...state,cgroup:'/user.slice/app.slice/sassato-gen-w-1.service'})},
     'another process by now':{identity:()=>'boot:151'},'gone by now':{identity:()=>null},
   }))assert.equal(shown(change),false,label);
+});
+
+const DOCKER=`/system.slice/docker-${'0a'.repeat(32)}.scope`;
+test('only a process in a control group that Docker made is shown to be in a container (T6759)',()=>{
+  const shown=(at,identity=()=>'boot:150')=>inContainer({cgroupOf:()=>{if(at instanceof Error)throw at;return at;}},7,'150',identity);
+  assert.equal(shown(DOCKER),true);assert.equal(shown(DOCKER+'/docker/'+'1b'.repeat(32)),true,'a container in a container');
+  const user='/user.slice/user-1000.slice/user@1000.service/app.slice';
+  for(const [label,at] of Object.entries({
+    'a generation\'s unit':user+'/sassato-gen-w-1.service','a group of that name in the user\'s slice':user+DOCKER,'below a generation\'s unit':user+'/sassato-gen-w-1.service'+DOCKER,
+    'a service of the system':'/system.slice/docker.service','no whole id':DOCKER.replace('0a',''),'a longer name':DOCKER+'x','another scope':'/system.slice/run-1.scope',
+    'seen from another root':'/../..'+DOCKER,'no group':'','a group that cannot be read':new Error('EACCES'),
+  }))assert.equal(shown(at),false,label);
+  assert.equal(shown(DOCKER,()=>'boot:151'),false,'another process by now');assert.equal(shown(DOCKER,()=>null),false,'gone by now');
+});
+
+/** A sleeping process with a PID namespace of its own, as a provider's sandbox gives its commands: the inner one, or undefined where the machine allows none. */
+async function sandboxed(t){
+  const outer=spawn('unshare',['--user','--map-root-user','--pid','--fork','--kill-child','/usr/bin/sleep','120'],{stdio:'ignore'});let inner;
+  t.after(()=>outer.kill('SIGKILL'));
+  outer.on('error',()=>{});
+  const children=()=>{try{return readFileSync(`/proc/${outer.pid}/task/${outer.pid}/children`,'utf8').trim().split(' ').filter(Boolean).map(Number);}catch{return [];}};
+  for(const end=Date.now()+5000;outer.exitCode===null&&outer.pid&&Date.now()<end;await new Promise(done=>setTimeout(done,20)))
+    if((inner=children()[0])&&readFileSync(`/proc/${inner}/comm`,'utf8').trim()==='sleep')return inner;
+}
+test('an unreadable process of a container does not stand in the way of a replacement; a sandboxed child, and one of an unknown group, do (T6759)',async t=>{
+  for(const [label,make,at,released] of [
+    ['in a container',()=>spawn('/usr/bin/sleep',['120'],{stdio:'ignore'}),()=>DOCKER,true],
+    ['in a sandbox of the worker',sandboxed,pid=>systemdUnits.cgroupOf(pid),false],
+    ['in a group that cannot be read',()=>spawn('/usr/bin/sleep',['120'],{stdio:'ignore'}),()=>{throw Object.assign(new Error('denied'),{code:'EACCES'});},false],
+  ]){
+    await t.test(label,async t=>{
+      const {f}=await drained(t),{log,units,io}=service(t,f),made=await make(t),pid=made?.pid??made;
+      if(!pid)return t.skip('no namespaces for a user here');
+      if(made.kill)t.after(()=>made.kill('SIGKILL'));
+      if(label.includes('sandbox'))assert.notEqual(readlinkSync(`/proc/${pid}/ns/pid`),readlinkSync('/proc/self/ns/pid'));
+      const known=units.cgroupOf;units.cgroupOf=asked=>asked===pid?at(pid):known(asked);
+      refuseReads(t,[pid]);
+      await successorRound(f.s,Date.now(),io);
+      assert.equal(log.some(e=>e.step==='released'),released,JSON.stringify(log));assert.equal(units.started.length,released?1:0);
+      if(!released)assert.equal(log.some(e=>e.step==='signal'),false,JSON.stringify(log));
+    });
+  }
 });
 
 test('a user manager that cannot be asked, or a process left in the unit of the old generation, means no signal',async t=>{
@@ -1814,6 +1856,12 @@ test('retiring a record is refused while a process of the generation is live, an
   await units.start('gpg-agent.service',f.dir,['/usr/bin/sleep','120']);const agent=units.show('gpg-agent.service').mainPid;
   const protects=path=>{if(path===`/proc/${agent}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return hidden(path);};
   assert.throws(()=>retire(run,{read:protects}),error=>error.message.includes(String(stray.pid))&&!error.message.includes(String(agent)));
+  // Nor is it one from a process in a container (T6759), while the marked one has no such group.
+  const known=units.cgroupOf;units.cgroupOf=pid=>pid===agent?DOCKER:known(pid);const show=units.show;units.show=unit=>unit==='gpg-agent.service'?{active:'inactive',mainPid:0,cgroup:''}:show(unit);
+  assert.throws(()=>retire(run,{read:protects}),error=>error.message.includes(String(stray.pid))&&!error.message.includes(String(agent)));
+  units.cgroupOf=()=>{throw new Error('denied');};
+  assert.throws(()=>retire(run,{read:protects}),error=>error.message.includes(String(stray.pid))&&error.message.includes(String(agent)));
+  units.cgroupOf=known;units.show=show;
   // Records that say all of it predates this boot do not hide a process that carries the marker.
   const kept=f.s.all('SELECT id,bootstrap_pid,bootstrap_start,created_at,updated_at FROM managed_transitions');
   f.s.run("UPDATE managed_transitions SET bootstrap_pid=NULL,bootstrap_start=NULL,created_at='2000-01-01T00:00:00.000Z',updated_at='2000-01-01T00:00:00.000Z'");

@@ -264,6 +264,12 @@ exited; the marker scan stays as a second finder, and the one that covers a firs
 A young process of the user whose environment cannot be read is unknown to that scan and blocks, unless the user
 manager names it as the main process of a running service (gpg-agent): the manager started that one, so it descends from
 no generation. A service's other processes, scopes and generations' units get no such allowance (T3513).
+Neither does a process in a Docker container block, though a container's user can have the same number as ours: it is
+known by its control group, `/system.slice/docker-<id>.scope`, where only root can put a process (T6759). It is never
+known by its namespaces, since a provider's sandbox has those too and stays in the generation's unit. This holds also for
+a container that the generation itself asked Docker for: Docker's daemon started that one, so it carries no marker and is
+in no generation's group; one that can be read was never counted either. Whoever starts a container ends it. What a
+rootless Docker starts, and a process whose control group cannot be read, still block.
 The unit has `KillMode=process`: when the main process ends, systemd signals nothing else, and what is left stays
 in the group, is found, and blocks. A unit inherits no environment from the supervisor and its properties can be
 read, so the environment, tokens included, is written to a file of mode 600 under `XDG_RUNTIME_DIR`, read once and
@@ -415,7 +421,7 @@ each, then refuses and names the processes that have the lock file open (T4192).
 positively gone; its unit is inactive or failed and its control group empty; no process carries its marker. The role
 also has no live or unknown session or waiter and no job waiting or running. Anything that cannot be read is a refusal,
 a process whose environment cannot be read and that could descend from the generation included (a service's own main
-process cannot, see the unit per generation above); a restart of the machine settles that. A process that carries the marker is refused whatever the records say of when it began. In one transaction it then removes the worker, its transitions, and the waiters and pings of
+process and a container's processes cannot, see the unit per generation above); a restart of the machine settles that. A process that carries the marker is refused whatever the records say of when it began. In one transaction it then removes the worker, its transitions, and the waiters and pings of
 its generations, releases its checkout binding, closes an open start request and the block, and records a
 `supervisor-replace` `retired` event with what was removed (no token or token hash). One line goes to the
 supervisor's log. Task ownership is untouched. Until a session or waiter of the role starts again, the service's round
