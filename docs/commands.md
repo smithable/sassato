@@ -1266,13 +1266,15 @@ A job that has already started remains registered as busy and retains the existi
   seconds its memory is read from the scope's cgroup less its page cache (`memory.current`
   minus the file pages in `memory.stat`, since the kernel reclaims cache and MemAvailable
   counts it free); the peak is the highest of those, and CPU time comes from `cpu.stat`. The
-  cgroup's own `memory.peak`, cache included, is kept beside it. Without a scope the job's
+  cgroup's own `memory.peak`, cache included, is kept beside it. SQLite contention skips a
+  measurement while the job keeps its booking. Without a scope the job's
   process group and descendants are sampled from /proc. SIGINT, SIGTERM and SIGHUP to
   `job run` go to every process of the job (the scope, or the process group); the job's log and
   its record's reason say which signal came, when, the parent chain `job run` started under and
   its parent then (pid and program name, never arguments), since the sender itself cannot be read; the
-  signal is passed on before the report, which never delays it. Processes a job
-  leaves running after a normal end are named, never killed. A job whose `job run` process
+  signal is passed on before the report, which never delays it. A sampler fault or a failure of a job run through the gate
+  stops the scope or process group. Processes left after a normal end are named. Bookings with
+  leftover processes hold admission until cleanup is verified. A job whose `job run` process
   is gone is released by its role's active wake loop (checked every five seconds) or
   the next job admission check. Both checks use the PID and cgroup namespaces recorded when
   the job queued. A missing or reused PID proves the runner is gone only in those same namespaces.
@@ -1298,7 +1300,8 @@ A job that has already started remains registered as busy and retains the existi
   settled and what it kept.
 
 `job settle` settles recorded orphans (above). `job list` shows running and waiting jobs,
-finished jobs with `leftover_processes: true`, and the room left. `job stats` shows per kind and
+finished jobs with `leftover_processes: true`, and the room left. It omits running jobs whose
+runner and scope are both proven gone even if their release has yet to be recorded. `job stats` shows per kind and
 version the runs, failures, median and highest peak, CPU and wall time, how the peaks compared
 with the needs asked for, the estimates given, and what the next run will ask for.
 

@@ -11,6 +11,8 @@ import { AppError,check, name, now, safe } from './errors.js';
 import { activeStop, assertWorkAllowed } from './control.js';
 import { bootOf, processIdentity } from './coordination.js';
 import { acquireSupervisorLock,type SupervisorLease } from './supervisor-locks.js';
+import { systemdUnits } from './supervisor-unit.js';
+import { isSqliteBusy, retryBusy, withoutBusyWait } from './sqlite-busy.js';
 
 const MB = 1024 * 1024;
 /** Until a kind has been measured: what it may need (MB) and how many cores it keeps busy. */
@@ -26,6 +28,7 @@ export const RESERVE_MB = 3072;
 /** A refused or never-fitting job exits 75 (EX_TEMPFAIL), as scripts/gate.sh does. */
 export const REFUSED = 75;
 const SAMPLE_MS = 2000;
+const DRAIN_MS = 5000;
 
 export interface Machine { availableMb: number; totalMb: number; cores: number; reserveMb: number }
 function machineMemory(): { availableMb: number | null; totalMb: number | null } {
@@ -103,7 +106,7 @@ export function waitingBookingRefusal(row: Row, at: number): string | undefined 
 }
 
 function releaseGone(s:Store,row:Row):void {
-  const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
+  const orphans = row.cgroup && !earlierBoot(row.process_start) ? leftInScope(row.cgroup) : [];
   s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
     'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
   // Admission is machine-wide. Store.event would route this to the admitting
@@ -196,7 +199,14 @@ export function settleOrphans(s: Store, { watcher = false }: { watcher?: boolean
       try { const read = JSON.parse(row.orphans); if (Array.isArray(read)) orphans = read; } catch { /* unreadable: kept */ }
       if (orphans?.every(o => provenGone(o, row)) && (!row.cgroup || cgroupEmpty(row.cgroup))) {
         s.run("UPDATE jobs SET orphans='[]' WHERE id=?", row.id);
-        s.event('job', `J${row.id}`, 'orphans-settled', { role: row.role, workspace_id: row.workspace_id, orphans, ...(watcher ? { watcher } : {}) });
+        const detail = { role: row.role, workspace_id: row.workspace_id, orphans, ...(watcher || !s.actor ? { watcher: true } : {}) };
+        if (s.actor) s.event('job', `J${row.id}`, 'orphans-settled', detail);
+        else {
+          // A detached claim has no acting role. Keep this bookkeeping with the original job.
+          safe(detail);
+          s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
+            VALUES(?,'job',?,?,'orphans-settled',?,?)`, row.workspace_id, `J${row.id}`, row.role, JSON.stringify(detail), now());
+        }
         settled.push(`J${row.id}`);
       } else kept.push({ id: `J${row.id}`, role: row.role, orphans: orphans ?? row.orphans });
     }
@@ -238,6 +248,8 @@ export function admit(s: Store, jobId: number, m: Machine): Decision {
   const order = waiting.map(row => ({ row, turns: turns(row) })).sort((a, b) => a.turns - b.turns || a.row.id - b.row.id);
   const first = order[0]?.row;
   if (first && first.id !== jobId) return { start: false, reason: `J${first.id} (${first.kind}, ${first.role}) goes first` };
+  const leftover = s.get(`SELECT id FROM jobs WHERE ${recordedOrphans} ORDER BY id LIMIT 1`);
+  if (leftover) return { start: false, reason: `J${leftover.id} has leftover processes; wait for verified cleanup` };
   const running = s.all("SELECT * FROM jobs WHERE status='running'");
   const growth = growthOf(running);
   const room = m.availableMb - growth - m.reserveMb;
@@ -289,12 +301,6 @@ function canScope(): boolean {
 
 function readNumber(path: string): number | null {
   try { return Number(readFileSync(path, 'utf8').trim()); } catch { return null; }
-}
-function cgroupOf(pid: number): string | null {
-  try {
-    const line = readFileSync(`/proc/${pid}/cgroup`, 'utf8').split('\n').find(l => l.startsWith('0::'));
-    return line ? `/sys/fs/cgroup${line.slice(3)}` : null;
-  } catch { return null; }
 }
 function commandOf(pid: number): string {
   try { return basename(readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0] || '?'); } catch { return '?'; }
@@ -471,83 +477,129 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
 /** A claimed booking supplies just its already-admitted job and owner. No work is admitted here. */
 export async function runStartedJob(s: Store, id: number, options: RunOptions, claimedRole?: string): Promise<number> {
   const log = options.log ?? ((line: string) => process.stderr.write(`sassato: ${line}\n`));
+  const report = (line: string) => { try { log(line); } catch { /* Reporting cannot interrupt the job. */ } };
   const started = Date.now();
-  const scoped = canScope();
-  const unit = `sassato-job-${id}-${process.pid}`;
-  const child: ChildProcess = scoped
-    ? spawn('systemd-run', ['--user', '--scope', '-q', `--unit=${unit}`, '--', ...options.command], { stdio: 'inherit' })
+  const unit = `sassato-job-${id}-${process.pid}.scope`;
+  const cgroup = canScope() ? `${CGROUPS}${systemdUnits.cgroup(unit)}` : null;
+  const role = claimedRole ?? s.requireActor();
+  // Publish the exact scope before launching, so admission can still see it if the sampler dies.
+  if (cgroup) await retryBusy(() => withoutBusyWait(s.db, () => s.tx(() => {
+    assertWorkAllowed(s, role);
+    const reserved = s.run("UPDATE jobs SET cgroup=? WHERE id=? AND status='running'", cgroup, id);
+    check(reserved.changes === 1, `J${id} lost its booking before starting the scope`, 4);
+  })));
+  assertWorkAllowed(s, role);
+  const child: ChildProcess = cgroup
+    ? spawn('systemd-run', ['--user', '--scope', '-q', '--slice=app.slice', `--unit=${unit}`, '--', ...options.command], { stdio: 'inherit' })
     : spawn(options.command[0], options.command.slice(1), { stdio: 'inherit', detached: true });
-  // A signal goes to every process of the job, as a terminal would send it to its group: the whole
-  // scope, or without one the job's own process group.
-  // The signal goes on first; then which signal came and the ancestry of job run is logged and kept
-  // as the job's reason, so a stopped job shows its likely caller (T1284). A failing log or a locked
-  // database never delays or stops the signal.
-  let caller: string | null = null;
-  const forward = (signal: NodeJS.Signals) => () => {
-    let target: string;
+  const exited = new Promise<number>(done => {
+    child.once('error', error => { report(`J${id} could not start ${options.command[0]}: ${error.message}`); done(127); });
+    child.once('exit', (code, signal) => done(code ?? 128 + (signal ? constants.signals[signal] : 0)));
+  });
+  // A signal goes on first. A failing log or a locked database never delays its forwarding.
+  const signalJob = (signal: NodeJS.Signals): string => {
     try {
-      if (scoped && spawnSync('systemctl', ['--user', 'kill', `--signal=${signal}`, `${unit}.scope`], { stdio: 'ignore', timeout: 5000 }).status === 0) target = 'the whole job (its scope)';
-      else if (!scoped && child.pid) { process.kill(-child.pid, signal); target = 'the whole job (its process group)'; }
-      else { child.kill(signal); target = 'the job\'s first process only (the scope refused it)'; }
-    } catch (error) { target = `nobody (${error instanceof Error ? error.message : String(error)})`; }
-    let said = `got ${signal}, passed to ${target}`;
-    try { said = `got ${signal} at ${now()}, passed to ${target}; job run started under ${caller ?? '?'}; parent now ${callersOf(process.pid, 1)[0] ?? '?'}`; } catch { /* keep the short form */ }
-    try { log(`J${id} ${said}`); } catch { /* the database below still keeps it */ }
-    try { s.tx(() => s.run('UPDATE jobs SET reason=? WHERE id=?', said, id)); } catch { /* the report is best effort */ }
+      if (cgroup && spawnSync('systemctl', ['--user', 'kill', `--signal=${signal}`, unit], { stdio: 'ignore', timeout: 5000 }).status === 0) return 'the whole job (its scope)';
+      if (!cgroup && child.pid) { process.kill(-child.pid, signal); return 'the whole job (its process group)'; }
+      child.kill(signal);
+      return "the job's first process only (the scope refused it)";
+    } catch (error) { return `nobody (${error instanceof Error ? error.message : String(error)})`; }
+  };
+  const caller = callersOf(process.pid).join(' < ') || '?';
+  let signalReason: string | undefined, measuring = true;
+  const forward = (signal: NodeJS.Signals) => () => {
+    if (!measuring) return;
+    const target = signalJob(signal);
+    const said = `got ${signal} at ${now()}, passed to ${target}; job run started under ${caller}; parent now ${callersOf(process.pid, 1)[0] ?? '?'}`;
+    signalReason = said;
+    report(`J${id} ${said}`);
+    try { withoutBusyWait(s.db, () => s.run('UPDATE jobs SET reason=? WHERE id=?', said, id)); } catch { /* the report is best effort */ }
   };
   const handlers = (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map(signal => [signal, forward(signal)] as const);
   for (const [signal, handler] of handlers) process.on(signal, handler);
-  caller = callersOf(process.pid).join(' < ') || '?';
 
-  let cgroup: string | null = null, peak = 0, current = 0, cpu = 0, written = 0, tree: number[] = [], cgroupPeak = 0;
+  let peak = 0, current = 0, cpu = 0, written = 0, cgroupPeak = 0, missed = false;
+  let fault: string | undefined;
+  let interrupt!: () => void;
+  const failed = new Promise<null>(done => { interrupt = () => done(null); });
   const sample = () => {
-    if (scoped) {
-      if (!cgroup && child.pid) { const found = cgroupOf(child.pid); if (found?.endsWith(`/${unit}.scope`)) { cgroup = found; s.tx(() => s.run('UPDATE jobs SET cgroup=? WHERE id=?', cgroup, id)); } }
-      if (!cgroup) return;
-      // Page cache is reclaimable (MemAvailable counts it free): what the job holds is the cgroup's
-      // memory less its file pages. The peak is the highest of those samples; the cgroup's own
-      // memory.peak, cache included, is kept apart for the statistics.
-      const total = readNumber(`${cgroup}/memory.current`), high = readNumber(`${cgroup}/memory.peak`);
-      const stat = (() => { try { return readFileSync(`${cgroup}/memory.stat`, 'utf8'); } catch { return ''; } })();
-      const file = (key: string) => Number(new RegExp(`^${key} (\\d+)`, 'm').exec(stat)?.[1] ?? 0);
-      if (total !== null) current = Math.ceil(Math.max(0, total - file('active_file') - file('inactive_file')) / MB);
+    try {
+      if (cgroup) {
+        // Page cache is reclaimable. Keep the kernel's full peak in the separate cgroup statistic.
+        const total = readNumber(`${cgroup}/memory.current`), high = readNumber(`${cgroup}/memory.peak`);
+        const stat = (() => { try { return readFileSync(`${cgroup}/memory.stat`, 'utf8'); } catch { return ''; } })();
+        const file = (key: string) => Number(new RegExp(`^${key} (\\d+)`, 'm').exec(stat)?.[1] ?? 0);
+        if (total !== null) current = Math.ceil(Math.max(0, total - file('active_file') - file('inactive_file')) / MB);
+        if (high !== null) cgroupPeak = Math.max(cgroupPeak, Math.ceil(high / MB));
+        const usage = /usage_usec (\d+)/.exec((() => { try { return readFileSync(`${cgroup}/cpu.stat`, 'utf8'); } catch { return ''; } })())?.[1];
+        if (usage) cpu = Math.max(cpu, Number(usage) / 1e6);
+      } else if (child.pid) {
+        const seen = sampleTree(treeOf(child.pid));
+        current = seen.mb;
+        cpu = Math.max(cpu, seen.cpuS);
+      }
       peak = Math.max(peak, current);
-      if (high !== null) cgroupPeak = Math.max(cgroupPeak, Math.ceil(high / MB));
-      const usage = /usage_usec (\d+)/.exec((() => { try { return readFileSync(`${cgroup}/cpu.stat`, 'utf8'); } catch { return ''; } })())?.[1];
-      if (usage) cpu = Math.max(cpu, Number(usage) / 1e6);
-    } else if (child.pid) {
-      tree = treeOf(child.pid);
-      const seen = sampleTree(tree);
-      current = seen.mb; peak = Math.max(peak, seen.mb); cpu = Math.max(cpu, seen.cpuS);
+      if (Date.now() - written < 5000) return;
+      withoutBusyWait(s.db, () => s.run("UPDATE jobs SET current_mb=?,peak_mb=? WHERE id=? AND status='running'", current, peak, id));
+      written = Date.now();
+      missed = false;
+    } catch (error) {
+      if (isSqliteBusy(error)) {
+        if (!missed) report(`J${id} skipped a measurement while the database was busy; the job keeps its booking`);
+        missed = true;
+      } else {
+        fault = 'job sampling failed';
+        const message = String((error as Error)?.message ?? error).replace(/\s+/g, ' ').slice(0, 300);
+        try { safe(message); if (message) fault += `: ${message}`; } catch { /* Keep the generic reason. */ }
+        interrupt();
+      }
     }
-    if (Date.now() - written >= 5000) { written = Date.now(); s.tx(() => s.run('UPDATE jobs SET current_mb=?,peak_mb=? WHERE id=?', current, peak, id)); }
   };
+  const initial = setTimeout(sample, 200);
   const timer = setInterval(sample, SAMPLE_MS);
-  const status = await new Promise<number>(done => {
-    child.on('error', error => { log(`J${id} could not start ${options.command[0]}: ${error.message}`); done(127); });
-    child.on('exit', (code, signal) => done(code ?? 128 + (signal ? constants.signals[signal] : 0)));
-    setTimeout(sample, 200);
-  });
-  clearInterval(timer);
-  sample();
-  for (const [signal, handler] of handlers) process.off(signal, handler);
-  // What the job leaves behind is named, never killed: the owner decides.
-  const orphans: Orphan[] = scoped ? (cgroup ? leftInScope(cgroup) : []) : child.pid ? treeOf(child.pid).map(listed) : [];
-  const named = orphans.filter(o => !o.unlisted);
-  if (named.length) log(`J${id} left ${named.length} process${named.length === 1 ? '' : 'es'} running: ${named.map(o => `${o.pid} (${o.command})`).join(', ')}`);
-  if (named.length < orphans.length) log(`J${id}: its scope holds or may hold processes that could not be listed; it counts as running until proven empty`);
-  s.tx(() => {
-    const finished=s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,ended_at=? WHERE id=? AND status='running'",
-      status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10, orphans.length ? JSON.stringify(orphans) : null, now(), id);
-    if (!finished.changes) return;
-    const detail = { id: 'J'+id, exit_code: status };
-    if (claimedRole) {
-      s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
-        SELECT workspace_id,'job',role,role,'finished',?,ended_at FROM jobs WHERE id=? AND role=?`,
-        JSON.stringify(detail), id, claimedRole);
-    } else s.event('job',s.requireActor(),'finished',detail);
-  });
-  return status;
+  const leftovers = (): Orphan[] => cgroup ? leftInScope(cgroup) : child.pid ? treeOf(child.pid).map(listed) : [];
+  try {
+    let status = await Promise.race([exited, failed]);
+    clearTimeout(initial);
+    clearInterval(timer);
+    if (!fault) sample();
+    // A detached claim has passed the gate regardless of its measurement kind.
+    const gated = options.kind === 'gate' || claimedRole !== undefined;
+    const stop = fault ?? (gated && status ? `gate exited with status ${status}` : undefined);
+    if (stop) {
+      report(`J${id} ${stop}; stopping the job`);
+      signalJob('SIGKILL');
+      // A scope may still be starting. End its launcher too, then check the recorded scope.
+      if (cgroup) child.kill('SIGKILL');
+      await exited;
+      const deadline = Date.now() + DRAIN_MS;
+      while (leftovers().length && Date.now() < deadline) await new Promise(done => setTimeout(done, 100));
+    }
+    status = fault ? 1 : status ?? 1;
+    const orphans = leftovers();
+    // Only the outcome write remains. A late signal must not target a reused process group.
+    measuring = false;
+    const named = orphans.filter(o => !o.unlisted);
+    if (named.length) report(`J${id} left ${named.length} process${named.length === 1 ? '' : 'es'} running: ${named.map(o => `${o.pid} (${o.command})`).join(', ')}`);
+    if (named.length < orphans.length) report(`J${id}: its scope holds or may hold processes that could not be listed; it counts as running until proven empty`);
+    await retryBusy(() => withoutBusyWait(s.db, () => s.tx(() => {
+      const finished = s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,reason=coalesce(?,reason),ended_at=? WHERE id=? AND status='running'",
+        status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10,
+        orphans.length ? JSON.stringify(orphans) : null, fault ?? signalReason ?? null, now(), id);
+      if (!finished.changes) return;
+      const detail = { id: 'J'+id, exit_code: status, ...(fault ? { reason: fault } : {}) };
+      if (claimedRole) {
+        s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
+          SELECT workspace_id,'job',role,role,'finished',?,ended_at FROM jobs WHERE id=? AND role=?`,
+          JSON.stringify(detail), id, claimedRole);
+      } else s.event('job', s.requireActor(), 'finished', detail);
+    })));
+    return status;
+  } finally {
+    clearTimeout(initial);
+    clearInterval(timer);
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+  }
 }
 
 const shown = (row: Row) => ({
@@ -558,7 +610,9 @@ const shown = (row: Row) => ({
 /** Jobs that are still busy on this machine, and the room left for the next one. */
 export function listJobs(s: Store): Row {
   const m = machine();
-  const open = s.all(`SELECT *, (${recordedOrphans}) AS has_orphans FROM jobs WHERE ${countedJobs} ORDER BY status DESC,id`);
+  const open = s.all(`SELECT *, (${recordedOrphans}) AS has_orphans FROM jobs WHERE ${countedJobs} ORDER BY status DESC,id`)
+    .filter(row => row.status !== 'running' || row.has_orphans || !runnerGone(row) ||
+      (!earlierBoot(row.process_start) && (!row.cgroup || !cgroupEmpty(row.cgroup))));
   const growth = growthOf(open.filter(r => r.status === 'running'));
   const jobs = open.map(row => ({ ...shown(row), ...(row.has_orphans ? { leftover_processes: true } : {}) }));
   const at = Date.now();

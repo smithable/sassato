@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { initWorkspace } from '../dist/admin.js';
 import { requestStop } from '../dist/control.js';
 import { bookJob, dispatchBooking, reapJobBookings, startBookedJob, writeClaim } from '../dist/job-bookings.js';
-import { listJobs } from '../dist/jobs.js';
+import { enqueue, listJobs, namespaces } from '../dist/jobs.js';
+import { processIdentity } from '../dist/coordination.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { Store } from '../dist/storage.js';
 import { fixtureConfig } from './fixtures/team.mjs';
@@ -172,6 +173,66 @@ exec "$@"
   assert.equal(existsSync(entered), true);
   assert.equal(readFileSync(f.ran, 'utf8'), 'ran');
   assert.equal(listJobs(f.admin).bookings.find(row => row.id === booking).status, 'done');
+});
+
+
+test('T6541 reread a claimed walk stops its leftover process and preserves the failed exit status', t => {
+  let payloadChild;
+  t.after(() => {
+    if (payloadChild && processIdentity(payloadChild)) {
+      try { process.kill(payloadChild, 'SIGKILL'); } catch { /* The fixture already ended. */ }
+    }
+  });
+  const f = fixture(t);
+  const marker = join(f.dir, 'walk-child.pid');
+  f.request.kind = 'walk';
+  f.request.command = [process.execPath, '-e', `
+    const { spawn } = require('node:child_process');
+    const { writeFileSync } = require('node:fs');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], {stdio:'ignore'});
+    child.once('spawn', () => {
+      writeFileSync(process.argv[1], String(child.pid));
+      process.exit(42);
+    });
+  `, marker];
+  const { file } = f.book();
+  const result = f.run(file);
+  assert.equal(result.status, 42, result.stderr);
+  payloadChild = Number(readFileSync(marker, 'utf8'));
+  const row = f.admin.get("SELECT kind,exit_code,status,orphans FROM jobs WHERE kind='walk'");
+  assert.equal(row.status, 'done');
+  assert.equal(row.exit_code, 42);
+  assert.equal(row.orphans, null);
+  assert.equal(processIdentity(payloadChild), null, 'the claimed job child stopped');
+});
+
+test('T6541 reread queued claims reconcile a runner lost after booking, before using capacity', t => {
+  const f = fixture(t);
+  const scope = join(f.dir, 'old-scope');
+  mkdirSync(scope);
+  const events = join(scope, 'cgroup.events');
+  writeFileSync(events, 'populated 1\n');
+  writeFileSync(join(scope, 'cgroup.procs'), '');
+  const old = enqueue(f.admin, 'other', ['true'], { availableMb: 16000, totalMb: 20000, cores: 8, reserveMb: 3072 });
+  f.admin.run("UPDATE jobs SET status='running',cgroup=?,runner_ns=?,started_at=? WHERE id=?", scope, namespaces(), new Date().toISOString(), old);
+  const whilePopulated = f.book();
+  const afterDrain = f.book();
+  assert.equal(f.admin.get('SELECT status FROM jobs WHERE id=?', old).status, 'running');
+  f.admin.run('UPDATE jobs SET pid=? WHERE id=?', 2 ** 30, old);
+
+  const first = f.run(whilePopulated.file);
+  assert.equal(first.status, 75, first.stderr);
+  assert.match(first.stderr, new RegExp(`J${old} has leftover processes`));
+  assert.equal(existsSync(f.ran), false);
+  assert.equal(f.admin.get('SELECT status FROM job_bookings WHERE id=?', whilePopulated.claim.id).status, 'refused');
+  assert.match(f.admin.get('SELECT orphans FROM jobs WHERE id=?', old).orphans, /unlisted/);
+
+  writeFileSync(events, 'populated 0\n');
+  const second = f.run(afterDrain.file);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(existsSync(f.ran), true);
+  assert.equal(f.admin.get('SELECT orphans FROM jobs WHERE id=?', old).orphans, '[]');
+  assert.equal(f.admin.get("SELECT actor FROM events WHERE entity='job' AND entity_id=? AND action='orphans-settled'", `J${old}`).actor, 'human');
 });
 
 for (const [condition, set, refusal] of [
