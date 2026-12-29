@@ -7,7 +7,7 @@ import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { holdActive } from './install-hold.js';
 import { kindsOf, slotOf, slotsOf } from './kinds.js';
-import { isFableScope, isModelTier, isUiSpecialistWork, providerOfFamily } from './model-needs.js';
+import { providerOfFamily } from './model-needs.js';
 import { familyOf, placementCheck } from './placement.js';
 import { recordedEffort } from './task-effort.js';
 import { idleRequest } from './supervisor-idle.js';
@@ -169,9 +169,7 @@ export function assertRead(s: Store, role: string, task: string, ref: ReadRef, r
 /** Placement of the task that this generation keeps, at the admission boundary. */
 export function assertGenerationPlacement(s: Store, role: string, context: Row, runs: Runs & { provider: string }): void {
   if (context.read) return assertRead(s, role, context.task_id, context.read, runs);
-  const task = s.task(context.task_id), family = familyOf(runs.model);
-  if (!isModelTier(task.needs) && !isFableScope(task.scope) && family !== 'fable' && familyOf(runs.advisor) !== 'fable' && !isUiSpecialistWork(task.ui, task.work_type)) return;
-  const subject = { ...runs, family, advisor_family: familyOf(runs.advisor) };
+  const task = s.task(context.task_id), subject = { ...runs, family: familyOf(runs.model), advisor_family: familyOf(runs.advisor) };
   const refused = placementCheck(s, { act: 'take', role, task, subject }).find(f => f.level === 'refuse');
   check(!refused, `Placement refuses ${role} for ${context.task_id}: ${refused?.text}`, 4);
 }

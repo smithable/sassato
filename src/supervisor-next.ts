@@ -39,14 +39,15 @@ function free(s: Store, role: string, room: Room, starting = false): { lines: Pi
   // T4155: work for a kind only for a slot of it that its placement takes.
   const fits = (row: Row) => (!row.for_kind || slotOf(s, role, row.for_kind)) &&
     ((!row.for_kind && !isModelTier(row.needs ?? 'opus')) || !placementCheck(s, { act: 'take', role, task: row, starting }).some((f) => f.level === 'refuse'));
-  const fitting = (needs: string[], alone = false) => {
-    const got = pick(s, { ...room, slots: 1000, needs, fits: (row, holder) => holder ? !alone : fits(row) });
-    return { lines: got.picked.filter((p) => p.to === 'new worker'), reason: got.reason ?? 'no open task fits' };
+  // Another role's task is not this one's to take, so it takes no heavy place here either.
+  const fitting = (needs: string[]) => {
+    const got = pick(s, { ...room, slots: 1000, needs, fits: (row, holder) => !holder && fits(row) });
+    return { lines: got.picked, reason: got.reason ?? 'no open task fits' };
   };
   const all = fitting(roleClasses(s, role, starting));
   if (!starting || !all.lines[0] || !startsAboveTier(s, role, s.task(all.lines[0].task))) return all;
-  // Asked for alone: the pick shows one heavy task, and the tier-2 one, or one that goes to its holder, may have hidden it.
-  const top = fitting(['tier-1'], true);
+  // Asked for alone: the pick shows one heavy task, and the tier-2 one may have hidden it.
+  const top = fitting(['tier-1']);
   return top.lines.length ? top : all;
 }
 

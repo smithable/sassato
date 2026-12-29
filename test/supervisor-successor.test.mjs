@@ -1321,6 +1321,35 @@ for (const [work, needs] of [['tier-one work', 'tier-1'], ['ordinary work', null
     if (!signalled) { assert.equal(worker(f).pid, before.pid); assert.equal(worker(f).state, 'ready'); }
   });
 
+const inForce = (f, key, clause) => {
+  const actor = f.s.actor;
+  f.s.actor = 'reviewer';
+  const { question_id } = proposeRule(f.s, key, JSON.stringify(clause));
+  f.s.actor = actor;
+  asHuman(f, () => answerQuestion(f.s, question_id, 'approve'));
+};
+
+test('a stored model that a rule bars from the held task starts no successor on an untiered one either (T6615)', async t => {
+  const { f, fake, io, log } = unstarted(t, fixture(t, false, { openTask: true }));
+  asHuman(f, () => {
+    setRole(f.s, 'builder', { model: 'claude-opus-5-6' });
+    updateTask(f.s, f.task.id, { version: f.s.task(f.task.id).version, needs: 'opus' });
+    requestStart(f.s, 'builder', f.task.id, f.checkout.checkout_id);
+  });
+  await successorRound(f.s, Date.now(), io);
+  const { endWaiter, ready } = await handingOver({ f, fake }, 1), before = worker(f);
+  json(await fake.ask(1, 'take', f.task.id));
+  asHuman(f, () => storeNext(f.s, 'builder', { model: 'claude-sonnet-5-6' }));
+  await endWaiter();
+  json(await ready());
+  inForce(f, 'placement.held-opus', { act: 'take', level: 'refuse', match: { needs: ['opus'] }, allow: ['opus'] });
+  log.length = 0;
+  await successorRound(f.s, Date.now(), io);
+  assert.ok(log.some(entry => /placement.held-opus/.test(entry.reason)), JSON.stringify(log));
+  assert.ok(!log.some(entry => entry.step === 'signal'));
+  assert.deepEqual([worker(f).pid, worker(f).generation, worker(f).state], [before.pid, before.generation, 'ready']);
+});
+
 for (const how of ['is approved', 'begins by the clock']) test(`a placement rule that ${how} after the last look costs the worker nothing (T6615)`, async t => {
   const { f, fake, io, log } = unstarted(t, fixture(t, false, { openTask: true }));
   asHuman(f, () => {
@@ -1334,13 +1363,7 @@ for (const how of ['is approved', 'begins by the clock']) test(`a placement rule
   await endWaiter();
   json(await ready());
   log.length = 0;
-  const approve = more => {
-    const actor = f.s.actor;
-    f.s.actor = 'reviewer';
-    const { question_id } = proposeRule(f.s, 'placement.only-astra', JSON.stringify({ act: 'take', level: 'refuse', match: { needs: ['tier-1'] }, allow: ['astra'], ...more }));
-    f.s.actor = actor;
-    asHuman(f, () => answerQuestion(f.s, question_id, 'approve'));
-  };
+  const approve = more => inForce(f, 'placement.only-astra', { act: 'take', level: 'refuse', match: { needs: ['tier-1'] }, allow: ['astra'], ...more });
   const clock = how !== 'is approved', write = io.log;
   let from;
   // The clock's rule is there before the last look and begins only while the signal step waits for it.
