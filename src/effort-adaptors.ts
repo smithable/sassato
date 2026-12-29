@@ -8,7 +8,7 @@ import { connect, type Socket } from 'node:net';
 import { join } from 'node:path';
 import type { Change, Live } from './effort-change.js';
 import { runtimeDirectory } from './supervised-launch.js';
-import { EFFORT_RANK as RANK } from './task-effort.js';
+import { EFFORT_RANK as RANK } from './task-levels.js';
 import { promptBlocked, screenOf } from './terminal-screen.js';
 
 export interface Adaptor {

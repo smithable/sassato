@@ -1,21 +1,19 @@
 // T4725: workers per model, step 1. The places are counted against made-up requests and generations, and the setting only
 // reports: a round with numbers set records what a round without them does. No provider runs.
 import { fixtureConfig } from './fixtures/team.mjs';
+import { cli, fixture, moved, NEW, OLD, PAIR, ROOM, SOL } from './fixtures/workers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { barredRoles, offeredTask, pick } from '../dist/pick.js';
 import { pickWithAdvice } from '../dist/placement-advice.js';
 import { keepUsageSample } from '../dist/usage-advisory.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { processIdentity, send, setRole } from '../dist/coordination.js';
-import { addTask, reviewTask, submitTask, takeTask, answerQuestion } from '../dist/tasks.js';
+import { send, setRole } from '../dist/coordination.js';
+import { reviewTask, submitTask, takeTask, answerQuestion } from '../dist/tasks.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { drainReported } from '../dist/placement.js';
 import { proposeRule } from '../dist/rules.js';
@@ -25,11 +23,10 @@ import { startable } from '../dist/supervisor-start.js';
 import { requestStop, resumeWork } from '../dist/control.js';
 import { setHold } from '../dist/install-hold.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
-import { getSupervisorPolicy, setSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { assertRunsOn, noPlace, openStart, placesTaken, requestStart } from '../dist/supervisor-start.js';
 import { startAll } from '../dist/supervisor-startall.js';
 import { startNext } from '../dist/supervisor-next.js';
-import { registerCheckout } from '../dist/checkouts.js';
 import { startOutcome, successorRound } from '../dist/supervisor-successor.js';
 import { idleBlocker, idleRequest } from '../dist/supervisor-idle.js';
 import { assertBySetting, freeName, waitsForRoom, workersRound } from '../dist/supervisor-workers.js';
@@ -38,43 +35,10 @@ import { nextSettings, storeNext } from '../dist/role-next.js';
 import { moveNames } from '../dist/workers-names.js';
 import { inLook, once as askOnce, readOnce } from '../dist/look.js';
 import { placementRoles } from '../dist/supervisor-placement.js';
-import { finishBySetting, parseWorkers, placesOf, setWorkers, settingRefusal, wouldDecide, workersReport } from '../dist/workers.js';
+import { finishBySetting, parseWorkers, placesOf, setWorkers, settingRefusal, workersReport } from '../dist/workers.js';
 
-const NEW = 'claude-opus-5-6', OLD = 'claude-opus-5-5', PAIR = 'claude-sonnet-5-6+claude-opus-5-6', SOL = 'gpt-6.2-sol';
-const cli = new URL('../bin/sassato.js', import.meta.url).pathname, ROOM = { load: 0, mem: 64_000 };
 const HOURS = 3_600_000;
 
-function fixture(t, { workers, maximum = 6, placement = [] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'sassato-workers-')), db = join(dir, 'state.db');
-  const s = new Store(db, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
-  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
-  const as = (role, fn) => { const before = s.actor; s.actor = role; try { return fn(); } finally { s.actor = before; } };
-  const roles = ['opus-1', 'opus-2', 'opus-3', 'sonnet-opus-1', 'sol-1', 'sol-2'];
-  for (const role of roles) setRole(s, role, role.startsWith('sol') ? { kind: 'agent', provider: 'codex', model: SOL } : { kind: 'agent', provider: 'claude', model: role.startsWith('sonnet') ? 'claude-sonnet-5-6' : NEW });
-  setWorkspaceSettings(s, { advisor: { 'sonnet-opus-1': NEW }, supervised_roles: roles, replace_roles: roles, actuate_roles: roles, real_roles: roles, finish_roles: roles, placement_roles: placement, ...(workers ? { workers: parseWorkers(workers) } : {}) });
-  const repo = join(dir, 'repo'); spawnSync('git', ['init', '-q', repo]);
-  const checkout = registerCheckout(s, repo).checkout_id, controller = randomUUID();
-  setSupervisorPolicy(s, { version: 1, controller_id: controller, controller_role: 'lead', worker_roles: roles, repository_ids: [], controller_lock: join(dir, 'c.lock'), maintenance_lock: join(dir, 'm.lock'), maximum_workers: maximum });
-  s.run('INSERT INTO managed_controllers VALUES(?,?,?,?,?,?,?)', controller, s.ws, 'lead', join(dir, 'c.lock'), null, null, new Date().toISOString());
-  /** A managed record; its process is this test's own, so it counts as live. `model` is what its launch record says. */
-  const live = (role, { state = 'running', model, advisor, generation = 1, age = HOURS, launch = 'T1' } = {}) => {
-    const born = new Date(Date.now() - age).toISOString();
-    s.run(`INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,pid,process_start,configuration_digest,updated_at,context)
-      VALUES(?,?,?,?,?,?,?,'claude',?,?,?,?,?)`, `w-${role}`, s.ws, role, controller, generation, '0'.repeat(64), state, process.pid, processIdentity(process.pid), '0'.repeat(64), born,
-    JSON.stringify({ evidence_kind: 'supervised', task_id: launch, ...(model ? { configuration: { model, argv_template: ['--model', model, ...(advisor ? ['--advisor', advisor] : [])] } } : {}) }));
-    s.run(`INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,created_at,updated_at,bootstrap_released_at) VALUES(?,?,?,?,'complete','{}',?,?,?)`,
-      `tr-${role}`, `w-${role}`, generation, `k-${role}`, born, born, born);
-  };
-  const asked = (role, detail = {}) => s.event('supervisor-start', role, 'requested', { task: 'T1', checkout, ...detail });
-  const task = (title, more = {}) => addTask(s, { title, needs: 'tier-2', ...more }).id;
-  const done = (role, area) => { const id = task(`Done by ${role}`, { area }); as(role, () => takeTask(s, id)); s.run("UPDATE tasks SET status='done' WHERE id=?", Number(id.slice(1))); return id; };
-  const would = (io = {}) => as('lead', () => wouldDecide(s, { room: ROOM, ...io }));
-  const says = (io) => Object.fromEntries((would(io) ?? []).map((x) => [x.id, `${x.setting}: ${x.reason}`]));
-  const run = (args, actor = 'human') => spawnSync(process.execPath, [cli, ...args, '--db', db, '--workspace', 'team', '--as', actor], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir } });
-  // The launch task of every record, done, so that it is ready work in no test.
-  done('opus-3', 'docs');
-  return { s, as, live, asked, task, done, would, says, run, checkout, dir };
-}
 const count = (f) => Object.fromEntries(workersReport(f.s).workers.concat(workersReport(f.s).not_listed).map((e) => [e.model, `${e.taken} of ${e.number}`]));
 
 test('the list is exact models in an order, each once, with a number from 0 to 32', (t) => {
@@ -433,20 +397,6 @@ test('a name under the setting is in none of the lists it replaces, and a name t
   assert.ok(f.as('lead', () => startNext(f.s, 'opus-2', f.checkout, ROOM)), 'the other name still does');
 });
 
-/** Names moved under the setting, each with a checkout its last generation left. */
-function moved(t, workers, names, more = {}) {
-  const f = fixture(t, { workers, ...more });
-  setWorkspaceSettings(f.s, { finish_roles: [], workers_names: names });
-  f.checkouts = {};
-  for (const role of names) {
-    const repo = join(f.dir, `repo-${role}`); spawnSync('git', ['init', '-q', repo]);
-    f.checkouts[role] = registerCheckout(f.s, repo).checkout_id;
-    f.s.event('supervisor-replace', role, 'retired', { reason: 'test', worker_id: `old-${role}`, generation: 1, checkout_id: f.checkouts[role] });
-  }
-  f.round = (io = {}) => { const log = []; const got = f.as('lead', () => workersRound(f.s, { log: (e) => log.push(e), room: ROOM, blocked: () => false, ...io })); return Object.assign(got.map((x) => `${x.task} ${x.role} ${x.model}`), { log }); };
-  f.waits = (io = {}) => f.as('lead', () => wouldDecide(f.s, { room: ROOM, ...io })).filter((x) => x.setting === 'wait').map((x) => `${x.id} ${x.reason}`);
-  return f;
-}
 const model = (f, role, value) => f.s.run('UPDATE roles SET model=? WHERE name=?', value, role);
 
 test('a ready task gets a fresh start of the first model with a free place, on the lowest free name, with the model written on it (T4727)', (t) => {

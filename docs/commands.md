@@ -358,7 +358,7 @@ The workspace (T2818): `--workspace NAME` (or `SASSATO_WORKSPACE`) is given to e
 
 ### Before an install: the real-database check (T2578)
 
-HA runs `scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]` before every install, with the
+HA runs `scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE] [--installed DIR]` before every install, with the
 built checkout and the live database's path; the install announcement quotes its last line (`real-db-check PASS …` or `FAIL …`).
 The order is: build, real-db check, install, migrate, doctor. A FAIL is not installed; it goes to the orchestrator.
 
@@ -370,6 +370,19 @@ also on failure or a signal. It never writes to the real database and prints no 
 with the build under test: `migrate` then `doctor` (both exit 0); `context --brief`, `inbox`, `tasks` and `humans` each under 5 s; one look of the
 wake loop (`findStalls`, which must run) under 1 s; a wake for the role ends within 150 s naming an urgent mail sent to it. The copy holds people's
 words: none of it goes into a repository, CI, a pull request or a reviewer's input. Exit 0 on PASS, 1 on FAIL, 2 on a usage error.
+
+**Compared with the installed build (T6784).** `scripts/install.sh` runs `scripts/real-db-compare.mjs` on its copy of the live
+database before it switches anything, in a dry run too, and installs nothing when it fails; the check above ends with it as well. It can also be run alone
+(`node scripts/real-db-compare.mjs NEW_BUILD DB [--installed DIR] [--workspace NAME] [--role ROLE]`, about half a minute). Each build
+migrates a copy of its own, then runs `context --brief`, `inbox`, `tasks`, `pick`, `workers`, `supervise status`, a wake's look and the
+supervisor's round, twice each from the same clock; the second run is counted. `scripts/query-count.mjs` counts the SQL statements from outside, so the load of the
+machine does not matter and an older build needs no counter. It fails when a command asks **a fifth more and at least 20 more** queries than the installed build, and when it
+starts a program or looks at every process under the write lock more often than that build does. Processor time is shown and only noted.
+An install hold is cleared in the copies, and a round that still waits for an install fails the check, since half of it would go unmeasured.
+The round is measured where it can start, signal and reach nothing and write only beside the copy; it is not run otherwise.
+
+Growth that is wanted is let through by a line in `scripts/real-db-allowed.txt`, in the pull request that brings it and read with it:
+`COMMAND QUERIES TASK why`. It passes up to that figure. Once that build is installed it is the one compared with, and the line goes.
 
 ## Tasks, ownership and reviews
 
@@ -388,6 +401,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `add TITLE --johan-feedback`, `update T1 --expect VERSION --johan-feedback|--no-johan-feedback` | The explicit Johan feedback mark (T2497): task JSON (`tasks`, `show`) carries `johan_feedback: true|false`, never inferred from text or names. Anyone who may write the task sets it (HA, for the reports a human gives it); only a human clears it; the task history keeps who and when. **Closing it (T2436):** `done` on a marked task is refused unless a note of its current closing (nothing from before a reopen) has a line `Verify: <a smithable.ai page and the release it is in> \| <a local command>`, or `Verify: nothing to see: <why>`; the refusal prints the form. `tasks --johan-feedback` lists the open marked tasks, and `tasks --closed-since DATE --johan-feedback` the closed ones; each closed item carries `johan_feedback` and `verify` (the line without its label, or null), and the text list prints it under the task, so a script reads it without a text search. A human closing is not refused. |
 | `add TITLE --area A[,B] --type T`, `update T1 --expect VERSION --area A[,B]|none --type T|none`, `tasks --area A[,B] --type T`, `tasks --uncategorised` | A task's area (one or more of studio, ui, spec, apps, ai, service, security, workflow, docs) and type (one of feature, bug, test, chore, research, design, review, decision) (T2634). Both optional; an unknown value is refused with the list; `none` clears. Task JSON carries `area` (a list) and `type`. `tasks --area` with several areas lists a task in any of them; `--uncategorised` lists tasks with neither. The text list shows `[type area,area]` after the state. Old tasks are not backfilled. |
 | `update T1 --expect VERSION [--title TEXT] [--body TEXT] [--priority N\|now\|normal] [--for ROLE\|none]` | Reject stale client versions; only a human moves a task into or out of 90 and above |
+| `reassign T1 --reason TEXT --expect VERSION [--to ROLE\|KIND-*\|none] [--must TIER/EFFORT\|none] [--should MODEL[+ADVISOR]/EFFORT\|none] [--priority N]` | The orchestrator gives any task to somebody else, or changes its model, effort or priority, with a reason the task keeps ([reassigning](#reassigning-a-task-t6781)) |
 | `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims; the assigner's own blockers (made by it, waiting on it) are resolved with it |
 | `release T1 REASON` | Remove ownership/lease, keep routing target; clear --for separately if needed |
 | `submit T1 SUMMARY [--reviewer ROLE[,ROLE]]` | Doing → review; summary should include refs/tests/handoff details. Work already in review is submitted again the same way, for a new head or another reader: an earlier approval no longer counts, and a named reader who is not asked this time is told. The waiters of the named reviewers wake; without `--reviewer`, the task's creator's waiter wakes when an agent other than the owner created it, else every eligible role's |
@@ -1325,6 +1339,7 @@ A task carries the model class it needs and whether it leads to a heavy job. Bot
 - `--needs tier-1|tier-2|tier-3|sonnet|opus|core|review`: the [cross-provider tiers](placement.md#built-in-checks) are opt-in. The legacy `core` is Opus with Fable's read before merge. Unset reads as `opus`;
   `update T1 --needs none` clears it.
 - `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). The recommendation below respects explicit effort. It leaves role settings and resumes unchanged.
+- `--must TIER/EFFORT`, `--should MODEL[+ADVISOR]/EFFORT` (T6781, on `add` and `reassign`): the lowest level the task may be done at, and what it is best done with ([below](#reassigning-a-task-t6781)). They stand in place of `--needs` and `--effort`; a task has one pair or the other.
 - `--heavy` / `--no-heavy`: the task leads to a gate, a benchmark or container tests.
 - `--category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design` and `--size small|medium|large` (T3033): what kind of work the task is and how big, for `stats tasks`. Both optional, one value each, `none` clears; an unknown value is refused with the list. Task JSON carries `category` and `size` (null when unset). They sit beside `--area` and `--type` (T2634) and the task's own `kind` (work or topic), which are unchanged.
 
@@ -1341,6 +1356,39 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
   load is at or above the core count, only a task whose category is research, review, design or docs and that is
   not heavy is given (T3220): a first line says the load limited the pick, and each line's why says so; with none
   such eligible task, one line says nothing is picked and why. During an install hold nothing is given, whatever the load. `--load` and `--mem` override the readings, as `job run` does.
+
+### Reassigning a task (T6781)
+
+    sassato reassign T1 --to opus-2 --must tier-1/high --should claude-opus-5-6/high --reason "Astra is kept for reads" --expect 3
+
+The orchestrator may at any time change who has a task, its MUST and SHOULD, and its priority. The coordinator of
+the day (`hassist`) may do the same for a task that waits and nobody holds, and a human for any. `--reason` (15
+characters or more) is required and stays in the task's history with who asked. Priorities of 90 and above are set
+and lowered by a human only.
+
+- **MUST** is the lowest tier and effort: `tier-1/high`, `tier-2/medium`. `tier-1` alone means `tier-1/high`, another
+  tier alone means `medium`. The tier is compared first and the effort within it. Opus 5.6, Astra and Fable are tier-1
+  from high effort up and tier-2 below it; Fable at high stands level with Opus at high.
+- **SHOULD** is the exact model, with its advisor, and the effort that are preferred. It must meet the MUST itself.
+- The supervisor starts what the SHOULD says. When that model is short (its places are taken, its provider is at its
+  usage limit, no name is free, or it is not in the workers setting) the task goes to the next entry that meets the
+  MUST, and the task's history says which and why (`should-left`). When none meets it, the task waits.
+- A session whose recorded model and effort are below the MUST cannot take the task.
+- A task without marks is placed by its `--needs` and `--effort`, as before. `--must none` and `--should none` take
+  the marks away.
+
+**A task in a session's hands** has one holder throughout. The change is recorded at once, the holder is told, and it
+takes effect when the holder has given the task up (`release`, or its hand-over), or its session is proved gone. A
+worker started for the task is asked to hand over, by the orchestrator or, where it may not ask, by the supervisor's
+next round; one that holds other work too is asked once that is closed. A start that was asked for and not yet made is
+refused, and the task goes where it was given. During an install hold a change is recorded, and no held task moves. The
+task's version does not change until then, so the holder's own writes are not refused; `show` prints it as
+`reassigning`. A new `reassign` replaces a waiting one, `--to` the holder takes it back and tells it, and it lapses when the task
+is closed, approved or handed on by a human. A holder that already meets the new marks goes on with the task.
+
+A reason passes no refusal: review independence, a role that is stopped or on hold, a STOP, the model barred from the core, and an approved change (whose author stays its author) are refused as before.
+
+`update T1 --for ROLE` by a coordinator on a task that is neither made by it nor for it needs `--placement-reason`.
 
 ### Model recommendations (T3550)
 

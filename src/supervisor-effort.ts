@@ -4,7 +4,7 @@ import { providerAdaptors, targetOf, type Adaptors } from './effort-adaptors.js'
 import { changeForUsage, EFFORT, EFFORT_WAIT_MS, effortWorker, inHand, lastStepOf, levelOf, say, settleEffort, writeLevel, type Change, type Live, type Step } from './effort-change.js';
 import { activeStop } from './control.js';
 import { send } from './coordination.js';
-import { EFFORT_RANK as RANK } from './task-effort.js';
+import { EFFORT_RANK as RANK } from './task-levels.js';
 import { OWN_WRITE } from './mail-wait.js';
 import type { Row, Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';

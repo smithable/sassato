@@ -7,10 +7,11 @@ import { holdActive } from './install-hold.js';
 import { once } from './look.js';
 import type { Row, Store } from './storage.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
-import { EFFORT_RANK as RANK, effortForTask, effortRecord, recordedEffort, type StartEffort } from './task-effort.js';
+import { effortForTask, effortRange, effortRecord, isCritical, recordedEffort } from './task-effort.js';
+import { EFFORT_RANK as RANK } from './task-levels.js';
 import { usagePace } from './usage-advisory.js';
 import { busyOf } from './busy.js';
-import { DEFAULT_BUSY_CAP_MINUTES, workspaceSettings } from './workspace-settings.js';
+import { DEFAULT_BUSY_CAP_MINUTES, roleAdvisor, workspaceSettings } from './workspace-settings.js';
 
 /** Every step of a change is an event of this entity on the role. `level` is what recordedEffort reads. */
 export const EFFORT = 'supervisor-effort';
@@ -72,14 +73,16 @@ const saving = (s: Store, provider: string): 'saving' | 'over' | 'unknown' =>
 
 interface Wanted { effort: string; source: string }
 /**
- * What a task asks for, and the least it may run at while usage is saved. The one place that decides it (T6781 puts a
- * task's MUST and SHOULD here): a task's own effort, tier-1, critical and UI work are never lowered, only a role's default.
+ * What a task asks for, and the least it may run at while usage is saved. Undefined when this
+ * model meets the task's MUST at no effort. The range is T6781's; an unmarked task lowers only a role's default. Sensitive
+ * and core work is never lowered, whatever its level came from.
  */
 export function taskEffort(s: Store, role: string, w: Live, row: Row): { preferred: Wanted; least: string } | undefined {
-  let wants: StartEffort;
-  try { wants = effortForTask(row, { ...once(s, ['role', role], () => s.role(role)), provider: w.provider, model: w.model }); } catch { return undefined; }
-  if (!wants.effort) return undefined;
-  return { preferred: { effort: wants.effort, source: wants.source }, least: wants.source.startsWith('role') && rank(wants.effort) > MEDIUM ? 'medium' : wants.effort };
+  try {
+    const runs = { ...once(s, ['role', role], () => s.role(role)), advisor: roleAdvisor(workspaceSettings(s), role), provider: w.provider, model: w.model };
+    const range = effortRange(row, runs), { effort, source } = effortForTask(row, runs);
+    return range && effort ? { preferred: { effort: range.preferred, source }, least: isCritical(row) ? range.preferred : range.lowest } : undefined;
+  } catch { return undefined; }
 }
 /** The most of what the tasks it still holds must have: a verdict or an answer sends it back to one with no take. */
 function stillNeeded(s: Store, role: string, w: Live): Wanted | undefined {

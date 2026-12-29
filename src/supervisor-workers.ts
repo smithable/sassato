@@ -19,6 +19,7 @@ import { assertRead, tellReaders } from './supervisor-reads.js';
 import { blockedRole } from './supervisor-successor.js';
 import { askStart, START, type Asked } from './supervisor-start.js';
 import { startEffort } from './task-effort.js';
+import { taskLevels } from './task-levels.js';
 import { allHandedOff, change } from './tasks.js';
 import { countOf, label, nameFits, placesOf, same, unfit, wouldDecide, type Model, type Would } from './workers.js';
 import { MAX_WORKERS, workspaceSettings } from './workspace-settings.js';
@@ -98,6 +99,8 @@ function start(s: Store, x: Would): Row {
     if (row.owner !== role) change(s, row, { owner: role, for_role: role }, 'assigned', { note });
     request = askStart(s, role, { task: x.id, checkout, by: WORKERS_BY, picked: !named });
   }
+  // T6781: usage or the places are short, so another model than the SHOULD's does it; never one below the MUST.
+  if (x.left) s.event('task', x.id, 'should-left', { role, request, should: taskLevels(row).should, runs: { model: label(x.start!), effort: startEffort(s, role, x.id).effort }, reason: x.left });
   return { task: x.id, role, model: label(x.start!), request };
 }
 

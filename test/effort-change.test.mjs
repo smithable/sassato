@@ -310,3 +310,23 @@ test('the placement rules judge a take by the change it waits for, and only one 
   const said = f.s.tx(() => askEffort(f.s, 'a', f.s.task(id), { from: 'medium', to: 'high', source: 'fixture' }));
   assert.match(said, /is not taken: w takes it once its effort is changed/); assert.deepEqual(f.steps(), ['requested']);
 });
+
+test('a marked task: its MUST is what the session is raised for, and never lowered below (T6781)', async (t) => {
+  const f = live(t, { model: OPUS }), id = f.task({ must: 'tier-1/high' });
+  f.mark('busy'); refused(() => f.take(id, 'medium'), /asks for high effort/); f.mark('free');
+  await f.round(); assert.deepEqual(f.calls, ['medium>high']);
+  assert.equal(f.take(id, 'high').status, 'doing');
+  // Saving usage lowers the SHOULD to the MUST's own effort and no further.
+  const h = live(t, { model: OPUS, effort: 'high' }), mild = h.task({ must: 'tier-2/medium', should: 'claude-opus-5-6/high' });
+  usage(h, 'claude'); h.mark('busy'); refused(() => h.take(mild, 'high'), /asks for medium effort .*lowered to save usage/s);
+  const g = live(t, { model: SOL }), out = g.task({ must: 'tier-1/high' });
+  refused(() => g.take(out), /tier-1/, 3); assert.deepEqual(g.steps(), [], 'no effort makes this model meet it');
+});
+
+test('sensitive and core work is not lowered to save usage, also when its level is only the role\'s', (t) => {
+  for (const kind of [{ critical: true }, { category: 'sassato' }]) {
+    const f = live(t, { effort: 'high', role_effort: 'high' }), id = f.task(kind);
+    usage(f, 'claude'); f.mark('busy');
+    assert.equal(f.take(id, 'high').status, 'doing', JSON.stringify(kind)); assert.deepEqual(f.steps(), []);
+  }
+});

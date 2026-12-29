@@ -18,6 +18,8 @@ import { checkQuestionNextSteps, humanRole, questionNextSteps } from './humans.j
 import { once } from './look.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
+import { marksPatch, pendingReassign, settleReassign } from './reassign.js';
+import { mustOf, taskLevels } from './task-levels.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
@@ -49,7 +51,7 @@ export const SIZES = ['small', 'medium', 'large'];
 export function categoryValue(value: string): string { check(CATEGORIES.includes(value), `Unknown category ${value}; use one of: ${CATEGORIES.join(', ')}`, 2); return value; }
 export function sizeValue(value: string): string { check(SIZES.includes(value), `Unknown size ${value}; use one of: ${SIZES.join(', ')}`, 2); return value; }
 export function typeValue(value: string): string { check(TYPES.includes(value), `Unknown type ${value}; use one of: ${TYPES.join(', ')}`, 2); return value; }
-export const taskView = (row: Row): Row => ({ ...row, status: closing(row) ? 'closing' : row.status, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? 'opus', effort: row.effort ?? null, category: row.category ?? null, size: row.size ?? null, heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
+export const taskView = (row: Row): Row => ({ ...row, status: closing(row) ? 'closing' : row.status, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? 'opus', effort: row.effort ?? null, must: mustOf(row) ? `${row.needs}/${row.must_effort}` : null, should: row.should_model ? `${row.should_model}/${row.effort}` : null, category: row.category ?? null, size: row.size ?? null, heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
 const blockerView = (row: Row): Row => ({ ...row, id: `B${row.id}`, task_id: `T${row.task_id}` });
 const questionView = (row: Row): Row => ({ ...row, id: `H${row.id}`, task_id: `T${row.task_id}`, blocker_id: `B${row.blocker_id}`, options: JSON.parse(row.options), seen: row.seen ? JSON.parse(row.seen) : null });
 // What to ask for when a task is another role's: who can pass it on, and the command they run (T972).
@@ -100,7 +102,9 @@ function executable(row: Row, person: boolean): void { check(!row.human_only || 
 function indexTask(s: Store, row: Row): void { s.index('task', taskId(row), row.title, row.body, { role: row.owner ?? row.for_role, status: row.status, updated_at: row.updated_at }); }
 export function change(s: Store, row: Row, patch: Row, action: string, detail: Row = {}): Row {
   safe(patch); safe(detail);
-  const values = { ...patch, version: row.version + 1, updated_at: now() };
+  // T6781: a reassignment that lapses with this write is over for good: nothing later brings it back.
+  const lapsed = row.reassign_event && patch.reassign_event === undefined && !pendingReassign(s, { ...row, ...patch });
+  const values = { ...patch, ...(lapsed ? { reassign_event: null } : {}), version: row.version + 1, updated_at: now() };
   const keys = Object.keys(values);
   // Keys only come from the module's fixed patches, never from user input.
   const result = s.run(`UPDATE tasks SET ${keys.map(k => `${k}=?`).join(',')} WHERE workspace_id=? AND id=? AND version=?`, ...Object.values(values) as Param[], s.ws, row.id, row.version);
@@ -147,7 +151,7 @@ function notWorkable(s: Store, row: Row, doing: string): string {
   }
   return `${id} is ${row.status}`;
 }
-function blocking(s: Store, row: Row): Row[] {
+export function blocking(s: Store, row: Row): Row[] {
   const explicit = s.all('SELECT * FROM blockers WHERE workspace_id=? AND task_id=? AND status=? ORDER BY id', s.ws, row.id, 'open').map(blockerView);
   const dependencies = s.all('SELECT t.id,t.title,t.status,t.owner FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? AND t.status!=? ORDER BY t.id', s.ws, row.id, 'done').map(r => ({ id: `D${row.id}-${r.id}`, kind: 'dependency', task_id: taskId(row), waiting_on: `T${r.id}`, body: r.title, status: 'open', dependency_status: r.status, owner: r.owner }));
   return [...explicit, ...dependencies];
@@ -155,7 +159,7 @@ function blocking(s: Store, row: Row): Row[] {
 function unblocked(s: Store, row: Row): void {
   const reasons = blocking(s, row); check(reasons.length === 0, `Task has unresolved blockers: ${reasons.map(r => r.kind === 'dependency' ? r.id : `${r.id} (made by ${r.created_by}, waiting on ${r.waiting_on})`).join(', ')}`, 4);
 }
-function notify(s: Store, recipients: string[], body: string, task: Row, extra: Row = {}): void {
+export function notify(s: Store, recipients: string[], body: string, task: Row, extra: Row = {}): void {
   const at = now(), sender = s.requireActor(); text(body);
   const to = [...new Set(recipients)].filter(r => r !== sender);
   if (!to.length) return;
@@ -166,10 +170,11 @@ function notify(s: Store, recipients: string[], body: string, task: Row, extra: 
   s.event('message', `M${n}`, 'sent', { recipients: to, task_id: taskId(task), body, workflow_mirror:true, ...extra });
 }
 export function lease(hours = 4): string { return new Date(Date.now() + integer(hours, 'lease hours', 1, 168) * 3_600_000).toISOString(); }
+export const priorityValue = (value: number): number => priority(value);
 function priority(value = 0): number { return integer(value, 'priority', 0, 100); }
 /** Priority NOW and above is a human's word: only a human role puts a task there or takes it out. */
 export const NOW = 90;
-const nowRule = 'Only a human sets or lowers priority ' + NOW + ' and above (now)';
+export const nowRule = 'Only a human sets or lowers priority ' + NOW + ' and above (now)';
 
 // T2834: the model class a task needs; core is Opus with Fable's read before merge.
 export const NEEDS = TASK_NEEDS;
@@ -183,7 +188,7 @@ const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NE
 const uiValue = (v: string) => { check(UI_STAGES.includes(v), `--ui takes ${UI_STAGES.join(', ')}, or none to clear it`, 2); return v; };
 const scopeValue = (v: string) => { check(SCOPES.includes(v), `--scope takes ${SCOPES.join(', ')}, or none to clear it`, 2); return v; };
 /** A placement check on the task as the write leaves it; a refusal throws inside the write's transaction, so nothing is written. */
-function placed(s: Store, task: Row, role: string | null | undefined, act: Act, reason?: string, extra: { pending?: string; ran?: string; allowHumanOverride?: boolean } = {}): Row {
+export function placed(s: Store, task: Row, role: string | null | undefined, act: Act, reason?: string, extra: { pending?: string; ran?: string; allowHumanOverride?: boolean } = {}): Row {
   if (!role) { check(reason === undefined, '--placement-reason applies only when a role is checked', 2); return {}; }
   const { allowHumanOverride, ...input } = extra;
   const result = enforcePlacement(s, { act, role, task, ...input }, reason, allowHumanOverride);
@@ -197,7 +202,7 @@ function placedTargets(s: Store, task: Row, reason?: string): Row {
   return results.length ? { placement: results.length === 1 ? results[0] : results } : {};
 }
 /** T4155: a kind is checked as the would-be worker it stands for (its family and advisor). */
-function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
+export function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
   let tier: ModelTier | undefined;
   if (act === 'read' ? isCritical(task) : isUiSpecialistWork(task.ui, task.work_type)) {
     tier = 'tier-1';
@@ -215,11 +220,11 @@ function contextOf(s: Store, task: Row, roles: (string | null | undefined)[], co
   return found.length ? { context: found.length === 1 ? found[0] : found } : {};
 }
 /** T4155: a task for a kind is open work: never human-only, spare or a topic. */
-function kindWork(row: Row): void {
+export function kindWork(row: Row): void {
   check(!row.for_kind || (!row.human_only && !row.spare && !isTopic(row)), `A task for a kind is open work for any fresh slot: not human-only, spare or a topic`, 2);
 }
 const withModel = (s: Store, detail: Row): Row => ({ ...detail, actor_model: snapshotOf(s, s.requireActor()) });
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; notBefore?: string; expectedActiveMinutes?: number; expectedMachineDemand?: string; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; /** T6781: TIER/EFFORT and MODEL[+ADVISOR]/EFFORT */ must?: string; should?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; notBefore?: string; expectedActiveMinutes?: number; expectedMachineDemand?: string; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 /** `from.unplaced` is for a task sassato makes for its own record, such as a rule proposal's for its proposer: no placement check applies. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string; unplaced?: boolean } = {}): Row {
@@ -244,6 +249,11 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.type !== undefined) s.run('UPDATE tasks SET work_type=? WHERE workspace_id=? AND id=?', typeValue(options.type), s.ws, n);
     if (options.needs !== undefined) s.run('UPDATE tasks SET needs=? WHERE workspace_id=? AND id=?', needsValue(options.needs), s.ws, n);
     if (options.effort !== undefined) s.run('UPDATE tasks SET effort=? WHERE workspace_id=? AND id=?', effortValue(options.effort), s.ws, n);
+    if (options.must !== undefined || options.should !== undefined) {
+      check(options.needs === undefined && options.effort === undefined, '--must and --should say what --needs and --effort would: give one pair', 2);
+      const marks = marksPatch(s.task(`T${n}`), options.must, options.should);
+      for (const key of ['needs', 'must_effort', 'should_model', 'effort']) if (key in marks) s.run(`UPDATE tasks SET ${key}=? WHERE workspace_id=? AND id=?`, marks[key], s.ws, n);
+    }
     if (options.heavy) s.run('UPDATE tasks SET heavy=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.category !== undefined) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', categoryValue(options.category), s.ws, n);
     if (options.size !== undefined) s.run('UPDATE tasks SET size=? WHERE workspace_id=? AND id=?', sizeValue(options.size), s.ws, n);
@@ -324,7 +334,7 @@ export function showTask(s: Store, task: string, options: { historyLimit?: numbe
   return s.snapshot(() => {
     const row = s.task(task), limit = integer(options.historyLimit ?? 100, 'history limit', 1, 1000);
     const history = s.all('SELECT * FROM events_all WHERE workspace_id=? AND entity=? AND entity_id=? AND id<? ORDER BY id DESC LIMIT ?', s.ws, 'task', task, integer(options.beforeEvent ?? Number.MAX_SAFE_INTEGER, 'before event', 1), limit).map(r => ({ ...r, id: `E${r.id}`, detail: JSON.parse(r.detail) }));
-    return { ...taskView(row), ...(isTopic(row) ? {} : { runtime: taskRuntime(s, row) }), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
+    return { ...taskView(row), ...(isTopic(row) ? {} : { runtime: taskRuntime(s, row) }), ...(pendingReassign(s, row) ? { reassigning: pendingReassign(s, row) } : {}), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
   });
 }
 const claimPatch = (role: string, hours?: number) => ({
@@ -474,7 +484,10 @@ function updateFlag(key: string, value: unknown): string {
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions, relayAction?: number): Row {
   return s.tx(() => {
     const row = s.task(task);
-    if (!retargetsOnly(s, row, options)) {
+    if (retargetsOnly(s, row, options)) {
+      // T6781 (Johan, H959): whoever moves another's task says why.
+      check([row.creator, row.for_role].includes(s.requireActor()) || human(s) || options.placementReason, `Say why ${taskId(row)} moves: sassato reassign ${taskId(row)} --to ${options.forRole ?? 'none'} --reason TEXT --expect ${row.version}, or --placement-reason TEXT here`, 2);
+    } else {
       const given = Object.entries(options).filter(([key, value]) => value !== undefined && key !== 'version');
       writable(s, row, false, { what: `change its ${given.map(([key]) => key === 'forRole' ? 'for' : key).join(', ') || 'fields'}`, command: `sassato update ${taskId(row)} --expect ${row.version} ${given.map(([key, value]) => updateFlag(key, value)).join(' ')}`.trim() });
     }
@@ -509,7 +522,10 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
     if (options.spare !== undefined && (options.spare ? 1 : 0) !== row.spare) patch.spare = options.spare ? 1 : 0;
     if (options.area !== undefined) patch.area = options.area === null ? '' : areaValue(options.area);
     if (options.type !== undefined) patch.work_type = options.type === null ? null : typeValue(options.type);
+    // T6781: marks were set on purpose, with a reason; they change the same way.
+    check(human(s) || options.needs === undefined && options.effort === undefined || !taskLevels(row).marked && !row.should_model, `${task} has a MUST or a SHOULD: the orchestrator changes them with a reason (sassato reassign ${task} --must … --should … --reason …)`, 3);
     if (options.needs !== undefined) patch.needs = options.needs === null ? null : needsValue(options.needs);
+    if (options.needs !== undefined && !isModelTier(patch.needs)) patch.must_effort = null;
     if (options.effort !== undefined) patch.effort = options.effort === null ? null : effortValue(options.effort);
     if (options.heavy !== undefined && (options.heavy ? 1 : 0) !== row.heavy) patch.heavy = options.heavy ? 1 : 0;
     if (options.category !== undefined) patch.category = options.category === null ? null : categoryValue(options.category);
@@ -548,12 +564,13 @@ export function handoffTask(s: Store, task: string, to: string, note: string, op
   return s.tx(() => {
     let row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'handoff summary');
     check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Registered checkout handoff requires --brief-file FILE and --expect VERSION; ownership stays pending verified retirement',4);
+    check(human(s) || !pendingReassign(s, row), `${task} is reassigned already: give it up with your hand-over note, and it goes where it was given (sassato release ${task} NOTE)`, 4);
     if (isKind(to)) {
       // T4155: given back to a kind: nobody holds it, any fresh slot of the kind takes it.
       const kind = kindValue(to); check(options.context === undefined, '--context goes with a slot named by role', 2);
       if (clearOwnBlockers(s, row, to, note)) row = s.task(task);
       const status = blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open';
-      const patch = { owner: null, for_role: null, for_kind: kind, lease_until: null, status, reviewed_by: null, review_note: null };
+      const patch = { owner: null, for_role: null, for_kind: kind, lease_until: null, status, reviewed_by: null, review_note: null, ...(row.reassign_event ? { reassign_event: null } : {}) };
       kindWork({ ...row, ...patch }); requireSlots(s, kind);
       return change(s, row, patch, 'handed-off', withModel(s, { note, ...placedKind(s, { ...row, ...patch }, kind, 'route', options.placementReason) }));
     }
@@ -576,7 +593,14 @@ export function applyNamedHandoff(s: Store, row: Row, to: string, note: string, 
   return result;
 }
 export function releaseTask(s: Store, task: string, note: string): Row {
-  return s.tx(() => { const row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'release reason'); check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Bound work cannot be released before verified retirement and handoff reconciliation',4); return change(s, row, { owner: null, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null }, 'released', { note }); });
+  return s.tx(() => { const row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'release reason');
+    check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Bound work cannot be released before verified retirement and handoff reconciliation',4);
+    if (pendingReassign(s, row)) {
+      check(!row.owner || !s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')", s.ws, row.owner), `${task} changes hands when your job has ended: release it then`, 4);
+      assertWorkAllowed(s, s.requireActor());
+      return settleReassign(s, row, { note })!;
+    }
+    return change(s, row, { owner: null, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null }, 'released', { note }); });
 }
 /** Submits work for review, or again while it is in review (a new head, another reader): the earlier verdict falls away and
  *  the read starts over. reviewers names the roles a review is asked of (their waiters wake);
