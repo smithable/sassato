@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { syncBuiltinESMExports } from 'node:module';
-import fs, { copyFileSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fixture } from './fixtures/controller.mjs';
 import { processIdentity, setRole } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { awaitingVerification, fenced, installFence, publishRecord, publishRelease, readRelease, releaseWait, supervisorUnit, verifyRelease } from '../dist/supervisor-release.js';
-import { checkInstallOperator, finishSupervisorInstall } from '../dist/supervisor-install.js';
+import { checkInstallOperator, finishSupervisorInstall, restartBlockers } from '../dist/supervisor-install.js';
+import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { START, openStart } from '../dist/supervisor-start.js';
 
@@ -161,6 +162,33 @@ test('only explicit recovery can retarget an interrupted install, without an unf
   await run('restart');
   assert.equal(restarts(),2);
   assert.equal(awaitingVerification(s,'reviewer',release),false);
+});
+
+test('a blocked worker whose program lives is named before the install, and by the restart that it refuses (T6716)',async t=>{
+  const {s,io,finish,restarts}=setup(t), policy=getSupervisorPolicy(s), at=new Date().toISOString();
+  assert.deepEqual(restartBlockers(s,io),[]);
+  s.run('DELETE FROM managed_controllers');
+  s.run('INSERT INTO managed_controllers(id,workspace_id,role,lock_path,pid,process_start,created_at) VALUES(?,?,?,?,?,?,?)',policy.controller_id,s.ws,policy.controller_role,realpathSync(policy.controller_lock),100,'boot:100',at);
+  s.run(`INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,pid,process_start,configuration_digest,updated_at)
+    VALUES('w1',?,'builder',?,3,'x','blocked','claude',4242,'boot:4242','x',?)`,s.ws,policy.controller_id,at);
+  s.run(`INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,payload,created_at,updated_at)
+    VALUES('t1','w1',3,'k','blocked','{}','{}',?,?)`,at,at);
+  const gone=io.gone, named=/builder generation 3 \(blocked\), its program 4242 not known to be gone: Pending or uncertain worker transition/;
+  io.gone=(pid,start)=>pid!==4242 && gone(pid,start);
+  const before=s.get('SELECT count(*) n FROM events').n, said=restartBlockers(s,io);
+  assert.equal(said.length,1); assert.match(said[0],named);
+  assert.equal(s.get('SELECT count(*) n FROM events').n,before);
+  await assert.rejects(finish(),named);
+  assert.equal(restarts(),0); assert.equal(fenced(s),false);
+  // Its program gone, the record alone still refuses, and the name is still said.
+  io.gone=gone;
+  assert.match(restartBlockers(s,io)[0],/^builder generation 3 \(blocked\): Pending/);
+  // More workers than the policy has places for refuse the restart too, whatever each of them is.
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,'extra','agent')",s.ws);
+  s.run(`INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at)
+    VALUES('w2',?,'extra',?,1,'x','blocked','claude','x',?)`,s.ws,policy.controller_id,at);
+  assert.equal(policy.maximum_workers,1);
+  assert.match(restartBlockers(s,io)[0],/inconsistent capacity/);
 });
 
 test('operator origin excludes unattended callers, self-declared assistants and ordinary workers',t=>{

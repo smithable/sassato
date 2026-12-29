@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 
 process.env.INSTALL_LOAD_WAIT = '0';   // T2812: no test waits for the real load; the wait test sets its own
 
+/** An installed build from before T6716, which answers its question as any command it does not know. */
+const OLDER = "if(process.argv[3]==='restart-check'){console.error('sassato: Unknown command supervise restart-check. Run sassato --help.');process.exit(2);}";
 // scripts/install.sh (T2564): every refusal before the switch leaves the installed build and the database alone.
 function fixture(t, { folder = false, fake = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-install-'));
@@ -20,7 +22,7 @@ function fixture(t, { folder = false, fake = false } = {}) {
   if (fake) {   // a project that builds, with a CLI that answers --version and fails doctor on the database named FAIL_DB
     writeFileSync(join(clone, 'package-lock.json'), '{"name":"fixture","version":"0.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.0.0"}}}\n');
     mkdirSync(join(clone, 'bin'));
-    writeFileSync(join(clone, 'bin', 'sassato.js'), 'const a=process.argv[2];if(a==="doctor"&&process.env.WS_LOG)require("fs").appendFileSync(process.env.WS_LOG,(process.env.SASSATO_WORKSPACE||"-")+"\\n");if(a==="--version")console.log(JSON.stringify({build:"fx1"}));else if(a==="doctor"&&process.env.SASSATO_DB===process.env.FAIL_DB)process.exit(1);\n');
+    writeFileSync(join(clone, 'bin', 'sassato.js'), 'const a=process.argv[2];if(a==="doctor"&&process.env.WS_LOG)require("fs").appendFileSync(process.env.WS_LOG,(process.env.SASSATO_WORKSPACE||"-")+"\\n");if(a==="--version")console.log(JSON.stringify({build:"fx1"}));else if(a==="doctor"&&process.env.SASSATO_DB===process.env.FAIL_DB)process.exit(1);else if(process.argv[3]==="restart-check"&&process.env.HELD_WORKER){console.error(process.env.HELD_WORKER);process.exit(4);}\n');
   }
   git(clone, 'add', '.'); git(clone, 'commit', '-q', '-m', 'main'); git(clone, 'push', '-q', 'origin', 'HEAD:main');
   const onMain = git(clone, 'rev-parse', 'HEAD');
@@ -31,7 +33,7 @@ function fixture(t, { folder = false, fake = false } = {}) {
   // With folder, the installed package is a real folder at the prefix (as on the real machine), not a link.
   const pkg = join(prefix, 'lib', 'node_modules', 'sassato'), at = folder ? pkg : installed;
   mkdirSync(join(prefix, 'lib', 'node_modules'), { recursive: true }); mkdirSync(join(at, 'dist'), { recursive: true }); mkdirSync(join(at, 'bin'), { recursive: true });
-  writeFileSync(join(at, 'dist', 'cli.js'), ''); writeFileSync(join(at, 'bin', 'sassato.js'), '');
+  writeFileSync(join(at, 'dist', 'cli.js'), ''); writeFileSync(join(at, 'bin', 'sassato.js'), OLDER);
   if (!folder) symlinkSync(installed, pkg);
   const db = join(dir, 'state.db'); writeFileSync(db, '');
   // The `sassato` command the script calls after the switch: whatever the global package then is.
@@ -94,6 +96,30 @@ test('a real folder as the installed package is switched by two renames, and a f
   const b = bad.run('--commit', bad.onMain, '--into', intoBad);   // doctor fails on the live database only, after the switch
   assert.notEqual(b.status, 0); assert.match(b.stderr, /is back in place/);
   bad.untouched(); assert.equal(existsSync(join(bad.pkg, 'dist', 'cli.js')), true); assert.equal(existsSync(join(intoBad, 'old-build')), false);
+});
+
+test('a worker that would refuse the supervisor\'s restart stops the install before the switch, in a dry run too (T6716)', (t) => {
+  const f = fixture(t, { folder: true, fake: true });
+  process.env.HELD_WORKER = 'builder generation 3 (blocked)'; process.env.INSTALL_RESTART_WAIT = '0';
+  t.after(() => { delete process.env.HELD_WORKER; delete process.env.INSTALL_RESTART_WAIT; });
+  const asked = join(f.dir, 'asked'), runs = () => existsSync(asked) ? readFileSync(asked, 'utf8').length : 0;
+  // The installed build's answer by the number of the question; without one it does not know the command.
+  const installed = (answer, code = 4) => writeFileSync(join(f.pkg, 'bin', 'sassato.js'), answer === undefined ? OLDER :
+    `if(process.argv[3]==='restart-check'){const f=require('fs');f.appendFileSync(${JSON.stringify(asked)},'.');const n=f.readFileSync(${JSON.stringify(asked)},'utf8').length;if(${answer}){console.error(process.env.HELD_WORKER);process.exit(${code});}console.log('{"clear": true}');}`);
+  const refused = (into, ...more) => {
+    rmSync(asked, { force: true });
+    const r = f.run('--commit', f.onMain, '--into', join(f.dir, into), ...more);
+    assert.notEqual(r.status, 0); assert.match(r.stderr, /builder generation 3 \(blocked\)[^]*could not be restarted after this install[^]*nothing was installed/);
+    f.untouched(); assert.equal(existsSync(join(f.dir, into)), false); return r;
+  };
+  installed(undefined); assert.match(refused('copy', '--dry-run').stdout, /proof on a copy/); refused('copy');
+  installed('true'); assert.doesNotMatch(refused('first', '--dry-run').stdout, /export/); assert.equal(runs(), 3, 'asked again before it counts');
+  installed('n>1'); assert.match(refused('late').stdout, /proof on a copy/); assert.equal(runs(), 4);
+  // A last question that fails in any other way is no yes, and the copy's answer from before does not stand in for it.
+  installed('n>1', 1); refused('fails'); assert.equal(runs(), 4);
+  // One that was only between two states holds nothing back, and the installed build's word is enough.
+  installed('n===1'); rmSync(asked);
+  const r = f.run('--commit', f.onMain, '--into', join(f.dir, 'through')); assert.equal(r.status, 0, r.stderr);
 });
 
 // T2818: the workspace, and the export folder of a run that failed.
@@ -175,7 +201,7 @@ test('the script works under umask 077 and makes its folder and the database cop
   const text = readFileSync(resolve('scripts/install.sh'), 'utf8');
   assert.match(text, /^set -euo pipefail\numask 077/m);
   assert.match(text, /mkdir "\$into"[^\n]*\nchmod 700 "\$into"/);
-  assert.match(text, /chmod 600 "\$into\/before\.db"/);
+  assert.match(text, /&& chmod 600 "\$1"[^]*\ncopy_live "\$into\/before\.db"/);
 });
 
 // T3182: the local npm test is skipped only for a commit on origin/main with a completed, successful CI run of that

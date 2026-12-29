@@ -26,6 +26,7 @@ import { fixture,until } from './fixtures/controller.mjs';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
 import { send,setRole } from '../dist/coordination.js';
+import { openReads,readsToPlace } from '../dist/supervisor-reads.js';
 import { placementCheck } from '../dist/placement.js';
 import { proposeRule } from '../dist/rules.js';
 import { blockedRole,clearReplacementBlock,scanScope,startOutcome,successorRound } from '../dist/supervisor-successor.js';
@@ -657,7 +658,7 @@ test('a failure after the signal blocks the role, whatever its words (T6554)',as
   assert.equal(blockedRole(f.s,'builder'),true,JSON.stringify(log));assert.throws(()=>process.kill(pid,0));
 });
 
-test('a review asked of the role after ready still stops the end of a name under the workers setting (T6609)',async t=>{
+test('a review asked of the role by name after ready does not hold up its end, and waits for its next session (T6719)',async t=>{
   const moved=run=>asHuman(run.f,()=>setWorkspaceSettings(run.f.s,{...workspaceSettings(run.f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
   const review=(f,reviewers)=>{const id=newTask(f,'To be read'),actor=f.s.actor;f.s.run("UPDATE roles SET model='claude-sonnet-5-5' WHERE name='first'");f.s.actor='first';takeTask(f.s,id);submitTask(f.s,id,'Ready to read',reviewers);f.s.actor=actor;return Number(id.slice(1));};
   for(const [name,when,arrive] of [
@@ -666,19 +667,27 @@ test('a review asked of the role after ready still stops the end of a name under
   ])await t.test(name,async t=>{
     const {f,io,log,ready}=await idleHandover(t,{model:'claude-opus-5-5',before:moved});json(await ready());
     const pid=worker(f).pid;log.length=0;
-    if(when==='round')arrive(f);else atSignal(io,()=>arrive(f));
+    let came=false;
+    if(when==='round')arrive(f);else atSignal(io,()=>{if(!came){came=true;arrive(f);}});
     await successorRound(f.s,Date.now(),io);
-    assert.match(JSON.stringify(log),when==='round'?/Work arrived after the idle handover request/:/Work arrived before idle shutdown/);
-    assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+    if(when==='signal'){
+      // One that comes under the last guard costs a round, no more: it is judged in the next.
+      assert.match(JSON.stringify(log),/Work arrived before idle shutdown/);assert.equal(worker(f).pid,pid);
+      await successorRound(f.s,Date.now(),io);
+    }
+    assert.equal(worker(f),undefined,JSON.stringify(log));assert.throws(()=>process.kill(pid,0));
+    // 'builder' is a slot of no kind: the read stays its own, for a start by that name.
+    assert.deepEqual(openReads(f.s).map(read=>[read.named,read.kinds]),[[['builder'],[]]]);
   });
 });
 
-test('a reviewer that wrote ready ends when the reread is asked of another kind, and stays for one of its own (T6690)',async t=>{
+test('a reviewer that wrote ready ends whoever the reread is asked of, its own kind or itself too (T6690, T6719)',async t=>{
   const role='opus-1',kit=successorKit(role);
   for(const [name,when,kind,ends,archived] of [
     ['another kind, after ready','round','astra-*',true],
     ['another kind, just before the signal','signal','astra-*',true],
-    ['its own kind, after ready','round','opus-*',false],
+    ['its own kind, after ready','round','opus-*',true],
+    ['itself, after ready','round','opus-1',true],
     ['its own kind, just before the signal','signal','opus-*',false],
     ['its own kind, just before the signal, its verdict archived','signal','opus-*',false,true],
   ])await t.test(name,async t=>{
@@ -701,12 +710,46 @@ test('a reviewer that wrote ready ends when the reread is asked of another kind,
       const columns=f.s.all("SELECT name FROM pragma_table_info('events')").map(c=>c.name).join(),which="FROM events WHERE entity='task' AND entity_id=? AND action='review-rejected'";
       f.s.run(`INSERT INTO archive_events(${columns}) SELECT ${columns} ${which}`,made);f.s.run('DELETE '+which,made);
     }
-    if(when==='round')arrive();else atSignal(io,arrive);
+    let came=false;
+    if(when==='round')arrive();else atSignal(io,()=>{if(!came){came=true;arrive();}});
     await retire();
-    if(ends){assert.equal(kit.worker(f),undefined,JSON.stringify(log));return assert.equal(fake.termed(2),true);}
-    assert.match(JSON.stringify(log),when==='round'?/Work arrived after the idle handover request/:/Work arrived before idle shutdown/);
-    assert.equal(kit.worker(f).state,'ready');assert.equal(blockedRole(f.s,role),false);
-    assert.equal(kit.worker(f).pid,pid);assert.equal(fake.termed(2),false);
+    if(!ends){
+      assert.match(JSON.stringify(log),/Work arrived before idle shutdown/);
+      assert.equal(kit.worker(f).state,'ready');assert.equal(blockedRole(f.s,role),false);
+      assert.equal(kit.worker(f).pid,pid);assert.equal(fake.termed(2),false);
+      await retire();
+    }
+    assert.equal(kit.worker(f),undefined,JSON.stringify(log));assert.equal(fake.termed(2),true);
+    // Nobody has it yet: the next start for the kind takes it up.
+    if(kind!=='astra-*')assert.deepEqual(readsToPlace(f.s).map(read=>[read.task,read.role,read.kind]),[[made,undefined,'opus-*']]);
+  });
+});
+
+test('a reviewer that declares ready passes on a read by name it has not begun, and is kept by one it has (T6719)',async t=>{
+  const role='opus-1',kit=successorKit(role),as=(f,actor,act)=>{const was=f.s.actor;f.s.actor=actor;try{return act();}finally{f.s.actor=was;}};
+  for(const begun of [false,true])await t.test(begun?'begun':'not begun',async t=>{
+    const run=await kit.successor(t,'claude-opus-5-6'),{f,io,log,fake}=run,{endWaiter,ready}=await kit.handingOver(run,2);
+    await endWaiter();
+    asHuman(f,()=>{
+      setRole(f.s,'first',{model:'claude-sonnet-5-5'});
+      setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:[role],workers:[{model:'claude-opus-5-6',advisor:null,number:1}]});
+    });
+    f.s.run("UPDATE receipts SET state='done' WHERE recipient=?",role);
+    f.s.run("UPDATE tasks SET status='done' WHERE id=?",f.s.task(f.task.id).id);
+    await successorRound(f.s,Date.now(),io);
+    json(await fake.ask(2,'ack','M'+f.s.get("SELECT max(id) id FROM messages WHERE handover=1").id));
+    const id=newTask(f,'To be read');as(f,'first',()=>{takeTask(f.s,id);submitTask(f.s,id,'Ready to read',[role]);});
+    const submission=openReads(f.s)[0].submission,w=kit.worker(f);
+    if(begun)f.s.event('supervisor-read',role,'given',{task:id,submission,kind:'opus-*',worker_id:w.id,generation:w.generation});
+    const said=await ready();
+    if(begun){
+      assert.notEqual(said.code,0);assert.match(said.err,new RegExp(`prevent idle shutdown; continue working: has the read of ${id} to give`));
+      return assert.equal(kit.worker(f).state,'running');
+    }
+    assert.deepEqual(json(said).reads_passed_on,[{task:id,kind:'opus-*'}]);
+    assert.deepEqual(openReads(f.s).map(read=>[read.submission,read.named,read.kinds]),[[submission,[],['opus-*']]]);
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(kit.worker(f),undefined,JSON.stringify(log));
   });
 });
 
