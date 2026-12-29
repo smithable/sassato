@@ -198,7 +198,9 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
   }
 
   // A ready task with no worker: the first entry that may do it and has a free place starts fresh; else it waits.
-  for (const row of rows) {
+  const queue = [...rows], behind = new Set<Row>();
+  next: for (let turn = 0; turn < queue.length; turn++) {
+    const row = queue[turn];
     if (given.has(row.id) || skip?.(row)) continue;
     const target = (row.owner ?? row.for_role) as string | null, needs = String(row.needs ?? 'opus');
     let models: WorkerEntry[] = entries;
@@ -245,6 +247,12 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
             return !unfit(s, candidate, entry, !!named, named ?? undefined) && !(slot && unfit(s, candidate, entry, !!named, slot));
           });
           if (higher) {
+            // T6781: tier-1 work goes first, and the SHOULD has the next place when there is one: it steps behind that task.
+            let after = wanted && preferred(entry) ? queue.indexOf(higher, turn + 1) : -1;
+            if (after > 0) {
+              while (behind.has(queue[after + 1])) after += 1;
+              behind.add(row); queue.splice(after + 1, 0, row); continue next;
+            }
             waits.push({ key: `tier-1:${label(entry)}`, text: `Tier-1 task T${higher.id} is ready for ${slot ?? label(entry)}` });
             continue;
           }

@@ -140,6 +140,13 @@ test('the supervisor starts the SHOULD, leaves it when its places or its usage a
   assert.deepEqual([...g.round()], [`${d} sol-1 ${SOL}`]);
   assert.match(last(g, d, 'should-left').reason, /claude is out of its limit/);
   assert.equal(g.s.task(top).owner, null); assert.match(g.waits().find((x) => x.startsWith(top)), /claude is out of its limit/);
+  // Tier-1 work goes first, but it takes the SHOULD's place only when there is not one for both.
+  for (const [places, want] of [[2, NEW], [1, SOL]]) {
+    const j = lead(moved(t, `${SOL}=1,${NEW}=${places}`, ['sol-1', 'opus-1', 'opus-2'])), first = j.task('First', { priority: 80 }), high = j.task('Tier one', { needs: 'tier-1' });
+    give(j, first, { must: 'tier-2/medium', should: `${NEW}/high` });
+    const starts = [...j.round()]; assert.equal(starts[0], `${high} opus-1 ${NEW}`); assert.equal(starts[1], `${first} ${want === NEW ? 'opus-2' : 'sol-1'} ${want}`);
+    assert.equal(last(j, first, 'should-left')?.reason, want === NEW ? undefined : `${NEW} 1 of 1`);
+  }
   // An unmarked task is decided as before.
   const h = moved(t, `${SOL}=1,${NEW}=1`, ['sol-1', 'opus-1']), e = h.task('E');
   assert.deepEqual([...h.round()], [`${e} sol-1 ${SOL}`]);
