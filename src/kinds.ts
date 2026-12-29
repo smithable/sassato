@@ -3,6 +3,7 @@ import { check } from './errors.js';
 import { searchLog } from './log-search.js';
 import { familyOf, reportLine } from './placement.js';
 import { modelTier, type ModelTier } from './model-needs.js';
+import { once } from './look.js';
 import type { Row, Store } from './storage.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
@@ -27,7 +28,8 @@ export interface Slots { kind: string; slots: string[]; left: { role: string; wh
  * The slots of a kind: agent roles of the supervisor policy (every agent role without one) named NAME-<number>, the
  * name before the number exactly, whose model family is the name's first word and advisor family its second, if any.
  */
-export function slotsOf(s: Store, kind: string): Slots {
+export const slotsOf = (s: Store, kind: string): Slots => once(s, ['slots', kind], () => readSlots(s, kind));
+function readSlots(s: Store, kind: string): Slots {
   kindValue(kind);
   const prefix = kind.slice(0, -2), [family, advisor, ...more] = prefix.split('-'), settings = workspaceSettings(s), out = keptOut(s);
   const policy = getSupervisorPolicy(s), number = (r: string) => Number(r.slice(prefix.length + 1));
@@ -53,7 +55,8 @@ export function kindsOf(s: Store, role: string): string[] {
 }
 
 /** When the role's current session began: its running managed generation's launch intent, else its live session's start. */
-export function sessionOf(s: Store, role: string): { at: string; worker?: Row } | undefined {
+export const sessionOf = (s: Store, role: string): { at: string; worker?: Row } | undefined => once(s, ['session', role], () => readSession(s, role));
+function readSession(s: Store, role: string): { at: string; worker?: Row } | undefined {
   const w = s.get("SELECT * FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, role);
   const at = w ? s.get('SELECT min(created_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at : undefined;
   if (w && at) return { at: String(at), worker: w };
@@ -62,8 +65,8 @@ export function sessionOf(s: Store, role: string): { at: string; worker?: Row } 
 }
 /** The first task the role claimed since its current session began, if any: a slot with none is fresh. */
 export function tookSince(s: Store, role: string, at: string): string | undefined {
-  return searchLog(s, `took:${role}:${at}`, (after, upto, found) => found
-    ?? s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND created_at>=? AND id>? AND id<=? ORDER BY id LIMIT 1", s.ws, role, at, after, upto))?.entity_id as string | undefined;
+  return once(s, ['took', role, at], () => searchLog(s, `took:${role}:${at}`, (after, upto, found) => found
+    ?? s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND created_at>=? AND id>? AND id<=? ORDER BY id LIMIT 1", s.ws, role, at, after, upto)))?.entity_id as string | undefined;
 }
 export function fresh(s: Store, role: string): boolean {
   const session = sessionOf(s, role);
@@ -71,6 +74,11 @@ export function fresh(s: Store, role: string): boolean {
 }
 
 export const SAME_FILES_MS = 8 * 3_600_000;
+/** T6687: every same-files offer made to this generation of the role, read once for a look at many tasks. */
+export const offersTo = (s: Store, role: string, worker: Row): { at: string; detail: Row }[] => once(s, ['offers-to', role, worker.id, worker.generation], () =>
+  s.all(`SELECT created_at,detail FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id=? AND action='offered'
+    AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC`, s.ws, role, worker.id, worker.generation)
+    .map(e => ({ at: String(e.created_at), detail: JSON.parse(String(e.detail)) })));
 /**
  * A same-files offer (supervisor-next offerSameFiles) is the slot's context reuse only while it stands: made to the
  * actor's running generation, under eight hours old, its mail not acknowledged (that declines it), and the task as it
@@ -79,10 +87,9 @@ export const SAME_FILES_MS = 8 * 3_600_000;
 export function standingOffer(s: Store, row: Row, role: string, worker: Row | undefined): boolean {
   if (!worker || row.owner || row.status !== 'open') return false;
   const since = new Date(Date.now() - SAME_FILES_MS).toISOString();
-  return s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id=? AND action='offered' AND created_at>?
-    AND json_extract(detail,'$.task')=? AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC`, s.ws, role, since, `T${row.id}`, worker.id, worker.generation)
-    .some(e => {
-      const d = JSON.parse(String(e.detail)), message = Number(String(d.message ?? '').replace(/^M/, ''));
+  return offersTo(s, role, worker).some(({ at, detail: d }) => {
+      if (!(at > since) || d.task !== `T${row.id}`) return false;
+      const message = Number(String(d.message ?? '').replace(/^M/, ''));
       const receipt = s.get('SELECT state FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', s.ws, message, role);
       return d.for_kind === row.for_kind && !!receipt && receipt.state !== 'done';
     });

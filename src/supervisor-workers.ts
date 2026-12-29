@@ -12,12 +12,12 @@ import { providerOfFamily } from './model-needs.js';
 import { familyOf } from './placement.js';
 import { barredRoles } from './pick.js';
 import { WORKERS_BY } from './supervisor-next.js';
-import { bound, lastCheckout, lastRetired, noRoomNow, once, readOnce, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
+import { allBound, allOnOffer, lastCheckout, lastRetired, noRoomNow, once, readOnce, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, tellReaders } from './supervisor-reads.js';
 import { blockedRole } from './supervisor-successor.js';
 import { askStart, START, type Asked } from './supervisor-start.js';
-import { change, pendingHandoff } from './tasks.js';
+import { allHandedOff, change } from './tasks.js';
 import { countOf, label, nameFits, placesOf, same, unfit, wouldDecide, type Model, type Would } from './workers.js';
 import { MAX_WORKERS, workspaceSettings } from './workspace-settings.js';
 
@@ -26,18 +26,20 @@ export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: numbe
 const number = (role: string): number => Number(/\d+$/.exec(role)?.[0] ?? 0);
 
 /** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free. */
-export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked = (role: string): boolean => blockedRole(s, role)): { role: string } | { why: string } {
-  const provider = providerOfFamily(familyOf(m.model)), barred = barredRoles(s), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
+export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked?: (role: string) => boolean): { role: string } | { why: string } {
+  const provider = providerOfFamily(familyOf(m.model)), barred = once(s, ['barred'], () => barredRoles(s)), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
   const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
   if (!names.length) return { why: `has no ${family} name under the setting` };
   const reasons: string[] = [];
   for (const role of names) {
+    // Asked once for every task of a look (T6687): only what this model and kind ask of the name is new.
+    const runs = (): string | null => once(s, ['role', role], () => s.role(role)).provider;
     const why = barred.includes(role) ? `${role} is a human, a coordinator or outside open_work_roles`
-      : activeStop(s, [role]) ? `a STOP is active for ${role}`
-      : blocked(role) ? `${role} is blocked or in recovery`
-      : s.role(role).provider !== provider ? `${role} is a ${s.role(role).provider ?? 'providerless'} role`
+      : once(s, ['stop', role], () => activeStop(s, [role])) ? `a STOP is active for ${role}`
+      : (blocked ? blocked(role) : once(s, ['blocked', role], () => blockedRole(s, role))) ? `${role} is blocked or in recovery`
+      : runs() !== provider ? `${role} is a ${runs() ?? 'providerless'} role`
       : kind && !target && !slotOf(s, role, kind) ? `${role} is no slot of ${kind}`
-      : startBlock(s, role);
+      : once(s, ['start-block', role], () => startBlock(s, role));
     if (!why) return { role };
     reasons.push(why);
   }
@@ -45,24 +47,30 @@ export function freeName(s: Store, m: Model, kind: string | null, target: string
 }
 
 /** The task is on offer to a worker that has not answered yet: on the same files, or as a fresh slot of its kind. */
-export const onOffer = (s: Store, row: Row, now: number): boolean => !!standingOfferOf(s, `T${row.id}`, now)
-  || once(['running'], () => s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws)).some((w) => standingOffer(s, row, String(w.role), w));
+export const onOffer = (s: Store, row: Row, now: number): boolean => allOnOffer(s, now).has(`T${row.id}`)
+  || once(s, ['running'], () => s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws)).some((w) => standingOffer(s, row, String(w.role), w));
 
 /** Two starts for the task that were refused since the task or the settings last changed, in a day: no third (T4268's rule). */
 function refusedTwice(s: Store, task: string, now: number): boolean {
-  const since = Math.max(...[
-    s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor<>?", s.ws, task, getSupervisorPolicy(s)?.controller_role ?? s.requireActor()),
-    s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'", s.ws),
-  ].map((e) => Number(e?.id ?? 0)));
-  return Number(s.get(`SELECT count(*) n FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
-    WHERE r.workspace_id=? AND r.entity=? AND r.action='refused' AND json_extract(q.detail,'$.by')=? AND json_extract(q.detail,'$.task')=? AND r.id>? AND r.created_at>=?`,
-  s.ws, START, WORKERS_BY, task, since, new Date(now - 86_400_000).toISOString())!.n) >= 2;
+  // T6687: read once for all tasks.
+  return once(s, ['refused-twice', now, s.actor], () => {
+    const me = getSupervisorPolicy(s)?.controller_role ?? s.requireActor();
+    const refused = s.all(`SELECT r.id,json_extract(q.detail,'$.task') task FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
+    WHERE r.workspace_id=? AND r.entity=? AND r.action='refused' AND json_extract(q.detail,'$.by')=? AND r.created_at>=?
+      AND r.id>coalesce((SELECT max(id) FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'),0)`,
+    s.ws, START, WORKERS_BY, new Date(now - 86_400_000).toISOString(), s.ws), of = (id: unknown): Row[] => refused.filter((r) => r.task === id);
+    const tasks = [...new Set(refused.map((r) => String(r.task)))].filter((id) => of(id).length >= 2);
+    if (!tasks.length) return new Set<string>();
+    const changed = new Map(s.all("SELECT entity_id,max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id IN (SELECT value FROM json_each(?)) AND actor<>? GROUP BY entity_id",
+      s.ws, JSON.stringify(tasks), me).map((e) => [String(e.entity_id), Number(e.id)]));
+    return new Set(tasks.filter((id) => of(id).filter((r) => Number(r.id) > (changed.get(id) ?? 0)).length >= 2));
+  }).has(task);
 }
 
 /** Why a ready task is left alone, whatever places are free. */
 export const taskHeld = (s: Store, row: Row, now: number): string | undefined => {
   const id = `T${row.id}`;
-  return startAskedFor(s, id) ? 'a start is asked for it' : pendingHandoff(s, row) ? 'a hand-over of it is open' : bound(s, row) ? 'a checkout is bound to it'
+  return startAskedFor(s, id) ? 'a start is asked for it' : allHandedOff(s).has(id) ? 'a hand-over of it is open' : allBound(s).has(row.id) ? 'a checkout is bound to it'
     : onOffer(s, row, now) ? 'it is on offer to a worker that has not answered' : refusedTwice(s, id, now) ? 'its start was refused twice in a day' : undefined;
 };
 
@@ -102,7 +110,9 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
     at = undefined;
     try {
       const line = s.tx(() => {
-        const x = readOnce(s, () => wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io.blocked) }))?.find((d) => d.kind !== 'finished' && d.start);
+        // The supervisor's own check of a role, asked once in this look: inside this write transaction no one else changes its answer.
+        const seen = new Map<string, boolean>(), blocked = (role: string): boolean => { if (!seen.has(role)) seen.set(role, io.blocked(role)); return seen.get(role)!; };
+        const x = readOnce(s, () => wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, blocked) }))?.find((d) => d.kind !== 'finished' && d.start);
         if (!x) return undefined;
         at = x.id;
         const heavy = !x.read && s.task(x.id).heavy === 1, made = start(s, x);
