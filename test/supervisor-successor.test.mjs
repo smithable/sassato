@@ -4,7 +4,7 @@ import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart,placesTaken } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,takeTask,noteTask,updateTask } from '../dist/tasks.js';
+import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,submitTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
 import { acknowledgeStop,requestStop,resumeWork,stopStatus } from '../dist/control.js';
 import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
@@ -539,6 +539,28 @@ test('a task or a job that comes after ready still stops the end (T6609)',async 
     await successorRound(f.s,Date.now(),io);
     assert.equal(log.some(e=>e.step==='signal'),when!=='after ready',JSON.stringify(log));
     if(when!=='after ready')assert.match(log.find(e=>e.step==='blocked').reason,/before (signal|idle shutdown)/);
+    assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+  });
+});
+
+test('a review asked of the role after ready still stops the end of a name under the workers setting (T6609)',async t=>{
+  const moved=run=>asHuman(run.f,()=>setWorkspaceSettings(run.f.s,{...workspaceSettings(run.f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const review=(f,reviewers)=>{const id=newTask(f,'To be read'),actor=f.s.actor;f.s.run("UPDATE roles SET model='claude-sonnet-5-5' WHERE name='first'");f.s.actor='first';takeTask(f.s,id);submitTask(f.s,id,'Ready to read',reviewers);f.s.actor=actor;return Number(id.slice(1));};
+  // The role is no slot of a kind here: its last verdict and the submission asked of a kind are written as events.
+  const ofKind=(f,verdict)=>{const task=`T${review(f,[])}`,add=(actor,action,detail)=>f.s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'task',?,?,?,?,?)",f.s.ws,task,actor,action,JSON.stringify(detail),new Date().toISOString());
+    add(verdict,'review-rejected',{});add('first','submitted',{reviewer_kinds:['opus-*']});};
+  for(const [name,when,arrive,ends] of [
+    ['by name, after ready','round',f=>review(f,['builder']),false],
+    ['by name, just before the signal','signal',f=>review(f,['builder']),false],
+    ['a reread of a kind it last gave, just before the signal','signal',f=>ofKind(f,'builder'),false],
+    ['a kind whose last verdict is another role\'s, just before the signal','signal',f=>ofKind(f,'first'),true],
+  ])await t.test(name,async t=>{
+    const {f,io,log,ready}=await idleHandover(t,{model:'claude-opus-5-5',before:moved});json(await ready());
+    const pid=worker(f).pid;log.length=0;
+    if(when==='round')arrive(f);else atSignal(io,()=>arrive(f));
+    await successorRound(f.s,Date.now(),io);
+    if(ends)return assert.equal(worker(f),undefined,JSON.stringify(log));
+    assert.match(JSON.stringify(log),when==='round'?/Work arrived after the idle handover request/:/Work arrived before idle shutdown/);
     assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
   });
 });

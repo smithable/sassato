@@ -462,7 +462,8 @@ The ready snapshot, process-tree checks, protected jobs and STOP guards apply th
 The final signal guard also checks for newly assigned work and mail. Mail sent after the worker
 wrote ready does not hold up its end (T6609): a ready session can acknowledge nothing more, so that
 mail stays unread for the role's next generation, urgent or not. A task given to the role after
-ready, a job, or earlier mail that is not done still stops the end. A verified idle exit is
+ready, a review asked of a name under the workers setting, a job, or earlier mail that is not
+done still stops the end. A verified idle exit is
 recorded as a retirement and releases the role without starting a successor.
 
 ### Provider updates during supervised handover (T3932)
