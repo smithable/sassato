@@ -1,4 +1,5 @@
-import { readIsOf } from './supervisor-reads.js';
+import { ending, readIsOf } from './supervisor-reads.js';
+import { submissionOf } from './submission.js';
 import { settingRefusal } from './workers.js';
 import { strictInstant } from './instant.js';
 import { delayText, TASK_DUE_SQL, type TaskDelay } from './task-readiness.js';
@@ -20,8 +21,8 @@ import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRulePropo
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
 import { isModelTier, TASK_NEEDS, type ModelTier } from './model-needs.js';
-import { enforcePlacement, placementCheck, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
-import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
+import { enforcePlacement, placementCheck, reportLine, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
+import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindsOf, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
@@ -580,7 +581,13 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     const row = s.task(task); workOnly(row); writable(s, row); executable(row, human(s)); text(note, 'submission summary');
     check(row.status === 'doing' || row.status === 'review', 'Only doing work, or work in review, can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
-    const all = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))], kinds = all.filter(isKind).map(kindValue), asked = all.filter(r => !isKind(r));
+    // T6719: a session that has declared ready gives no read; its kind is asked in its place.
+    const passed: Row[] = [], all = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean).map(r => {
+      const kind = !isKind(r) && ending(s, r) ? kindsOf(s, r)[0] : undefined;
+      if (!kind) return r;
+      reportLine(`${r} has declared ready and ends: the read of ${task} is asked of '${kind}' instead`);
+      passed.push({ from: r, kind }); return kind;
+    }))], kinds = all.filter(isKind).map(kindValue), asked = all.filter(r => !isKind(r));
     // T4155: a kind's read is given by one slot of it per submission (reviewTask).
     for (const k of kinds) requireSlots(s, k);
     for (const r of asked) { s.role(r); check(r !== row.owner || s.acts(r), `${r} owns ${task} and cannot review it`, 3); }
@@ -595,16 +602,16 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
       const dropped = readersOf(s, row).filter(r => !(asked as string[]).includes(r) && !(asksCreator && r === row.creator) && !kinds.some(k => slotOf(s, r, k)));
       if (dropped.length) notify(s, dropped, `${task} was submitted again and its read is no longer asked of you.`, row);
     }
-    return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...(kinds.length ? { reviewer_kinds: kinds } : {}), ...placement, ...contextOf(s, row, asked, options.context, 'submit') }));
+    return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...(kinds.length ? { reviewer_kinds: kinds } : {}), ...(passed.length ? { passed_on: passed } : {}), ...placement, ...contextOf(s, row, asked, options.context, 'submit') }));
   });
 }
 /** Whose the latest submission's read is: the roles it names, and the slots of its kinds that were told of it or gave it. */
 function readersOf(s: Store, row: Row): string[] {
-  const id = taskId(row), e = s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, id);
+  const id = taskId(row), e = submissionOf(s, id);
   if (!e) return [];
-  const detail = JSON.parse(String(e.detail)), named = detail.reviewers ?? (detail.reviewer_kinds || !row.creator || row.creator === row.owner || s.role(String(row.creator)).kind === 'human' ? [] : [row.creator]), slots = s.all(`SELECT CASE entity WHEN 'task' THEN actor ELSE entity_id END role FROM events_all WHERE workspace_id=? AND id>?
-    AND (entity='task' AND entity_id=? AND action='review-kind-claimed' OR entity='supervisor-read' AND action='given' AND json_extract(detail,'$.task')=?)`, s.ws, Number(e.id), id, id);
-  return [...new Set([...(Array.isArray(named) ? named.map(String) : []), ...slots.map(r => String(r.role))])];
+  const named = e.reviewers ?? (e.reviewer_kinds || !row.creator || row.creator === row.owner || s.role(String(row.creator)).kind === 'human' ? [] : [row.creator]), slots = s.all(`SELECT CASE entity WHEN 'task' THEN actor ELSE entity_id END role FROM events_all WHERE workspace_id=? AND id>?
+    AND (entity='task' AND entity_id=? AND action='review-kind-claimed' OR entity='supervisor-read' AND action='given' AND json_extract(detail,'$.task')=?)`, s.ws, e.id, id, id);
+  return [...new Set([...named.map(String), ...slots.map(r => String(r.role))])];
 }
 /** A refused review says what has to happen before the verdict can be recorded (and by whom). */
 function notAwaitingReview(row: Row, actor: string): string {
@@ -645,17 +652,16 @@ export function reviewTask(s: Store, task: string, options: { approve: boolean; 
  * given once per submission: a second one, the same slot's retry included, is refused. A new submission opens it again.
  */
 function kindRead(s: Store, row: Row, actor: string): Row | undefined {
-  const sub = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, taskId(row));
+  const sub = submissionOf(s, taskId(row));
   if (!sub) return undefined;
-  const d = JSON.parse(String(sub.detail)), named: string[] = Array.isArray(d.reviewers) ? d.reviewers : [];
-  const kind = (Array.isArray(d.reviewer_kinds) ? d.reviewer_kinds as string[] : []).find(k => slotOf(s, actor, k));
-  if (!kind || named.includes(actor)) return undefined;
+  const kind = sub.reviewer_kinds?.find(k => slotOf(s, actor, k));
+  if (!kind || sub.reviewers?.includes(actor)) return undefined;
   // T4727: among names under the workers setting the read has one reader.
   const reader = readIsOf(s, `T${row.id}`, actor);
   check(!reader, `The ${kind} read of T${row.id} is ${reader}'s: its reader is chosen by the workers setting`, 4);
-  const given = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-kind-claimed' AND json_extract(detail,'$.submission')=? AND json_extract(detail,'$.kind')=? LIMIT 1", s.ws, taskId(row), Number(sub.id), kind);
+  const given = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-kind-claimed' AND json_extract(detail,'$.submission')=? AND json_extract(detail,'$.kind')=? LIMIT 1", s.ws, taskId(row), sub.id, kind);
   check(!given, given ? `The ${kind} read of this submission was given by ${JSON.parse(String(given.detail)).slot} (E${given.id}); a new submission asks again` : '', 4);
-  return { submission: Number(sub.id), kind, slot: actor };
+  return { submission: sub.id, kind, slot: actor };
 }
 interface CompletionOptions { ref?: string; evidence?: boolean; disposition?: string }
 interface AdvisoryCompletion { role: string; claimVersion: number; event: string }

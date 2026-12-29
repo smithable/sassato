@@ -17,7 +17,8 @@ import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, send, setRole } from '../dist/coordination.js';
 import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
-import { readHeld } from '../dist/supervisor-reads.js';
+import { drainReported } from '../dist/placement.js';
+import { openReads, readHeld } from '../dist/supervisor-reads.js';
 import { idleOpenWork, nudgeWork, waitForWork } from '../dist/mail-wait.js';
 import { startable } from '../dist/supervisor-start.js';
 import { requestStop, resumeWork } from '../dist/control.js';
@@ -649,6 +650,26 @@ test('a reread goes on with the live reader, at number 0 too, while it may still
   assert.equal(readHeld(f.s, 'opus-1'), undefined);
   f.task('Same files', { area: 'studio' }); setModels(f, `${NEW}=2`);
   assert.equal(finish(f, 'opus-1'), 'retire');
+});
+
+test('a read asked by name of a session that has declared ready to end is asked of its kind, and says so (T6719)', (t) => {
+  const f = moved(t, `${NEW}=2,${SOL}=1`, ['opus-1', 'opus-2', 'sol-1']);
+  f.live('opus-1', { model: NEW });
+  const mail = f.as('lead', () => send(f.s, ['opus-1'], 'finish', { handover: true }));
+  const w = worker(f, 'opus-1');
+  const words = (reviewers) => { drainReported(); return { id: submitted(f, 'sol-2', reviewers), said: drainReported().join('\n') }; };
+  const asks = (id) => { const { named, kinds } = openReads(f.s).find((read) => read.task === id); return { named, kinds }; };
+  f.s.run("UPDATE managed_workers SET state='ready' WHERE role='opus-1'");
+  // Ready for a hand-over, not an end: a successor of the same name comes and gives it.
+  assert.deepEqual(asks(words(['opus-1']).id), { named: ['opus-1'], kinds: [] });
+  f.s.event('supervisor-idle', 'opus-1', 'requested', { worker_id: w.id, generation: w.generation, message: mail.id });
+  const { id, said } = words(['opus-1', 'sonnet-opus-1']);
+  assert.match(said, new RegExp(`opus-1 has declared ready and ends: the read of ${id} is asked of 'opus-\\*' instead`));
+  assert.deepEqual(asks(id), { named: ['sonnet-opus-1'], kinds: ['opus-*'] });
+  assert.equal(readHeld(f.s, 'opus-1'), undefined, 'neither it nor the read by name holds the session');
+  f.live('opus-2', { model: NEW, launch: id });
+  assert.equal(readHeld(f.s, 'opus-2'), id, 'the slot that runs gives it');
+  verdict(f, 'opus-2', id, true);
 });
 
 test('a read of a kind goes to a live slot with no work before a start, not to one above its number, and is started twice at most (T4727)', (t) => {

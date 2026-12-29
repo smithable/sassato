@@ -462,8 +462,17 @@ The ready snapshot, process-tree checks, protected jobs and STOP guards apply th
 The final signal guard also checks for newly assigned work and mail. Mail sent after the worker
 wrote ready does not hold up its end (T6609): a ready session can acknowledge nothing more, so that
 mail stays unread for the role's next generation, urgent or not. A task given to the role after
-ready, a review asked of a name under the workers setting, a job, or earlier mail that is not
-done still stops the end. A verified idle exit is
+ready, a job, or earlier mail that is not done still stops the end, and the log says which.
+
+A review holds a name under the workers setting that ends only when it has begun it (T6719): it
+was started for that submission, or was told that the read is its own. A review asked of it by name
+that it has not begun goes over to its kind in the write in which it declares ready
+(`reads_passed_on` in the answer, `read-passed-on` in the task's history), and `submit --reviewer`
+with the name of a session that has declared ready to end asks its kind instead, and says so. The
+submission stays the same one, with its version and its authors. A name that is a slot of no kind
+keeps its review for a start by that name. A session that is replaced by a successor keeps its reviews.
+
+A verified idle exit is
 recorded as a retirement and releases the role without starting a successor.
 
 ### Provider updates during supervised handover (T3932)
@@ -884,8 +893,9 @@ the supervisor healthy, the authorized operator must also restart and verify
 the reviewed full commit and build ID **before** the install. Confirm that there
 are no pending starts, transitions, STOPs or protected jobs. `supervise restart-check`
 names each worker whose record or program would refuse the restart, such as a blocked
-one whose program is still alive. `install.sh` asks the same on its copy of the database,
-in a dry run too, and installs nothing while there is one. Such a worker is never taken
+one whose program is still alive; `supervise status` lists them as `restart_blockers`.
+`install.sh` asks the same first of all and again just before the switch, in a dry run
+too, and installs nothing while there is one. Such a worker is never taken
 over by the new build: a human reconciles or ends it first. Keep requests paused
 through verification, especially when upgrading an older service that cannot
 read the new inhibition file.

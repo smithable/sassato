@@ -1224,8 +1224,11 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           result=s.snapshot(()=>{
             const status={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,supervisorService.logDestination(str('log'))),usage:usageStatus(s),advisory_usage:advisoryUsageStatus(s)};
             if(viewer || (actor && s.role(actor).viewer===1))return status;
-            try { return {...status,placement_advice:pickWithAdvice(s)}; }
-            catch { return {...status,placement_advice:{picked:[],reason:'Placement advice unavailable'}}; }
+            // T6716: what would refuse the restart after an install, before anyone installs; null where systemd does not answer.
+            let restart_blockers:string[]|null=null;
+            try { restart_blockers=restartBlockers(s); } catch { /* said as null */ }
+            try { return {...status,restart_blockers,placement_advice:pickWithAdvice(s)}; }
+            catch { return {...status,restart_blockers,placement_advice:{picked:[],reason:'Placement advice unavailable'}}; }
           });
           break;
         }

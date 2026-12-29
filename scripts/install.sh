@@ -69,6 +69,21 @@ elif [ "$count" -gt 0 ]; then grep -qxF -- "$ws" <<<"$names" || die "the databas
 # 2: one install at a time, from before the old target is read to the last doctor
 exec 9>"$global.lock" && flock -n 9 || die "another install holds $global.lock"
 old=$(readlink -f "$global")   # read again under the lock
+# T6716: a worker that would refuse the supervisor's restart is said before anything is changed: by the installed build on
+# the live database, now and again just before the switch. An installed build that does not know the question leaves it to
+# the new one, on the copy. A worker between two states is asked about again before it counts.
+restart_asked=0; restart_refused="the supervisor could not be restarted after this install (the workers named above); nothing was installed"
+restart_check() {
+  local try code said
+  for try in 1 2 3; do
+    code=0; said=$(onws "$node_bin" "$old/bin/sassato.js" supervise restart-check 2>&1) || code=$?
+    if [ "$code" = 0 ] && [[ "$said" == *'"clear"'* ]]; then restart_asked=1; return 0; fi
+    [ "$code" = 4 ] || { restart_asked=0; return 0; }
+    [ "$try" = 3 ] || sleep "${INSTALL_RESTART_WAIT:-20}"
+  done
+  printf '%s\n' "$said" >&2; die "$restart_refused"
+}
+restart_check
 
 if [ "$kind" = folder ] && [ "$(stat -c %d "$global")" != "$(stat -c %d "$(dirname "$into")")" ]; then die "$into is on another file system than $global; the folder cannot be renamed into it"; fi
 if [ -e "$into" ]; then
@@ -218,13 +233,13 @@ chmod 600 "$into/before.db"
 cp -p "$into/before.db" "$into/proof.db"
 SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js migrate || die "migrate failed on the copy; nothing was installed"
 SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js doctor || die "doctor failed on the copy; nothing was installed"
-# T6716: a worker that would refuse the supervisor's restart is said now, not after the switch.
-SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js supervise restart-check || die "the supervisor could not be restarted after this install (the workers named above); nothing was installed"
+[ "$restart_asked" = 1 ] || SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js supervise restart-check >/dev/null || die "$restart_refused"
 oldreads=1
 if ! SASSATO_DB="$into/proof.db" onws "$node_bin" "$old/bin/sassato.js" doctor >/dev/null 2>&1; then oldreads=0; echo "install.sh: warning: the old build cannot read the migrated schema, so a failure after the live migrate will NOT put the old build back" >&2; fi
 rm -f "$into"/proof.db*
 if [ "$dry" = 1 ]; then : > "$into/done"; armed=0; echo "dry run: the proof passed for $sha ($new_build); nothing was installed"; exit 0; fi
 
+restart_check
 if [ -n "$standing_use" ]; then
   standing_ci=$(ci_green) || die "standing installation requires green main CI at switch time"
   onws "$node_bin" "$old/bin/sassato.js" grant install-switch "$standing_use" "$sha" "$new_build" "$standing_ci" --as "$standing_human" --json >/dev/null || die "standing installation switch was refused"

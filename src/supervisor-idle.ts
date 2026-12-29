@@ -40,14 +40,15 @@ function gaveToKind(s: Store, task: string, role: string): boolean {
     AND json_extract(detail,'$.after.owner')=? LIMIT 1`, s.ws, task, handed.id, role);
 }
 
-export function idleBlocker(s: Store, w: Row): string | undefined {
+/** `ready`: asked in the write in which the generation declares ready to end (T6719). */
+export function idleBlocker(s: Store, w: Row, ready?: boolean): string | undefined {
   // T4728: the one session that may run long is never ended at a task boundary, whatever list it is in; a hand-over replaces it.
   if (coordinators(workspaceSettings(s).orchestrator).includes(w.role)) return 'the orchestrator and the coordinators run long';
   if (!underWorkers(s, w.role) && !workspaceSettings(s).finish_roles?.includes(w.role)) return 'not in finish_roles';
-  return workBlocker(s, w);
+  return workBlocker(s, w, ready);
 }
 /** The same guards without the human's list: what the generation still has to do. */
-export function workBlocker(s: Store, w: Row): string | undefined {
+export function workBlocker(s: Store, w: Row, ready?: boolean): string | undefined {
   const context = JSON.parse(w.context);
   if (context.evidence_kind !== 'supervised') return 'not a supervised generation';
   // T4727: a reader never owned its launch task, so that task says nothing of what it still has to do.
@@ -64,7 +65,7 @@ export function workBlocker(s: Store, w: Row): string | undefined {
   const parked = underWorkers(s, w.role) ? 'blocked' : 'done';
   const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status IN ('open','doing','review','blocked') AND status!=? ORDER BY +id LIMIT 1", s.ws,w.role,w.role,parked);
   if (held) return `holds T${held.id} (${held.status})`;
-  const read = readHeld(s, w.role);
+  const read = readHeld(s, w.role, ready);
   if (read) return `has the read of ${read} to give`;
   // T6609: a generation that wrote ready can acknowledge nothing more. Mail sent after that is the next generation's.
   if (s.get(`SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e

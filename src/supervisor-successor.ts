@@ -7,7 +7,7 @@ import { verifySupervisedOptions } from './launch.js';
 import { sweepClaims } from './kind-mail.js';
 import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
-import { idleAlreadyAsked, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
+import { idleAlreadyAsked, idleBlocker, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld, hasPendingRetirementHandoff, jobTarget } from './supervisor-retire.js';
 import { placementRound } from './supervisor-placement.js';
 import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, reportWaiting, returnPicked, startNext } from './supervisor-next.js';
@@ -611,7 +611,8 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   // T3133: the successor's effort, from the task the worker holds now; one the provider does not know refuses before the signal.
   const idle = !!idleRequest(s,w);
   const transferring = hasPendingRetirementHandoff(s, w);
-  if (idle) check(idleWorkFinished(s,w), 'Work arrived after the idle handover request', 4);
+  const arrived = idle ? idleBlocker(s, w) : undefined;
+  check(!arrived, `Work arrived after the idle handover request: ${arrived}`, 4);
   let effort = idle || transferring ? undefined : startEffort(s, role, context.task_id as string, roleAtNextStart(s, role));
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.

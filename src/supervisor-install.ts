@@ -68,8 +68,12 @@ function inventory(s: Store, policy: SupervisorPolicy, groupOfService: string, i
   if (c) check(c.workspace_id === s.ws && c.role === policy.controller_role && c.lock_path === realpathSync(policy.controller_lock) &&
     c.pid && c.process_start && ((proc && c.pid === proc.pid && c.process_start === proc.identity) || io.gone(c.pid,c.process_start)), 'Controller ownership uncertain', 4);
   const workers = s.all('SELECT * FROM managed_workers WHERE workspace_id=? OR controller_id=? ORDER BY role',s.ws,policy.controller_id);
-  check(!workers.length || c && workers.map(w => w.role as string).filter(takesPlace(s)).length <= policy.maximum_workers,'Missing controller or inconsistent capacity',4);
+  settledCapacity(s, policy, !!c, workers);
   return workers.map(w => settledWorker(s, policy, groupOfService, io, w));
+}
+
+function settledCapacity(s: Store, policy: SupervisorPolicy, controller: boolean, workers: Row[]): void {
+  check(!workers.length || controller && workers.map(w => w.role as string).filter(takesPlace(s)).length <= policy.maximum_workers,'Missing controller or inconsistent capacity',4);
 }
 
 /** The worker as the restart keeps it, or a refusal that names it (T6716). */
@@ -105,10 +109,14 @@ export function restartBlockers(s: Store, io: Pick<InstallHost, 'units' | 'ident
   const policy = getSupervisorPolicy(s);
   if (!policy) return [];
   const group = io.units.cgroup(supervisorUnit);
-  return s.snapshot(() => s.all('SELECT * FROM managed_workers WHERE workspace_id=? OR controller_id=? ORDER BY role', s.ws, policy.controller_id).flatMap(w => {
-    try { settledWorker(s, policy, group, io, w); return []; }
-    catch (error) { if (error instanceof AppError) return [error.message]; throw error; }
-  }));
+  const refused = (ask: () => unknown): string[] => {
+    try { ask(); return []; } catch (error) { if (error instanceof AppError) return [error.message]; throw error; }
+  };
+  return s.snapshot(() => {
+    const workers = s.all('SELECT * FROM managed_workers WHERE workspace_id=? OR controller_id=? ORDER BY role', s.ws, policy.controller_id);
+    const controller = !!s.get('SELECT 1 FROM managed_controllers WHERE id=?', policy.controller_id);
+    return [...refused(() => settledCapacity(s, policy, controller, workers)), ...workers.flatMap(w => refused(() => settledWorker(s, policy, group, io, w)))];
+  });
 }
 
 /** With both leases, restart only the supervisor. Failure leaves a durable inhibition for explicit recovery.

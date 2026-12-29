@@ -98,12 +98,24 @@ test('a real folder as the installed package is switched by two renames, and a f
 
 test('a worker that would refuse the supervisor\'s restart stops the install before the switch, in a dry run too (T6716)', (t) => {
   const f = fixture(t, { folder: true, fake: true });
-  process.env.HELD_WORKER = 'builder generation 3 (blocked)'; t.after(() => { delete process.env.HELD_WORKER; });
-  for (const more of [['--dry-run'], []]) {
-    const r = f.run('--commit', f.onMain, '--into', join(f.dir, `into${more.length}`), ...more);
+  process.env.HELD_WORKER = 'builder generation 3 (blocked)'; process.env.INSTALL_RESTART_WAIT = '0';
+  t.after(() => { delete process.env.HELD_WORKER; delete process.env.INSTALL_RESTART_WAIT; });
+  const asked = join(f.dir, 'asked'), runs = () => existsSync(asked) ? readFileSync(asked, 'utf8').length : 0;
+  // The installed build's answer by the number of the question; without one it does not know the command.
+  const installed = (answer) => writeFileSync(join(f.pkg, 'bin', 'sassato.js'), answer === undefined ? 'process.exit(2);' :
+    `if(process.argv[3]==='restart-check'){const f=require('fs');f.appendFileSync(${JSON.stringify(asked)},'.');const n=f.readFileSync(${JSON.stringify(asked)},'utf8').length;if(${answer}){console.error(process.env.HELD_WORKER);process.exit(4);}console.log('{"clear": true}');}`);
+  const refused = (into, ...more) => {
+    rmSync(asked, { force: true });
+    const r = f.run('--commit', f.onMain, '--into', join(f.dir, into), ...more);
     assert.notEqual(r.status, 0); assert.match(r.stderr, /builder generation 3 \(blocked\)[^]*could not be restarted after this install[^]*nothing was installed/);
-    f.untouched();
-  }
+    f.untouched(); assert.equal(existsSync(join(f.dir, into)), false); return r;
+  };
+  installed(undefined); assert.match(refused('copy', '--dry-run').stdout, /proof on a copy/); refused('copy');
+  installed('true'); assert.doesNotMatch(refused('first', '--dry-run').stdout, /export/); assert.equal(runs(), 3, 'asked again before it counts');
+  installed('n>1'); assert.match(refused('late').stdout, /proof on a copy/); assert.equal(runs(), 4);
+  // One that was only between two states holds nothing back, and the installed build's word is enough.
+  installed('n===1'); rmSync(asked);
+  const r = f.run('--commit', f.onMain, '--into', join(f.dir, 'through')); assert.equal(r.status, 0, r.stderr);
 });
 
 // T2818: the workspace, and the export folder of a run that failed.

@@ -4,6 +4,7 @@ import { authorsOf, familyOf, isCritical, placementCheck, snapshotOf } from './p
 import { adviceStop, providersAvailable } from './placement-advice.js';
 import { providerOfFamily } from './model-needs.js';
 import type { Row, Store } from './storage.js';
+import { submissionOf } from './submission.js';
 import { EFFORTS } from './tasks.js';
 import { advisoryUsageStatus } from './usage-advisory.js';
 import { roleAdvisor, workspaceSettings } from './workspace-settings.js';
@@ -72,13 +73,12 @@ export function reviewAdvice(s: Store, task: string, head: string, now = Date.no
   head = head.toLowerCase();
   return s.snapshot(() => {
     const row = s.task(task), critical = isCritical(row);
-    const submitted = s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, task);
+    const submitted = submissionOf(s, task);
     const ordinary = { task, commit: head, critical, mode: 'ordinary' };
     if (!submitted || !['review', 'doing', 'done'].includes(row.status)) return { ...ordinary, reason: 'No current submission with review evidence' };
-    const submission = eventDetail(submitted);
     const required: string[][] = [
-      ...(submission.reviewers ?? []).map((role: string) => [role]),
-      ...(submission.reviewer_kinds ?? []).map((kind: string) => slotsOf(s, kind).slots),
+      ...(submitted.reviewers ?? []).map(role => [role]),
+      ...(submitted.reviewer_kinds ?? []).map(kind => slotsOf(s, kind).slots),
     ];
     const roles = s.all("SELECT * FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 ORDER BY name", s.ws);
     if (row.needs === 'core') required.push(roles.filter(role => familyOf(role.model) === 'fable').map(role => role.name));

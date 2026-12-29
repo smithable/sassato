@@ -128,6 +128,12 @@ test('a blocked worker whose program lives is named before the install, and by t
   // Its program gone, the record alone still refuses, and the name is still said.
   io.gone=gone;
   assert.match(restartBlockers(s,io)[0],/^builder generation 3 \(blocked\): Pending/);
+  // More workers than the policy has places for refuse the restart too, whatever each of them is.
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,'extra','agent')",s.ws);
+  s.run(`INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at)
+    VALUES('w2',?,'extra',?,1,'x','blocked','claude','x',?)`,s.ws,policy.controller_id,at);
+  assert.equal(policy.maximum_workers,1);
+  assert.match(restartBlockers(s,io)[0],/inconsistent capacity/);
 });
 
 test('operator origin excludes unattended callers, self-declared assistants and ordinary workers',t=>{
