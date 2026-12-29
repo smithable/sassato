@@ -14,6 +14,7 @@ import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong,
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { changeOf, nextStartProblems, roleAtNextStart } from './role-next.js';
+import { nextRuleChange } from './placement.js';
 import { assertGenerationPlacement, readsJudged } from './supervisor-reads.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
@@ -645,12 +646,12 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
     check(enrolled(s, role) && allowedKind(s, role, context), SWITCHED_OFF, 4);
     // What the plan was read from may not change until the signal: the guard looks, with the write lock held.
-    const planned = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws)!.n);
+    const until = Date.parse(nextRuleChange(s) ?? ''), planned = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws)!.n);
     effort = planEffort();
     // T6554: read before the signal is logged; the guard takes no other job, and each of these only as it is here.
     const reads = idle ? readsJudged(s, role) : undefined, target = jobTarget(s, w), separate = target ? separateJobs(s, target) : [];
     const guarded = { ...w, signal_guards: {
-      separate_jobs: separate, reads, ...(effort ? { plan: { since: planned, task: context.task_id } } : {}),
+      separate_jobs: separate, reads, ...(effort ? { plan: { since: planned, task: context.task_id, until: until || null } } : {}),
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
       idle_shutdown: idle, ready_event: readyEvent(s, w), task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,

@@ -297,6 +297,15 @@ const tierOneFor = (s: Store, role: string): Row | undefined => once(s, ['tier-o
 const tierOneToStart = (s: Store, role: string, canStart: (row: Row) => boolean): Row | undefined => waitingTierOne(readyRows(s).rows, role, candidate =>
   canStart(candidate) && (!candidate.for_kind || !!slotOf(s, role, candidate.for_kind)) &&
   !placementCheck(s, { act: 'take', role, task: candidate, starting: true }).some(finding => finding.level === 'refuse'));
+/** When a placement rule next begins or ends by the clock, which writes no event; undefined for never. */
+export function nextRuleChange(s: Store, at = new Date().toISOString()): string | undefined {
+  return rulesNow(s).rules.flatMap(x => [x.clause.from, x.clause.until]).filter((x): x is string => !!x && x > at).sort()[0];
+}
+/** Whether a fresh start of the role on this tier-2 task would be a tier-1 worker: ready tier-1 work then goes first. */
+export function startsAboveTier(s: Store, role: string, task: Row): boolean {
+  const { family = null, advisor_family = null, model = null, effort = null, provider = null } = startSubject(s, role, task);
+  return task.needs === 'tier-2' && family === 'opus' && modelTier(provider, family, advisor_family, model, effort) === 'tier-1';
+}
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : once(s, ['role', role], () => s.role(role)), out: Finding[] = [];

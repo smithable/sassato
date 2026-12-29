@@ -27,6 +27,7 @@ import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settin
 import { runRound } from '../dist/supervisor-service.js';
 import { send,setRole } from '../dist/coordination.js';
 import { placementCheck } from '../dist/placement.js';
+import { proposeRule } from '../dist/rules.js';
 import { blockedRole,clearReplacementBlock,scanScope,startOutcome,successorRound } from '../dist/supervisor-successor.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';
 import { assertOrdinaryLaunchAllowed,launchLockPath } from '../dist/launch-admission.js';
@@ -819,7 +820,7 @@ test('a finished worker is retired and its role started afresh, once, on the nex
 });
 
 test('a start after a finish goes to ready tier-one work before an explicit high tier-two task (T6615)',async t=>{
-  const {f,made,retire}=await finished(t,({f})=>({middle:newTask(f,'High tier-two work',{needs:'tier-2',effort:'high',priority:9}),top:newTask(f,'Tier-one work',{needs:'tier-1',priority:1})}),'claude-opus-5-6');
+  const {f,made,retire}=await finished(t,({f})=>({middle:newTask(f,'High tier-two work',{needs:'tier-2',effort:'high',priority:9,heavy:true}),top:newTask(f,'Tier-one work',{needs:'tier-1',priority:1,heavy:true})}),'claude-opus-5-6');
   await retire();
   assert.deepEqual(starts(f).map(e=>[e.action,e.task]),[['requested',made.top]]);assert.equal(f.s.task(made.middle).owner,null);
   // The rule itself for a role about to start, which has no session yet.
@@ -1317,6 +1318,43 @@ for (const [work, needs] of [['tier-one work', 'tier-1'], ['ordinary work', null
     assert.equal(blockedRole(f.s, 'builder'), signalled, JSON.stringify(log));
     if (!signalled) { assert.equal(worker(f).pid, before.pid); assert.equal(worker(f).state, 'ready'); }
   });
+
+for (const how of ['is approved', 'begins by the clock']) test(`a placement rule that ${how} after the last look costs the worker nothing (T6615)`, async t => {
+  const { f, fake, io, log } = unstarted(t, fixture(t, false, { openTask: true }));
+  asHuman(f, () => {
+    setRole(f.s, 'builder', { model: 'claude-opus-5-6' });
+    updateTask(f.s, f.task.id, { version: f.s.task(f.task.id).version, needs: 'tier-1' });
+    requestStart(f.s, 'builder', f.task.id, f.checkout.checkout_id);
+  });
+  await successorRound(f.s, Date.now(), io);
+  const { endWaiter, ready } = await handingOver({ f, fake }, 1), before = worker(f);
+  json(await fake.ask(1, 'take', f.task.id));
+  await endWaiter();
+  json(await ready());
+  log.length = 0;
+  const approve = more => {
+    const actor = f.s.actor;
+    f.s.actor = 'reviewer';
+    const { question_id } = proposeRule(f.s, 'placement.only-astra', JSON.stringify({ act: 'take', level: 'refuse', match: { needs: ['tier-1'] }, allow: ['astra'], ...more }));
+    f.s.actor = actor;
+    asHuman(f, () => answerQuestion(f.s, question_id, 'approve'));
+  };
+  const clock = how !== 'is approved', write = io.log;
+  let from;
+  // The clock's rule is there before the last look and begins only while the signal step waits for it.
+  io.log = entry => {
+    write(entry);
+    if (clock && entry.event === 'effort') { from = Date.now() + 20_000; approve({ from: new Date(from).toISOString() }); }
+    if (entry.step === 'signal') { if (!clock) approve({}); else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, from - Date.now()) + 5); }
+  };
+  await successorRound(f.s, Date.now(), io);
+  assert.match(log.find(entry => entry.step === 'back to ready')?.reason ?? '', clock ? /A placement rule began or ended before signal/ : /would start with changed before signal/, JSON.stringify(log));
+  assert.deepEqual([worker(f).pid, worker(f).generation, worker(f).state], [before.pid, before.generation, 'ready']);
+  log.length = 0;
+  await successorRound(f.s, Date.now(), io);
+  assert.ok(log.some(entry => /placement.only-astra/.test(entry.reason)), JSON.stringify(log));
+  assert.ok(!log.some(entry => entry.step === 'signal'));
+});
 
 test('a start is refused to anyone but a human, and for a role that is not fully switched on or does not hold the task',async t=>{
   const {f,ask,outcome}=unstarted(t);

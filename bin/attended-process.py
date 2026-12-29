@@ -286,7 +286,9 @@ def signal_guards(fd):
             if working or targeted or mail or read_asked(connection, guards['workspace'], role, guards['reads']):
                 raise RuntimeError('Work arrived before idle shutdown')
         plan = guards.get('plan')
-        if plan and connection.execute("SELECT 1 FROM events WHERE workspace_id=? AND id>? AND (entity IN ('workspace','fact') OR entity IN ('role','role-next') AND entity_id=? OR entity='task' AND entity_id=?) LIMIT 1", (guards['workspace'], plan['since'], role, plan['task'])).fetchone():
+        if plan and plan.get('until') is not None and time.time() * 1000 >= plan['until']:
+            raise RuntimeError('A placement rule began or ended before signal')
+        if plan and connection.execute("SELECT 1 FROM events WHERE workspace_id=? AND id>? AND (entity IN ('workspace','rule') OR entity IN ('role','role-next') AND entity_id=? OR entity='task' AND entity_id=?) LIMIT 1", (guards['workspace'], plan['since'], role, plan['task'])).fetchone():
             raise RuntimeError('What the successor would start with changed before signal')
         progress = connection.execute("SELECT id,detail FROM events WHERE workspace_id=? AND entity='notification-progress' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1", (guards['workspace'], guards['roles'][0])).fetchone()
         expected = guards['notification_progress']
