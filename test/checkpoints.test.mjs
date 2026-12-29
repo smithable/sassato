@@ -11,7 +11,7 @@ import * as t from '../dist/tasks.js';
 import { requestStop, acknowledgeStop, resumeWork } from '../dist/control.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
-import { getCheckpoint } from '../dist/checkpoints.js';
+import { getCheckpoint, ownChangesOf, ownChangesSince } from '../dist/checkpoints.js';
 import { supervisorStatus } from '../dist/supervisor-monitor.js';
 import { roleStatus } from '../dist/supervisor-rolestatus.js';
 
@@ -241,7 +241,12 @@ test('the supervisor status reads own writes, heartbeats and open work once for 
   roles.slice(0,2).forEach(add);as(s,'human',()=>setWorkspaceSettings(s,{supervised_roles:roles.slice(0,2)}));const few=status();
   roles.slice(2).forEach((role,i)=>add(role,i+2));as(s,'human',()=>setWorkspaceSettings(s,{supervised_roles:roles}));const many=status();
   assert.equal(dear(few.asked).length,3);assert.equal(dear(many.asked).length,3,'ten more roles ask none of them again');
-  let behind=0;
+  let behind=0;const together=ownChangesOf(s,roles),counts=new Set();
+  for (const {role,id} of s.all("SELECT entity_id AS role,id FROM events WHERE entity='checkpoint' AND action='saved'")) {
+    const one=ownChangesSince(s,role,id);counts.add(one.count);
+    assert.deepEqual(together(s,role,id),one,`${role} since E${id}, an older checkpoint too`);
+  }
+  assert.ok(counts.size>3,`${[...counts]} writes`);
   for (const role of roles) {
     const worker=many.workers.find(w=>w.role===role),alone=as(s,role,()=>getCheckpoint(s));
     assert.deepEqual(worker.checkpoint,alone&&{id:alone.id,state:alone.state,reasons:alone.reasons},role);
