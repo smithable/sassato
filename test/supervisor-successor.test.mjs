@@ -30,9 +30,10 @@ import { blockedRole,clearReplacementBlock,scanScope,startOutcome,successorRound
 import { retireGeneration } from '../dist/supervisor-retire.js';
 import { assertOrdinaryLaunchAllowed } from '../dist/launch-admission.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
-import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { addSupervisorRoles,getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
 import { positivelyGone } from '../dist/supervisor-monitor.js';
+import { namespaces } from '../dist/jobs.js';
 import { captureFixtureConfiguration,supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import { FixtureController } from '../dist/fixture-controller.js';
@@ -125,16 +126,27 @@ test('nothing is signalled without the switch, the locks, a stop file or a tree 
   }
 });
 
-test('a re-read that changes stops the replacement at that step, blocks the role and tells the chain',async t=>{
+test('a re-read that changes before the signal leaves the worker ready, and the next round replaces it (T6554)',async t=>{
+  const {f,child}=await drained(t),{log,io}=service(t,f);let calls=0;
+  io.look=(...args)=>{const look=lookAt(...args);return ++calls===3?{...look,jobs:1}:look;};
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/job/,JSON.stringify(log));
+  assert.equal(log.some(e=>['signal','blocked'].includes(e.step)),false);assert.equal(child.signalCode,null);
+  assert.equal(worker(f).generation,1);assert.equal(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),false);
+  io.look=undefined;await successorRound(f.s,Date.now(),io);
+  assert.equal(child.signalCode,'SIGTERM');assert.equal(worker(f).generation,2,JSON.stringify(log));
+});
+
+test('a re-read that changes after the signal stops the replacement at that step, blocks the role and tells the chain',async t=>{
   // The look is read twice to find the work, then before the signal, before the spawn and before the release.
-  for(const [call,phase,signalled,generation,state] of [[3,'retiring',false,1,'blocked'],[4,'exited',true,1,'exited'],[5,'starting',true,2,'blocked']]){
+  for(const [call,phase,generation,state] of [[4,'exited',1,'exited'],[5,'starting',2,'blocked']]){
     await t.test(phase,async t=>{
       const {f,child}=await drained(t),{log,io}=service(t,f);let calls=0;
       io.look=(...args)=>{const look=lookAt(...args);return ++calls===call?{...look,jobs:1}:look;};
       await successorRound(f.s,Date.now(),io);
       assert.equal(log.find(e=>e.step==='blocked')?.phase,phase,JSON.stringify(log));
-      assert.equal(log.some(e=>e.step==='released'),false);assert.equal(log.some(e=>e.step==='signal'),signalled);
-      if(signalled)assert.equal(child.signalCode,'SIGTERM');else assert.equal(child.signalCode,null);
+      assert.equal(log.some(e=>e.step==='released'),false);assert.equal(log.some(e=>e.step==='signal'),true);
+      assert.equal(child.signalCode,'SIGTERM');
       assert.equal(worker(f).generation,generation);assert.equal(worker(f).state,state,JSON.stringify(log));
       assert.equal(mailTo(f,'first').at(-1).urgent,1);assert.equal(mailTo(f,'second').at(-1).urgent,0);
       io.look=undefined;log.length=0;await successorRound(f.s,Date.now(),io);
@@ -538,30 +550,220 @@ test('a task or a job that comes after ready still stops the end (T6609)',async 
     toAll(f);
     await successorRound(f.s,Date.now(),io);
     assert.equal(log.some(e=>e.step==='signal'),when!=='after ready',JSON.stringify(log));
-    if(when!=='after ready')assert.match(log.find(e=>e.step==='blocked').reason,/before (signal|idle shutdown)/);
+    if(when!=='after ready')assert.match(log.find(e=>e.step==='back to ready').reason,/before (signal|idle shutdown)/);
+    assert.equal(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),false);
     assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
   });
+});
+
+// T6554: the record of a detached job of another role, in a checkout of its own. Only its runner is a real process; the
+// scope is a name, so these tests show what a supervisor round does with such a record, not that a scope holds the
+// payload: that is in scoped-job-lifecycle.test.mjs, and the scope systemd refuses in jobs.test.mjs.
+function separateJob(t,f,over={}) {
+  const directory=join(f.dir,'first-checkout'),actor=f.s.actor;
+  execFileSync('git',['-C',f.root,'worktree','add','--detach',directory],{stdio:'pipe'});
+  asHuman(f,()=>setRole(f.s,'first',{working_dir:directory}));
+  f.s.actor='first';const checkout=registerCheckout(f.s,directory).checkout_id;f.s.actor=actor;
+  const runner=spawn('/usr/bin/sleep',['120'],{stdio:'ignore'});t.after(()=>runner.kill('SIGKILL'));
+  const id=Number(f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,process_start,runner_ns,scoped_worker_id,scoped_generation,scoped_checkout_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    f.s.ws,'first','gate','[]','running',1,1,1,runner.pid,processIdentity(runner.pid),namespaces(),'worker-of-first',1,checkout,new Date().toISOString()).lastInsertRowid);
+  const set=values=>{for(const [key,value] of Object.entries(values))f.s.run(`UPDATE jobs SET ${key}=? WHERE id=?`,value,id);};
+  set({cgroup:`/sys/fs/cgroup/sassato-job-${id}-${runner.pid}.scope`,...over});
+  return {runner,set,row:()=>f.s.get('SELECT * FROM jobs WHERE id=?',id)};
+}
+
+test("a worker ends and its next one starts beside another role's scoped job (T6554)",async t=>{
+  const {f,io,log,ready}=await idleHandover(t,opus),next=newTask(f,'Next work'),running=separateJob(t,f);
+  json(await ready());
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f),undefined,JSON.stringify(log));
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(JSON.parse(worker(f).context).task_id,next,JSON.stringify(log));
+  assert.equal(log.filter(e=>e.step==='released').length,2,JSON.stringify(log));
+  assert.equal(running.row().status,'running');assert.equal(running.runner.exitCode,null);
+});
+
+test("a worker is replaced beside another role's scoped job (T6554)",async t=>{
+  const {f}=await drained(t),fake=supervise(t,f),{log,io}=service(t,f);fake.real();
+  const running=separateJob(t,f);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).generation,2,JSON.stringify(log));
+  assert.ok(log.some(e=>e.step==='released'),JSON.stringify(log));
+  assert.equal(running.row().status,'running');assert.equal(running.runner.exitCode,null);
+});
+
+test('only a separate job as it was judged lets the signal through (T6554)',async t=>{
+  for(const [name,over,change,ends,signal=true] of [
+    ['in the checkout of the role itself',f=>({scoped_checkout_id:JSON.parse(worker(f).context).checkout_id}),null,false,false],
+    ['without a scope of its own',()=>({scoped_worker_id:null}),null,false,false],
+    ['that ends just before the signal',()=>({}),({set})=>set({status:'done',ended_at:new Date().toISOString()}),true],
+    ['that leaves processes just before the signal',()=>({}),({set})=>set({status:'done',orphans:'[{"pid":1}]'}),false],
+    ['whose runner dies just before the signal',()=>({}),({runner})=>{process.kill(runner.pid,'SIGKILL');execFileSync('sleep',['0.3']);},false],
+    ['whose record changes just before the signal',()=>({}),({set})=>set({scoped_generation:2}),false],
+    ['joined by another just before the signal',()=>({}),(_,f)=>job(f),false],
+  ])await t.test('a job '+name,async t=>{
+    const {f,io,log,ready,fake}=await idleHandover(t,opus);json(await ready());
+    const pid=worker(f).pid,running=separateJob(t,f,over(f));log.length=0;
+    if(change)atSignal(io,()=>change(running,f));
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(log.some(e=>e.step==='signal'),signal,JSON.stringify(log));
+    if(ends)return assert.equal(worker(f),undefined,JSON.stringify(log));
+    assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+    if(signal){
+      // Nothing was signalled: ready again, nobody told, and the end goes through once the job is out of the way.
+      assert.match(log.find(e=>e.step==='back to ready').reason,/job arrived before signal/);
+      assert.equal(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),false);
+      assert.equal(fake.termed(2),false,'the worker says when it gets a TERM');
+      f.s.run("UPDATE jobs SET status='done',orphans=NULL");io.log=entry=>log.push(entry);
+      await successorRound(f.s,Date.now(),io);
+      assert.equal(worker(f),undefined,JSON.stringify(log));assert.equal(fake.termed(2),true);
+    }else assert.match(log.find(e=>e.step==='stand-down').reason,/job inventory/);
+  });
+});
+
+test('a process that comes between the looks at the tree leaves the worker ready, and is said once when it stays (T6554)',async t=>{
+  for(const stays of [false,true])await t.test(stays?'one that stays':'one that is gone in the next round',async t=>{
+    const {f,io,log,units,ready,fake}=await idleHandover(t);json(await ready());
+    const helper=spawn('/usr/bin/sleep',['120'],{stdio:'ignore'});t.after(()=>helper.kill('SIGKILL'));
+    const members=units.members,{pid}=worker(f);let seen=false;
+    units.members=group=>{const own=members(group);if(own.length&&(worker(f)?.state==='retiring'||stays&&seen)){seen=true;return [...own,helper.pid];}return own;};
+    t.after(()=>{units.members=members;});
+    log.length=0;await successorRound(f.s,Date.now(),io);
+    assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/marked process tree changed/,JSON.stringify(log));
+    assert.equal(log.some(e=>e.step==='signal'),false);assert.equal(worker(f).state,'ready');assert.equal(worker(f).pid,pid);
+    if(!stays){
+      units.members=members;await successorRound(f.s,Date.now(),io);
+      assert.equal(worker(f),undefined,JSON.stringify(log));return assert.equal(fake.termed(2),true);
+    }
+    const told=()=>f.s.all("SELECT body FROM messages WHERE body LIKE '%declared ready%could not be ended%'");
+    await successorRound(f.s,Date.now(),io);assert.equal(told().length,0,'not before half an hour');
+    for(let i=0;i<3;i++)await successorRound(f.s,Date.now()+31*60_000,io);
+    assert.equal(told().length,1,JSON.stringify(log));
+    assert.equal(blockedRole(f.s,'builder'),false);assert.equal(worker(f).state,'ready');assert.equal(fake.termed(2),false);
+  });
+});
+
+test('a failure after the signal blocks the role, whatever its words (T6554)',async t=>{
+  const {f,io,log,ready}=await idleHandover(t);json(await ready());
+  const {pid}=worker(f);
+  // The process is ended by the real helper; what follows then fails with the words of a refusal before the signal.
+  const controller=FixtureController.prototype.recordFixtureExit;t.after(()=>{FixtureController.prototype.recordFixtureExit=controller;});
+  FixtureController.prototype.recordFixtureExit=async()=>{throw new Error('A running/unknown protected job arrived before signal');};
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='back to ready'),false,JSON.stringify(log));
+  assert.equal(blockedRole(f.s,'builder'),true,JSON.stringify(log));assert.throws(()=>process.kill(pid,0));
 });
 
 test('a review asked of the role after ready still stops the end of a name under the workers setting (T6609)',async t=>{
   const moved=run=>asHuman(run.f,()=>setWorkspaceSettings(run.f.s,{...workspaceSettings(run.f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
   const review=(f,reviewers)=>{const id=newTask(f,'To be read'),actor=f.s.actor;f.s.run("UPDATE roles SET model='claude-sonnet-5-5' WHERE name='first'");f.s.actor='first';takeTask(f.s,id);submitTask(f.s,id,'Ready to read',reviewers);f.s.actor=actor;return Number(id.slice(1));};
-  // The role is no slot of a kind here: its last verdict and the submission asked of a kind are written as events.
-  const ofKind=(f,verdict)=>{const task=`T${review(f,[])}`,add=(actor,action,detail)=>f.s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'task',?,?,?,?,?)",f.s.ws,task,actor,action,JSON.stringify(detail),new Date().toISOString());
-    add(verdict,'review-rejected',{});add('first','submitted',{reviewer_kinds:['opus-*']});};
-  for(const [name,when,arrive,ends] of [
-    ['by name, after ready','round',f=>review(f,['builder']),false],
-    ['by name, just before the signal','signal',f=>review(f,['builder']),false],
-    ['a reread of a kind it last gave, just before the signal','signal',f=>ofKind(f,'builder'),false],
-    ['a kind whose last verdict is another role\'s, just before the signal','signal',f=>ofKind(f,'first'),true],
+  for(const [name,when,arrive] of [
+    ['by name, after ready','round',f=>review(f,['builder'])],
+    ['by name, just before the signal','signal',f=>review(f,['builder'])],
   ])await t.test(name,async t=>{
     const {f,io,log,ready}=await idleHandover(t,{model:'claude-opus-5-5',before:moved});json(await ready());
     const pid=worker(f).pid;log.length=0;
     if(when==='round')arrive(f);else atSignal(io,()=>arrive(f));
     await successorRound(f.s,Date.now(),io);
-    if(ends)return assert.equal(worker(f),undefined,JSON.stringify(log));
     assert.match(JSON.stringify(log),when==='round'?/Work arrived after the idle handover request/:/Work arrived before idle shutdown/);
     assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+  });
+});
+
+test('a reviewer that wrote ready ends when the reread is asked of another kind, and stays for one of its own (T6690)',async t=>{
+  const role='opus-1',kit=successorKit(role);
+  for(const [name,when,kind,ends,archived] of [
+    ['another kind, after ready','round','astra-*',true],
+    ['another kind, just before the signal','signal','astra-*',true],
+    ['its own kind, after ready','round','opus-*',false],
+    ['its own kind, just before the signal','signal','opus-*',false],
+    ['its own kind, just before the signal, its verdict archived','signal','opus-*',false,true],
+  ])await t.test(name,async t=>{
+    const as=(f,actor,act)=>{const was=f.s.actor;f.s.actor=actor;try{return act();}finally{f.s.actor=was;}};
+    // A real slot under the workers setting that gave a real verdict; its author asks again once it wrote ready.
+    const {f,io,log,fake,made,retire}=await kit.finished(t,{model:'claude-opus-5-6',arrange:async({f,fake})=>{
+      asHuman(f,()=>{
+        setRole(f.s,'first',{model:'claude-sonnet-5-5'});setRole(f.s,'astra-1',{kind:'agent',provider:'codex',model:'gpt-6.3-astra'});
+        addSupervisorRoles(f.s,['astra-1']);
+        setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:[role],workers:[{model:'claude-opus-5-6',advisor:null,number:1}]});
+      });
+      const id=newTask(f,'To be read');
+      as(f,'first',()=>{takeTask(f.s,id);submitTask(f.s,id,'Ready to read',['opus-*']);});
+      json(await fake.ask(2,'review',id,'--reject','--expect',String(f.s.task(id).version),'--note','Please mend it'));
+      f.s.run("UPDATE receipts SET state='done' WHERE recipient=?",role);
+      return id;
+    }});
+    const {pid}=kit.worker(f),arrive=()=>as(f,'first',()=>submitTask(f.s,made,'Mended',[kind]));
+    if(archived){
+      const columns=f.s.all("SELECT name FROM pragma_table_info('events')").map(c=>c.name).join(),which="FROM events WHERE entity='task' AND entity_id=? AND action='review-rejected'";
+      f.s.run(`INSERT INTO archive_events(${columns}) SELECT ${columns} ${which}`,made);f.s.run('DELETE '+which,made);
+    }
+    if(when==='round')arrive();else atSignal(io,arrive);
+    await retire();
+    if(ends){assert.equal(kit.worker(f),undefined,JSON.stringify(log));return assert.equal(fake.termed(2),true);}
+    assert.match(JSON.stringify(log),when==='round'?/Work arrived after the idle handover request/:/Work arrived before idle shutdown/);
+    assert.equal(kit.worker(f).state,'ready');assert.equal(blockedRole(f.s,role),false);
+    assert.equal(kit.worker(f).pid,pid);assert.equal(fake.termed(2),false);
+  });
+});
+
+test('a read of its kind that comes before the signal and is another slot\'s costs one round, no more (T6690)',async t=>{
+  const role='opus-1',kit=successorKit(role),as=(f,actor,act)=>{const was=f.s.actor;f.s.actor=actor;try{return act();}finally{f.s.actor=was;}};
+  const {f,io,log,fake,made,retire}=await kit.finished(t,{model:'claude-opus-5-6',arrange:({f})=>{
+    asHuman(f,()=>{setRole(f.s,'first',{model:'claude-sonnet-5-5'});setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:[role],workers:[{model:'claude-opus-5-6',advisor:null,number:1}]});});
+    const id=newTask(f,'Read by nobody yet');as(f,'first',()=>takeTask(f.s,id));return id;
+  }});
+  let once=false;atSignal(io,()=>{if(!once){once=true;as(f,'first',()=>submitTask(f.s,made,'Ready to read',['opus-*']));}});
+  await retire();
+  assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/Work arrived before idle shutdown/,JSON.stringify(log));
+  assert.equal(kit.worker(f).state,'ready');assert.equal(fake.termed(2),false);
+  await retire();
+  assert.equal(kit.worker(f),undefined,JSON.stringify(log));assert.equal(fake.termed(2),true);
+});
+
+test('a role moved from the workers setting to finish_roles just before the signal is judged again (T6690)',async t=>{
+  const under=({f})=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const {f,io,log,ready,fake}=await idleHandover(t,{model:'claude-opus-5-5',before:under});json(await ready());
+  atSignal(io,()=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),workers_names:[],finish_roles:['builder']})));
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/settings or the role changed before signal/,JSON.stringify(log));
+  assert.equal(worker(f).state,'ready');assert.equal(fake.termed(2),false);
+});
+
+test('a worker is made ready again only while it lives, and also when the guard could not be put together (T6554)',async t=>{
+  await t.test('it ends while the write waits for its turn',async t=>{
+    const {f,io,log,ready}=await idleHandover(t);json(await ready());
+    const {pid,process_start}=worker(f),tx=f.s.tx;let armed=false;
+    atSignal(io,()=>{job(f);armed=true;});t.after(()=>{f.s.tx=tx;});
+    f.s.tx=function(...args){
+      if(armed&&worker(f)?.state==='retiring'){armed=false;process.kill(pid,'SIGKILL');const until=Date.now()+10_000;while(processIdentity(pid)===process_start&&Date.now()<until);}
+      return tx.apply(this,args);
+    };
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(armed,false);assert.equal(log.some(e=>e.step==='back to ready'),false,JSON.stringify(log));
+    assert.notEqual(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),true);
+  });
+  for(const [code,certain] of [['ENOENT',true],['EACCES',false]])await t.test('the helper cannot be started: '+code,async t=>{
+    const {f,io,log,ready,fake}=await idleHandover(t);json(await ready());
+    const {pid}=worker(f),path=process.env.PATH,bin=join(f.dir,'no-python');t.after(()=>{process.env.PATH=path;});
+    mkdirSync(bin);if(!certain)writeFileSync(join(bin,'python3'),'',{mode:0o600});
+    atSignal(io,()=>{process.env.PATH=bin;});
+    await successorRound(f.s,Date.now(),io);process.env.PATH=path;
+    // Only a program that was certainly not run is a refusal before the signal.
+    assert.equal(log.some(e=>e.step==='back to ready'&&/did not start \(ENOENT\)/.test(e.reason)),certain,JSON.stringify(log));
+    assert.equal(blockedRole(f.s,'builder'),!certain,JSON.stringify(log));if(certain)assert.equal(worker(f).state,'ready');
+    assert.equal(worker(f).pid,pid);assert.equal(fake.termed(2),false);
+  });
+  await t.test('the store fails while the guard is put together',async t=>{
+    const {f,io,log,ready,fake}=await idleHandover(t);json(await ready());
+    const {pid}=worker(f),get=f.s.get;let failed=false;t.after(()=>{f.s.get=get;});
+    f.s.get=function(sql,...args){
+      if(!failed&&sql.includes("'supervised-ready'")&&get.call(this,'SELECT state FROM managed_workers WHERE role=?','builder')?.state==='retiring'){failed=true;throw new Error('disk I/O error');}
+      return get.call(this,sql,...args);
+    };
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(failed,true);assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/disk I\/O error/,JSON.stringify(log));
+    assert.equal(worker(f).state,'ready');assert.equal(worker(f).pid,pid);assert.equal(fake.termed(2),false);assert.equal(blockedRole(f.s,'builder'),false);
   });
 });
 
@@ -1709,6 +1911,41 @@ test('a dead Codex generation of a role in restart_roles is retired and started 
   assert.equal(worker(f),undefined);assert.equal(blockedRole(f.s,'builder'),true);
 });
 
+test("a worker proven gone is retired and started again beside another role's scoped job, and waits for any other job (T6554)",async t=>{
+  for(const [name,over,goes] of [['a separate job',{},true],['a job without a scope of its own',{scoped_worker_id:null},false]])await t.test(name,async t=>{
+    const {f,log,io,outcome}=await deadGeneration(t);asCodex(f,false);
+    const running=separateJob(t,f,over);
+    await successorRound(f.s,Date.now(),io);
+    if(!goes){
+      assert.match(log.find(e=>e.event==='restart').reason,/job inventory/);
+      assert.ok(worker(f));return assert.equal(blockedRole(f.s,'builder'),false);
+    }
+    assert.equal(outcome().at(-1).by,'restart',JSON.stringify(log));
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(outcome().at(-1).action,'started',JSON.stringify(outcome()));
+    assert.equal(running.row().status,'running');assert.equal(running.runner.exitCode,null);
+  });
+  await t.test('a job whose runner dies while the generation is looked at',async t=>{
+    const {f,log,io,units,outcome}=await deadGeneration(t);asCodex(f,false);
+    const running=separateJob(t,f),members=units.members;let killed=false;
+    units.members=group=>{if(!killed){killed=true;process.kill(running.runner.pid,'SIGKILL');execFileSync('sleep',['0.3']);}return members(group);};
+    t.after(()=>{units.members=members;});
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(killed,true);assert.match(log.find(e=>e.event==='restart').reason,/job inventory blocks/,JSON.stringify(log));
+    assert.ok(worker(f));assert.equal(blockedRole(f.s,'builder'),false);
+    running.set({status:'done'});
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(outcome().at(-1).by,'restart',JSON.stringify(log));
+  });
+  await t.test('a separate job beside a generation resumed after a suspension',async t=>{
+    const {f,log,io}=await deadGeneration(t);asCodex(f,false);separateJob(t,f);
+    f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.resumed_from_suspension',json('true')) WHERE worker_id=?",worker(f).id);
+    await successorRound(f.s,Date.now(),io);
+    assert.match(log.find(e=>e.event==='restart').reason,/job inventory/,JSON.stringify(log));
+    assert.ok(worker(f));assert.equal(blockedRole(f.s,'builder'),false);
+  });
+});
+
 test('an enrolled dead Claude worker starts again with the same provider',async t=>{
   const {f,io,outcome,units}=await deadGeneration(t);
   asCodex(f,false);
@@ -1963,9 +2200,10 @@ test('a silent generation is not ended outside end_silent_roles, nor while its p
 
 test('a silent generation whose guard refuses before the signal goes back to running and is not ended',async t=>{
   const {f,log,io,pid,process_start}=await runningGeneration(t);io.look=silentLook(f);
-  // A job on record: the guard just before the signal refuses.
-  f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",f.s.ws,'builder','gate','[]','running',1,1,1,process.pid,new Date().toISOString());
+  // A job that comes at the signal: the guard just before it refuses. One on record earlier stands the round down (T6554).
+  atSignal(io,()=>job(f));
   await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='signal'),true,JSON.stringify(log));
   assert.equal(log.some(e=>e.step==='back to running'),true,JSON.stringify(log));
   assert.equal(worker(f).state,'running');assert.equal(positivelyGone(pid,process_start),false);
 });

@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activeStop } from './control.js';
 import { processIdentity } from './coordination.js';
+import { registeredCheckout } from './checkouts.js';
+import { assertPhysicalIdentity, insideCheckout } from './repository-identity.js';
 import { check, now } from './errors.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { admit, insertWaitingJob, machine, namespaces, parentOfStat, releaseStale, validateJob, waitingBookingRefusal, type Estimate } from './jobs.js';
@@ -204,13 +206,24 @@ function fromDispatch(row: Row): boolean {
   return false;
 }
 
+/** A job started elsewhere can still run, but cannot confer checkout separation on a lifecycle operation. */
+function bookingCheckout(s: Store, worker: Row, cwd: string): string | null {
+  if (!worker.checkout_id) return null;
+  try {
+    const checkout = registeredCheckout(s, worker.checkout_id);
+    const directory = realpathSync(cwd);
+    assertPhysicalIdentity(JSON.parse(checkout.identity));
+    return directory === realpathSync(process.cwd()) && insideCheckout(checkout.root, directory) ? checkout.id : null;
+  } catch { return null; }
+}
+
 /** Called under the heavy-job gate. Claim, resource admission and current authorization are atomic. */
 export function claimJob(s: Store, claim: Claim, role: string, assertLease: () => void, consumeFile: () => void): { id: number; reason?: string } {
   return s.tx(() => {
     const row = lookup(s, claim, role);
     check(row.status === 'waiting', 'Detached job booking was already used or ended', 4);
     check(fromDispatch(row), 'Detached job start did not come through its gate service', 4);
-    const worker = s.get('SELECT id,generation,state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+    const worker = s.get('SELECT id,generation,state,checkout_id FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
     check(worker && worker.id === row.worker_id && worker.generation === row.generation &&
       ['running','draining'].includes(worker.state), 'Detached job worker generation is stale', 4);
     assertCanStart(s, role);
@@ -228,7 +241,9 @@ export function claimJob(s: Store, claim: Claim, role: string, assertLease: () =
       s.run("UPDATE job_bookings SET status='refused',job_id=?,reason=? WHERE id=?", id, reason, row.id);
       return { id, reason };
     }
-    s.run("UPDATE jobs SET status='running',started_at=? WHERE id=?", now(), id);
+    const checkout = bookingCheckout(s, worker, claim.request.cwd);
+    s.run("UPDATE jobs SET status='running',started_at=?,scoped_worker_id=?,scoped_generation=?,scoped_checkout_id=? WHERE id=?",
+      now(), checkout ? worker.id : null, checkout ? worker.generation : null, checkout, id);
     s.run("UPDATE job_bookings SET status='started',job_id=? WHERE id=?", id, row.id);
     return { id };
   });

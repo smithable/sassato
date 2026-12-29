@@ -13,6 +13,7 @@ import { bootOf, processIdentity } from './coordination.js';
 import { acquireSupervisorLock,type SupervisorLease } from './supervisor-locks.js';
 import { systemdUnits } from './supervisor-unit.js';
 import { isSqliteBusy, retryBusy, withoutBusyWait } from './sqlite-busy.js';
+import { assertPhysicalIdentity, insideCheckout } from './repository-identity.js';
 
 const MB = 1024 * 1024;
 /** Until a kind has been measured: what it may need (MB) and how many cores it keeps busy. */
@@ -142,8 +143,8 @@ export function releaseStale(s: Store): Row[] {
 /** `pid` 0 with `unlisted` stands for what a job's scope holds, or may hold, and could not be listed. */
 interface Orphan { pid: number; command: string; start?: string; ns?: string; unlisted?: true }
 /** The pid and cgroup namespaces this process sees processes and scopes in. */
-export function namespaces(): string | undefined {
-  try { return `${readlinkSync('/proc/self/ns/pid')} ${readlinkSync('/proc/self/ns/cgroup')}`; } catch { return undefined; }
+export function namespaces(pid: number | 'self' = 'self'): string | undefined {
+  try { return `${readlinkSync(`/proc/${pid}/ns/pid`)} ${readlinkSync(`/proc/${pid}/ns/cgroup`)}`; } catch { return undefined; }
 }
 const bootId = () => { try { return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { return null; } };
 /** No process has this pid. Any other answer (a zombie, another user's process) is not proof. */
@@ -218,8 +219,39 @@ export function countBusyJobs(s: Store, role: string): number {
   return Number(s.get(`SELECT count(*) n FROM jobs WHERE role=? AND ${countedJobs}`, role)!.n);
 }
 
-export function firstBusyJob(s: Store): string | undefined {
-  const row = s.get(`SELECT id FROM jobs WHERE ${countedJobs} ORDER BY id LIMIT 1`);
+export interface LifecycleJobTarget { role: string; checkout: string; worker?: string }
+
+function isSeparateJob(s: Store, job: Row, target: LifecycleJobTarget): boolean {
+  if (job.status !== 'running' || (job.orphans !== null && job.orphans !== '[]') ||
+      !job.scoped_worker_id || !job.scoped_generation || !job.scoped_checkout_id ||
+      job.role === target.role || job.scoped_worker_id === target.worker || job.scoped_checkout_id === target.checkout ||
+      !job.runner_ns || job.runner_ns !== namespaces() || namespaces(job.pid) !== job.runner_ns ||
+      !job.process_start || processIdentity(job.pid) !== job.process_start ||
+      !job.cgroup?.startsWith(CGROUPS + '/') || basename(job.cgroup) !== `sassato-job-${job.id}-${job.pid}.scope`) return false;
+  const checkout = (id: string) => id && s.get('SELECT root,identity FROM registry_checkouts WHERE id=? AND superseded_at IS NULL', id);
+  const current = checkout(target.checkout), other = checkout(job.scoped_checkout_id);
+  if (!current || !other || insideCheckout(current.root, other.root) || insideCheckout(other.root, current.root)) return false;
+  try {
+    assertPhysicalIdentity(JSON.parse(current.identity));
+    assertPhysicalIdentity(JSON.parse(other.identity));
+    const stat = readFileSync(`/proc/${job.pid}/stat`, 'utf8');
+    const state = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[0];
+    // The scope itself may be empty: just before the payload starts, and between its end and the runner's record of it.
+    return /^[RSDTtIPW]$/.test(state) && processIdentity(job.pid) === job.process_start;
+  } catch { return false; }
+}
+
+/** What the last guard before a signal compares: the jobs that do not stand in this target's way, as they are now. */
+export function separateJobs(s: Store, target: LifecycleJobTarget): Row[] {
+  return s.all(`SELECT * FROM jobs WHERE ${countedJobs} ORDER BY id`).filter(job => isSeparateJob(s, job, target))
+    .map(({ id, role, pid, process_start, runner_ns, cgroup, scoped_worker_id, scoped_generation, scoped_checkout_id }) =>
+      ({ id, role, pid, process_start, runner_ns, cgroup, scoped_worker_id, scoped_generation, scoped_checkout_id }));
+}
+
+export function firstBusyJob(s: Store, target?: LifecycleJobTarget): string | undefined {
+  const row = target
+    ? s.all(`SELECT * FROM jobs WHERE ${countedJobs} ORDER BY id`).find(job => !isSeparateJob(s, job, target))
+    : s.get(`SELECT id FROM jobs WHERE ${countedJobs} ORDER BY id LIMIT 1`);
   return row && `J${row.id}`;
 }
 

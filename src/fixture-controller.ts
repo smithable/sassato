@@ -20,7 +20,7 @@ import { allowedKind,FIXTURE,SUPERVISED } from './supervisor-kind.js';
 import {parentOf} from './supervised-launch.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { observeBusyChecks } from './busy-checks.js';
-import { firstBusyJob,settleOrphans } from './jobs.js';
+import { firstBusyJob,settleOrphans,type LifecycleJobTarget } from './jobs.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
@@ -237,10 +237,12 @@ export class FixtureController {
     const capture=():Row=>({...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind,...(input.read?{read:input.read}:{})});
     const needsSeed=humanStart() && !getNotificationProgress(this.s,input.role) && !this.s.get('SELECT 1 FROM sessions WHERE role=? LIMIT 1',input.role);
     let context=needsSeed?null:capture();
-    await this.assertIdle(input.role,maintenance);
+    const target = { role: input.role, checkout: input.checkout };
+    await this.assertIdle(input.role,maintenance,target);
     const still=observe?.();
     return this.s.tx(()=>{
       this.authorize(maintenance);this.permitted(input.role,input.checkout);permittedKind();still?.();
+      this.assertJobInventory(target);
       if(context)assertSupervisorReservation(this.s,input.role,context);
       if(input.read)check(reading(),'The read this start was asked for is no longer the one requested',4);
       else if(open)check(isOwnedUnblockedOpenTask(this.s,this.s.task(input.task),input.role),'The open task is no longer available for first launch',4);
@@ -272,9 +274,12 @@ export class FixtureController {
       this.s.event('managed-transition',secret.transition_id,'launch-intent',{worker_id:secret.worker_id,generation:1,evidence_kind:kind});return secret;
     });
   }
-  async assertIdle(role:string,maintenance:SupervisorLease):Promise<void> {
+  private assertJobInventory(target?: LifecycleJobTarget): void {
+    check(!firstBusyJob(this.s,target),'Running or unknown job inventory blocks lifecycle work',4);
+  }
+  async assertIdle(role:string,maintenance:SupervisorLease,target?:LifecycleJobTarget):Promise<void> {
     this.authorize(maintenance);check(!activeStop(this.s,[role,this.s.requireActor()]),'STOP prevents fixture lifecycle work',4);
-    check(!this.s.get("SELECT id FROM jobs WHERE status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]') LIMIT 1"),'Running or unknown job inventory blocks lifecycle work',4);
+    this.assertJobInventory(target);
     const checks=workspaceSettings(this.s).busy_checks;
     check(checks.length>0,'Positive protected-job checks are required; missing configuration is not idle',4);
     const observations=await observeBusyChecks(checks);
@@ -308,9 +313,12 @@ export class FixtureController {
     // A fixture proves a barrier; a supervised worker has none and only declares (docs/supervisor.md section 3).
     const settledBy=payload.ready_context?.evidence_kind===SUPERVISED?payload.ready_declaration?.worker_declared===true:payload.ready_barrier?.tool_start_blocked===true && payload.ready_barrier?.inventory_complete===true && payload.ready_barrier?.active_jobs?.length===0;
     check(settledBy,unready,4);
-    const {update}=assertSupervisorSnapshot(this.s,worker.role,payload.ready_context,true);await this.assertIdle(worker.role,maintenance);
+    const target = payload.resumed_from_suspension ? undefined :
+      { role: worker.role, checkout: payload.ready_context.checkout_id, worker: worker.id };
+    const {update}=assertSupervisorSnapshot(this.s,worker.role,payload.ready_context,true);await this.assertIdle(worker.role,maintenance,target);
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(id),current=this.worker(worker.id);
+      this.assertJobInventory(target);
       check(['ready','retiring'].includes(fresh.state) && ['ready','retiring'].includes(current.state) && current.pid && processIdentity(current.pid)===current.process_start,'Fixture process identity or readiness changed',4);
       this.permitted(worker.role,payload.ready_context.checkout_id);permittedKind();assertSupervisorReservation(this.s,worker.role,payload.ready_context);
       const at=now();this.s.run("UPDATE managed_workers SET state='retiring',updated_at=? WHERE id=?",at,worker.id);
@@ -326,9 +334,12 @@ export class FixtureController {
     check(transition.state==='retiring' && worker.state==='retiring','Only a ready, retiring fixture can record exit',4);permittedKind();
     check(scope.kind===payload.ready_context.evidence_kind && scope.worker_id===worker.id && scope.generation===worker.generation && scope.pid===worker.pid && scope.process_start===worker.process_start && scope.descendants==='empty','Complete matching fixture scope evidence is required; unknown descendants block',4);
     check(positivelyGone(worker.pid,worker.process_start),'Recorded fixture PID has not conclusively exited',4);
-    const {update}=assertSupervisorSnapshot(this.s,worker.role,payload.ready_context,true);await this.assertIdle(worker.role,maintenance);
+    const target = payload.resumed_from_suspension ? undefined :
+      { role: worker.role, checkout: payload.ready_context.checkout_id, worker: worker.id };
+    const {update}=assertSupervisorSnapshot(this.s,worker.role,payload.ready_context,true);await this.assertIdle(worker.role,maintenance,target);
     return this.s.tx(()=>{
       this.authorize(maintenance);const current=this.worker(worker.id);this.permitted(current.role,payload.ready_context.checkout_id);permittedKind();
+      this.assertJobInventory(target);
       check(current.state==='retiring' && this.transition(id).state==='retiring' && current.pid===scope.pid && current.process_start===scope.process_start && positivelyGone(current.pid,current.process_start),'Fixture exit identity changed or is uncertain',4);
       assertSupervisorReservation(this.s,current.role,payload.ready_context);
       if(update)payload.provider_updates={...payload.provider_updates,exit:update};
@@ -385,12 +396,13 @@ export class FixtureController {
     this.permitted(worker.role,context.checkout_id);assertSupervisorSnapshot(this.s,worker.role,context,!!payload.ready_context || payload.suspended_from==="draining");await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
       this.authorize(maintenance);this.permitted(worker.role,context.checkout_id);permittedKind();const fresh=this.transition(id),current=this.worker(worker.id);
+      this.assertJobInventory();
       check(fresh.state===transition.state && current.state===worker.state,'Blocked state changed during reconciliation',4);
       assertSupervisorReservation(this.s,worker.role,context);
       if(payload.suspended_from==='starting')check(!fresh.bootstrap_released_at,'A released bootstrap cannot return to startup',4);
       else check(current.pid && processIdentity(current.pid)===current.process_start,'Post-release worker failure requires a human; it cannot resume automatically',4);
       const at=now(),{suspended_from,...rest}=payload;
-      this.s.run('UPDATE managed_transitions SET state=?,reason=NULL,payload=?,updated_at=? WHERE id=?',suspended_from,JSON.stringify({...rest,context}),at,id);
+      this.s.run('UPDATE managed_transitions SET state=?,reason=NULL,payload=?,updated_at=? WHERE id=?',suspended_from,JSON.stringify({...rest,context,resumed_from_suspension:true}),at,id);
       this.s.run('UPDATE managed_workers SET state=?,context=?,updated_at=? WHERE id=?',suspended_from,JSON.stringify(context),at,worker.id);
       this.s.event('managed-transition',id,'fixture-resumed',{generation:worker.generation,state:suspended_from,evidence_kind:context.evidence_kind});return this.transition(id);
     });
@@ -405,9 +417,11 @@ export class FixtureController {
       context={...context,configuration:observed,configuration_digest:supervisorDigest(observed)};
       payload.provider_updates={...payload.provider_updates,replacement:update};
     }
-    await this.assertIdle(worker.role,maintenance);
+    const target = retry || payload.resumed_from_suspension ? undefined : { role: worker.role, checkout: context.checkout_id, worker: worker.id };
+    await this.assertIdle(worker.role,maintenance,target);
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(id),current=this.worker(worker.id);this.permitted(worker.role,context.checkout_id);permittedKind();
+      this.assertJobInventory(target);
       check(!releaseWait(this.s),'Supervisor build changed before generation advance',4);
       check(fresh.state===transition.state && current.state===worker.state && fresh.retry_count===transition.retry_count && fresh.bootstrap_released_at===transition.bootstrap_released_at,'Transition changed before generation advance',4);
       check(retry?fresh.bootstrap_pid && fresh.bootstrap_start && positivelyGone(fresh.bootstrap_pid,fresh.bootstrap_start):current.pid && current.process_start && positivelyGone(current.pid,current.process_start),'Old process exit is no longer conclusive',4);
@@ -431,9 +445,12 @@ export class FixtureController {
     check(transition.state==='starting' && worker.state==='starting','Bootstrap is not awaiting release',4);
     // Before the snapshot, which asks a supervised record's provider for its version.
     check(allowedKind(this.s,worker.role,payload.context),'Real provider release is disabled',4);
-    assertSupervisorSnapshot(this.s,worker.role,payload.context);await this.assertIdle(worker.role,maintenance);
+    const target = transition.retry_count || payload.resumed_from_suspension ? undefined :
+      { role: worker.role, checkout: payload.context.checkout_id, worker: worker.id };
+    assertSupervisorSnapshot(this.s,worker.role,payload.context);await this.assertIdle(worker.role,maintenance,target);
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(transitionId);
+      this.assertJobInventory(target);
       check(!releaseWait(this.s),'Supervisor build changed before bootstrap release',4);
       assertSupervisorReservation(this.s,worker.role,payload.context);
       check(allowedKind(this.s,worker.role,payload.context),'Real provider release is disabled',4);

@@ -16,7 +16,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 58;
+export const SCHEMA_VERSION = 59;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -222,7 +222,7 @@ export class Store {
         // Verify every reference before resetting that deferred check. Foreign keys stay enabled.
         check(!this.get('PRAGMA foreign_key_check'), 'Checkout migration left an invalid database reference', 4);
         this.db.exec('PRAGMA defer_foreign_keys=OFF;');
-      }, MIGRATION_57, MIGRATION_58];
+      }, MIGRATION_57, MIGRATION_58, MIGRATION_59];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     }); } catch (error) {
       // Nothing changed, so the copy says nothing the database does not.
@@ -1047,4 +1047,12 @@ CREATE INDEX task_runtime_history ON task_runtime_attempts(workspace_id,task_id,
 CREATE UNIQUE INDEX task_runtime_current ON task_runtime_attempts(workspace_id,task_id) WHERE ended_at IS NULL;
 INSERT INTO schema_migrations VALUES(58,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=58;
+`;
+
+const MIGRATION_59 = `
+ALTER TABLE jobs ADD COLUMN scoped_worker_id TEXT;
+ALTER TABLE jobs ADD COLUMN scoped_generation INTEGER CHECK(scoped_generation > 0);
+ALTER TABLE jobs ADD COLUMN scoped_checkout_id TEXT;
+INSERT INTO schema_migrations VALUES(59,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=59;
 `;

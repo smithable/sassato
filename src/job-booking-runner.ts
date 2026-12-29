@@ -62,6 +62,8 @@ async function start(path: string, role: string): Promise<number> {
       console.error(`sassato: J${job.id} not started: ${job.reason}`);
       return REFUSED;
     }
+    // The committed job inventory protects the payload. Share admission with the controller only until it commits.
+    for (const lease of leases.splice(0).reverse()) lease.close();
     const { kind, command, estimate } = claim.request;
     delete process.env.SASSATO_DB;
     delete process.env.HEAVY_JOB_SASSATO_BIN;

@@ -73,6 +73,7 @@ export function successorKit(role){
 if(process.argv[2]==='--version'){console.log('1.0');process.exit(0);}
 if(process.argv[2]==='--help'){console.log('  --effort <level>  Effort level for the current session');process.exit(0);}
 const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen+'.tmp')},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));fs.renameSync(${JSON.stringify(seen+'.tmp')},${JSON.stringify(seen)});
+process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(seen+'.term-')}+process.env.SASSATO_WORKER_GENERATION,'');process.exit(143);});
 const taken=new Set(),box=${JSON.stringify(bin)};
 setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.cmd$/.exec(name);if(!m||taken.has(name)||!m[1].startsWith(process.env.SASSATO_WORKER_GENERATION+'-'))continue;taken.add(name);
   require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20);
@@ -93,7 +94,8 @@ setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.
     const start=(generation,args)=>{const id=`${generation}-${++count}`,cmd=join(bin,id+'.cmd');writeFileSync(cmd+'.tmp',JSON.stringify([...args,'--json']));renameSync(cmd+'.tmp',cmd);
       return async()=>{const out=join(bin,id+'.out');await until(()=>existsSync(out),'sassato '+args.join(' '));return JSON.parse(readFileSync(out,'utf8'));};};
     const ask=(generation,...args)=>start(generation,args)();
-    return {bin,seen,configuration,start,ask,real(){asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:[role]}));}};
+    const termed=generation=>existsSync(`${seen}.term-${generation}`);
+    return {bin,seen,configuration,start,ask,termed,real(){asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:[role]}));}};
   }
   async function successor(t,model){
     const {f,secret,child}=await drained(t);
@@ -131,7 +133,7 @@ setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.
     await successorRound(f.s,Date.now(),io);
     io.room={load:0,mem:9000};
     asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[role],pick_start_roles:[role]}));
-    const made=arrange?.(run);
+    const made=await arrange?.(run);
     await successorRound(f.s,Date.now(),io);
     const request=f.s.get("SELECT id FROM messages WHERE workspace_id=? AND handover=1 ORDER BY id DESC LIMIT 1",f.s.ws);
     assert.ok(request,'the idle request');
