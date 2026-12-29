@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { request } from "node:http";
 import test from "node:test";
 import { readSassato, ReadTimeout } from "../web/read.mjs";
-import { webView } from "../web/server.mjs";
+import { pages, webView } from "../web/server.mjs";
 
 const stamp = "2026-01-02T03:04:00.000Z";
 const row = (id, fields = {}) => ({ id, title: `Example ${id}`, owner: "worker", status: "doing", updated_at: stamp, ...fields });
@@ -213,6 +213,48 @@ test("a checkpoint timeout keeps the sessions visible and the next request retri
   assert.match(retry.text, /Checkpoint E5.*current/);
   assert.doesNotMatch(retry.text, /timed out/);
   assert.equal(calls.filter(([read]) => read === "supervise").length, 2);
+});
+
+test("a slow changes menu probe starts alongside the requested history read and can be retried", async () => {
+  const probe = Promise.withResolvers();
+  let called = 0, saidStarted = false;
+  const { render } = pages(async (...command) => {
+    if (command[0] === "changes-page") {
+      called++;
+      if (called === 1) return probe.promise;
+      return {};
+    }
+    assert.equal(command[0], "said");
+    saidStarted = true;
+    return { items: [], total: 0, page: 1, pages: 1, repeated: 0 };
+  });
+  const url = new URL("http://localhost/said");
+  const pending = render(url);
+  const startedBeforeProbeFinished = saidStarted;
+  probe.reject(new ReadTimeout(["changes-page"]));
+  const first = await pending;
+  assert.ok(startedBeforeProbeFinished);
+  assert.equal(first.status, 200);
+  assert.match(first.body, /What was said/);
+  assert.match(first.body, /The <code>changes-page<\/code> read timed out/);
+  const next = await render(url);
+  assert.equal(next.status, 200);
+  assert.equal(called, 2);
+  assert.match(next.body, /href="\/changes"/);
+  assert.doesNotMatch(next.body, /read timed out/);
+});
+
+test("a refused page keeps its permission help when the question lookup times out", async (t) => {
+  const port = await start(t, async (...command) => {
+    if (command[0] === "changes-page") return {};
+    if (command[0] === "pending-questions") throw new ReadTimeout(command);
+    throw Object.assign(new Error("not allowed"), { code: 3 });
+  }, "human");
+  const result = await send(port, "/stats");
+  assert.equal(result.status, 503);
+  assert.match(result.text, /Not switched on yet/);
+  assert.match(result.text, /workspace set --stats-viewers/);
+  assert.match(result.text, /The <code>pending-questions<\/code> read timed out/);
 });
 
 const said = (id, fields = {}) => ({ id, said_at: stamp, by: "human", to: "helper", state: "kept", text: `Words ${id}`, question: false, reply: "none", replies: [], unanswered: null, led_to: [], open: false, ...fields });

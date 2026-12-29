@@ -32,7 +32,10 @@ export function pages(read, human, prices, workspace, line) {
   const tasks = cached(() => readTasks(read));
   const workers = sessionCache(false, ({ stuck }) => stuck);
   // Whether the changes are set up, which only decides if the menu names them: the page itself asks at every request.
-  const changesOn = cached(() => readChanges(read, 1).then(() => true, (error) => !refused(error)));
+  const changesOn = cached(() => readChanges(read, 1).then(
+    () => ({ changes: true }),
+    (error) => error instanceof ReadTimeout ? { timeout: error } : { changes: !refused(error) },
+  ), undefined, ({ timeout }) => !timeout);
   async function nowView() {
     const off = {};
     const part = (name, load) => load.catch((error) => {
@@ -56,19 +59,27 @@ export function pages(read, human, prices, workspace, line) {
   }
   async function statsView(query, shown) {
     const days = daysOf(query, [1, 7, 30], 1), trend = daysOf(query, [14, 30, 90], 14, "trend");
-    return statsPage(await readStats(read, days, trend, prices), days, query.get("all") === "1", trend, shown);
+    return statsPage(await readStats(read, days, trend, prices), days, query.get("all") === "1", trend, await shown);
   }
-  const saidView = async (query, shown) => saidPage(await readSaid(read, query), query, shown);
+  const saidView = async (query, shown) => saidPage(await readSaid(read, query), query, await shown);
   // The first part of the history that may be read.
   async function historyView(query, shown) {
-    for (const view of [statsView, saidView, ...(shown.changes ? [changesView] : [])]) {
+    for (const view of [statsView, saidView]) {
       try {
         return await view(query, shown);
       } catch (error) {
         if (!refused(error)) throw error;
       }
     }
-    return noHistoryPage(["/stats", "/said"].map((path) => [path, allowing(path, human, workspace)]));
+    const menu = await shown;
+    if (menu?.changes) {
+      try {
+        return await changesView(query);
+      } catch (error) {
+        if (!refused(error)) throw error;
+      }
+    }
+    return noHistoryPage(["/stats", "/said"].map((path) => [path, allowing(path, human, workspace)]), menu);
   }
   const views = {
     "/": nowView,
@@ -81,24 +92,25 @@ export function pages(read, human, prices, workspace, line) {
   // The open question that asks for a page's setting, when there is one and it may be read.
   async function asked(setting) {
     try {
-      return (await readQuestions(read, human)).value.find((item) => item.question?.includes(setting))?.id;
-    } catch {
-      return undefined;
+      const question = (await readQuestions(read, human)).value.find((item) => item.question?.includes(setting))?.id;
+      return { question };
+    } catch (error) {
+      return error instanceof ReadTimeout ? { timeout: error } : {};
     }
   }
   async function render(url) {
     // Before Now came first, all sessions stood here.
     if (url.pathname === "/" && url.searchParams.has("all")) return { status: 302, body: "", location: `/sessions${url.search}` };
     if (!Object.hasOwn(views, url.pathname)) return null;
-    const menu = past.includes(url.pathname) ? changesOn() : undefined;
+    const menu = past.includes(url.pathname) ? changesOn().then(({ value }) => value) : undefined;
     try {
-      return { status: 200, body: await views[url.pathname](url.searchParams, { changes: (await menu)?.value }) };
+      return { status: 200, body: await views[url.pathname](url.searchParams, menu) };
     } catch (error) {
       const allow = refused(error) ? allows[url.pathname] : undefined;
       const off = error instanceof ReadTimeout ? error : allow && {
-        question: await asked(allow), setting: allowing(url.pathname, human, workspace),
+        ...await asked(allow), setting: allowing(url.pathname, human, workspace),
       };
-      return { status: 503, body: errorPage(url.pathname, off, { changes: url.pathname === "/changes" ? !allow : (await menu)?.value }) };
+      return { status: 503, body: errorPage(url.pathname, off, url.pathname === "/changes" ? { changes: !allow } : await menu) };
     }
   }
   return { render };
