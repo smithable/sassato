@@ -43,7 +43,7 @@ import { decideReplacement, readReplacement, recordMatches, type Reads } from '.
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
 import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
-import { handOver, mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
+import { handOver, startedElsewhere, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 import { assertBySetting, waitsForRoom, workersRound } from './supervisor-workers.js';
 import { finishBySetting, workersAfter, workersBefore } from './workers.js';
 import { nudgeChain, nudgePace, underWorkers, workspaceSettings } from './workspace-settings.js';
@@ -126,7 +126,7 @@ function holderOf(s: Store, generation: { id: string; generation: number }, rele
  * recorded process, is not counted against it.
  */
 function scanTree(s: Store, units: UnitHost, old: { id: string; generation: number; pid: number; process_start: string }, excused?: Holder): Scope {
-  const scope = scanScope(scopeMarker(old.id, old.generation), old, undefined, undefined, (pid, ticks) => mainOfService(units, pid, ticks)), unit = unitName(old.id, old.generation), group = units.cgroup(unit);
+  const scope = scanScope(scopeMarker(old.id, old.generation), old, undefined, undefined, (pid, ticks) => startedElsewhere(units, pid, ticks)), unit = unitName(old.id, old.generation), group = units.cgroup(unit);
   const members = units.members(group);
   // A live leader that we started in a unit, or that sits in one of this name, must be seen where we look, or "empty"
   // there would mean nothing.

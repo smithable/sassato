@@ -88,6 +88,21 @@ export function mainOfService(units: Pick<UnitHost, 'cgroupOf' | 'show'>, pid: n
   } catch { return false; }
 }
 
+/**
+ * Whether Docker put this process in a container: it is in a `docker-<id>.scope` right under the system's own slice. Only root
+ * can move a process into such a group, so nothing a generation starts itself gets there, also when it has a PID or user
+ * namespace of its own (a provider's sandbox); a container's process descends from Docker's daemon and never from a generation,
+ * whoever asked for the container (T6759). A rootless Docker's groups are under the user's slice and are not shown to be anything.
+ */
+export function inContainer(units: Pick<UnitHost, 'cgroupOf'>, pid: number, ticks: string, identity = processIdentity): boolean {
+  try {
+    return /^\/system\.slice\/docker-[0-9a-f]{64}\.scope(\/|$)/.test(units.cgroupOf(pid)) && !!identity(pid)?.endsWith(`:${ticks}`);
+  } catch { return false; }
+}
+
+/** Whether something else than a generation is shown to have started this process: what a scan may leave out though it cannot read it. */
+export const startedElsewhere = (units: Pick<UnitHost, 'cgroupOf' | 'show'>, pid: number, ticks: string): boolean => inContainer(units, pid, ticks) || mainOfService(units, pid, ticks);
+
 export interface Launch { executable: string; argv: string[]; env: Record<string, string> }
 /**
  * A unit inherits no environment from us, and what is set on a unit can be read from it. So the environment, tokens
