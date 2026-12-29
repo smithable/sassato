@@ -7,8 +7,9 @@ import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
 import { SUPERVISED } from './supervisor-kind.js';
 import { askStart, openStart } from './supervisor-start.js';
-import { retireHeld, type RetireIo } from './supervisor-retire.js';
+import { hasPendingRetirementHandoff, retireHeld, type RetiredHandoff, type RetireIo } from './supervisor-retire.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
+import { startNext, type Room } from './supervisor-next.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { inspectCheckout, isOwnedUnblockedOpenTask } from './checkouts.js';
@@ -67,7 +68,7 @@ function checkoutFault(s: Store, checkout: string | null): string | undefined {
   catch (error) { return `its checkout cannot be read: ${String((error as Error).message ?? error).slice(0, 500)}`; }
 }
 
-export interface RestartIo extends RetireIo { block(phase: string, reason: string, more?: Record<string, unknown>): void }
+export interface RestartIo extends RetireIo { room?: Room; block(phase: string, reason: string, more?: Record<string, unknown>): void }
 
 /**
  * Called under both supervisor locks for a role whose recorded process is proven gone. Either a start is asked for (the
@@ -78,16 +79,17 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
   const role = w.role as string, generation = w.generation as number, context = JSON.parse(w.context as string);
   const { tries, last, lived_ms } = triesOf(s, w);
   const base = { role, worker_id: w.id, generation };
-  // Read once per dead generation: the retirement below or a block ends its record or its turn either way.
   // Once per dead generation: a STOP or a refused retirement holds it here round after round.
   const resetDone = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='tries-reset' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? LIMIT 1", s.ws, RESTART, role, w.id, generation);
   if (lived_ms >= RESTART_RESET_MS && !resetDone) {
     s.event(RESTART, role, 'tries-reset', { ...base, lived_minutes: Math.floor(lived_ms / 60_000) });
     io.log({ event: 'restart', ...base, step: 'tries-reset', lived_minutes: Math.floor(lived_ms / 60_000) });
   }
-  const launched = context.task_id as string, task = heldTask(s, role, launched), checkout = context.checkout_id as string;
+  const launched = context.task_id as string, checkout = context.checkout_id as string;
+  const transferring = hasPendingRetirementHandoff(s, w);
+  const task = transferring ? undefined : heldTask(s, role, launched);
   // T4728: a worker that holds nothing is free for its next task; the orchestrator without one would be gone with nobody told.
-  if (!task && coordinators(workspaceSettings(s).orchestrator).includes(role)) {
+  if (!transferring && !task && coordinators(workspaceSettings(s).orchestrator).includes(role)) {
     io.log({ event: 'restart', ...base, step: 'stand-down', reason: 'the orchestrator holds no task' });
     return io.block('restart refused', 'the generation is dead and the role holds no task to be started on: give it its standing task and start it again', { dead: `${w.id}:${generation}` });
   }
@@ -110,11 +112,18 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
     io.log({ event: 'restart', ...base, step: 'stand-down', reason: why });
     return io.block('restart refused', `the generation is dead and ${why}: not started again`, { dead: `${w.id}:${generation}` });
   }
-  const reason = `generation ${generation} is dead (the recorded process is gone); ${task ? `restart ${tries + 1} of ${RESTART_TRIES}${task === launched ? '' : `, on ${task}: its launch task ${launched} moved on`}` : 'the role holds no task to go on with'}`;
+  const reason = `generation ${generation} is dead (the recorded process is gone); ${transferring ? `retire to complete the pending handoff for ${launched}` : task ? `restart ${tries + 1} of ${RESTART_TRIES}${task === launched ? '' : `, on ${task}: its launch task ${launched} moved on`}` : 'the role holds no task to go on with'}`;
   let moved = false;
   // The record goes, and the new request is made, in one transaction, after STOP and the switch are read again there.
-  const ask = (): void => {
+  const ask = (handoff?: RetiredHandoff): void => {
     check(!activeStop(s, [role, s.requireActor()]), 'A STOP came while the generation was looked at', 4);
+    moved = Boolean(handoff) !== transferring;
+    check(!moved, 'The pending handoff changed while the generation was looked at', 4);
+    if (handoff) {
+      const next = startNext(s, role, checkout, io.room, { worker_id: w.id, generation });
+      s.event(RESTART, role, 'retired-handoff', { ...base, ...handoff, next: next ?? null, reason });
+      return;
+    }
     check(restartable(s, w), 'The role left restart_roles, or its provider changed, while the generation was looked at', 4);
     // Work that came, went or changed hands since the choice: the next round chooses again.
     moved = heldTask(s, role, launched) !== task;
@@ -133,5 +142,5 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
     if (moved || said.startsWith('A STOP came')) return;
     return io.block('restart refused', `the dead generation could not be retired: ${said}`, { dead: `${w.id}:${generation}` });
   }
-  io.log({ event: 'restart', ...base, ...(task ? { step: 'asked', try: tries + 1, task, checkout } : { step: 'retired-idle' }), reason });
+  io.log({ event: 'restart', ...base, ...(task ? { step: 'asked', try: tries + 1, task, checkout } : { step: transferring ? 'retired-handoff' : 'retired-idle' }), reason });
 }

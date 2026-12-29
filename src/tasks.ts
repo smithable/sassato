@@ -74,12 +74,17 @@ export function writable(s: Store, row: Row, asking = false, attempt?: Attempt):
     : `Only the owner, an unowned task's creator or target, or a human role may modify this task. ${retarget(row, actor, attempt)}`, 3);
   return actor;
 }
-export function pendingHandoff(s:Store,row:Row):boolean {
-  // Finalization names the exact pending event; one completion must not clear a
-  // different outstanding request, nor keep blocking later unbound work forever.
-  return Boolean(s.get(`SELECT p.id FROM events p WHERE p.workspace_id=? AND p.entity='task-handoff' AND p.entity_id=? AND p.action='pending'
-    AND NOT EXISTS (SELECT 1 FROM events f WHERE f.workspace_id=p.workspace_id AND f.entity=p.entity AND f.entity_id=p.entity_id AND f.action='finalized' AND f.id>p.id
-      AND CASE WHEN json_valid(f.detail) THEN json_extract(f.detail,'$.pending_event') END='E'||p.id) LIMIT 1`,s.ws,taskId(row)));
+// Each disposition clears only the pending event it names.
+const unresolvedHandoffs = `SELECT p.* FROM events p WHERE p.workspace_id=? AND p.entity='task-handoff' AND p.entity_id=? AND p.action='pending'
+  AND NOT EXISTS (SELECT 1 FROM events f WHERE f.workspace_id=p.workspace_id AND f.entity=p.entity AND f.entity_id=p.entity_id
+    AND f.action IN ('finalized','cancelled','superseded') AND f.id>p.id
+    AND CASE WHEN json_valid(f.detail) THEN json_extract(f.detail,'$.pending_event') END='E'||p.id)`;
+export function pendingHandoff(s: Store, row: Row): boolean {
+  return Boolean(s.get(`${unresolvedHandoffs} LIMIT 1`, s.ws, taskId(row)));
+}
+export function pendingBoundHandoffEvents(s: Store, task: string): Row[] {
+  return s.all(`${unresolvedHandoffs} ORDER BY p.id DESC`, s.ws, task)
+    .filter(event => JSON.parse(event.detail).mode === undefined);
 }
 // A topic (T1419) is never work: it is noted, linked and closed with sas topic close, never taken.
 export const isTopic = (row: Row): boolean => row.kind === 'topic';
@@ -172,9 +177,10 @@ const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NE
 const uiValue = (v: string) => { check(UI_STAGES.includes(v), `--ui takes ${UI_STAGES.join(', ')}, or none to clear it`, 2); return v; };
 const scopeValue = (v: string) => { check(SCOPES.includes(v), `--scope takes ${SCOPES.join(', ')}, or none to clear it`, 2); return v; };
 /** A placement check on the task as the write leaves it; a refusal throws inside the write's transaction, so nothing is written. */
-function placed(s: Store, task: Row, role: string | null | undefined, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
+function placed(s: Store, task: Row, role: string | null | undefined, act: Act, reason?: string, extra: { pending?: string; allowHumanOverride?: boolean } = {}): Row {
   if (!role) { check(reason === undefined, '--placement-reason applies only when a role is checked', 2); return {}; }
-  const result = enforcePlacement(s, { act, role, task, ...extra }, reason);
+  const { allowHumanOverride, ...input } = extra;
+  const result = enforcePlacement(s, { act, role, task, ...input }, reason, allowHumanOverride);
   return result ? { placement: result } : {};
 }
 /** Both of a task's targets, its owner and the role it is for, each checked when they differ (all in the write's transaction). */
@@ -199,8 +205,8 @@ function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string
   return result ? { placement: result } : {};
 }
 /** T4155 D5: the slots of a kind named by role, each asked what context it brings; --context needs one of them. */
-function contextOf(s: Store, task: Row, roles: (string | null | undefined)[], context: string | undefined, act: string): Row {
-  const found = [...new Set(roles.filter((r): r is string => !!r))].map(r => namedSlot(s, task, r, context, act).context).filter(Boolean);
+function contextOf(s: Store, task: Row, roles: (string | null | undefined)[], context: string | undefined, act: string, allowHumanOverride = true): Row {
+  const found = [...new Set(roles.filter((r): r is string => !!r))].map(r => namedSlot(s, task, r, context, act, allowHumanOverride).context).filter(Boolean);
   check(context === undefined || found.length > 0, '--context goes with a slot of a kind named by role (such as astra-3)', 2);
   return found.length ? { context: found.length === 1 ? found[0] : found } : {};
 }
@@ -520,8 +526,8 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
 // T4201: a blocker the assigner made on itself (it waits on the assigner) is the assigner's own hold, not the next holder's:
 // it is resolved with the handover, so the next holder's take is not refused (T4173). A hold on anybody else stays, and an external one
 // always does (its condition is still pending, whoever is its contact).
-function clearOwnBlockers(s: Store, row: Row, to: string, note: string): boolean {
-  const actor = s.requireActor(); let cleared = false;
+function clearOwnBlockers(s: Store, row: Row, to: string, note: string, actor = s.requireActor()): boolean {
+  let cleared = false;
   for (const b of s.all("SELECT * FROM blockers WHERE workspace_id=? AND task_id=? AND status='open' AND kind!='external' AND created_by=? AND waiting_on=?", s.ws, row.id, actor, actor)) {
     if (s.get("SELECT 1 FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, b.id)) continue;
     resolve(s, b, `handed over to ${to} by ${actor}: ${note}`); cleared = true;
@@ -532,22 +538,32 @@ export function handoffTask(s: Store, task: string, to: string, note: string, op
   return s.tx(() => {
     let row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'handoff summary');
     check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Registered checkout handoff requires --brief-file FILE and --expect VERSION; ownership stays pending verified retirement',4);
-    // Each resolved blocker changes the task's version: read it again before the handover is written.
-    if (clearOwnBlockers(s, row, to, note)) row = s.task(task);
-    const status = blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open';
     if (isKind(to)) {
       // T4155: given back to a kind: nobody holds it, any fresh slot of the kind takes it.
       const kind = kindValue(to); check(options.context === undefined, '--context goes with a slot named by role', 2);
+      if (clearOwnBlockers(s, row, to, note)) row = s.task(task);
+      const status = blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open';
       const patch = { owner: null, for_role: null, for_kind: kind, lease_until: null, status, reviewed_by: null, review_note: null };
       kindWork({ ...row, ...patch }); requireSlots(s, kind);
       return change(s, row, patch, 'handed-off', withModel(s, { note, ...placedKind(s, { ...row, ...patch }, kind, 'route', options.placementReason) }));
     }
-    const target = s.workRole(to); check(!row.human_only || target.kind === 'human', 'Human-only work cannot be handed to an agent', 3);
-    check(to !== row.owner, 'Task already belongs to this role', 4);
-    const patch = { ...(row.for_kind ? { for_kind: null } : {}), owner: to, for_role: to, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null };
-    const result = change(s, row, patch, 'handed-off', withModel(s, { note, ...placed(s, { ...row, ...patch }, to, 'route', options.placementReason), ...contextOf(s, { ...row, ...patch }, [to], options.context, 'handoff') }));
-    notify(s, [to], `${task} handed to you: ${note}`, row); return result;
+    return applyNamedHandoff(s, row, to, note, options, undefined, task);
   });
+}
+/** The checked state change shared by plain handoff and a verified retirement, inside their transactions. */
+export function applyNamedHandoff(s: Store, row: Row, to: string, note: string, options: { placementReason?: string; context?: string }, retirement?: Row & { from: string }, task = taskId(row)): Row {
+  const target = s.workRole(to); check(!row.human_only || target.kind === 'human', 'Human-only work cannot be handed to an agent', 3);
+  check(to !== row.owner, 'Task already belongs to this role', 4);
+  // Each resolved blocker changes the task's version.
+  if (clearOwnBlockers(s, row, to, note, retirement?.from)) row = s.task(task);
+  const status = blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open';
+  const patch = { ...(row.for_kind ? { for_kind: null } : {}), owner: to, for_role: to, lease_until: null, status, reviewed_by: null, review_note: null };
+  const final = { ...row, ...patch };
+  // A verified retirement gives effect to the worker's request, with the worker's placement restrictions.
+  const allowHumanOverride = !retirement;
+  const result = change(s, row, patch, 'handed-off', withModel(s, { ...retirement, note, ...placed(s, final, to, 'route', options.placementReason, { allowHumanOverride }), ...contextOf(s, final, [to], options.context, 'handoff', allowHumanOverride) }));
+  notify(s, [to], `${task} handed to you: ${note}`, row);
+  return result;
 }
 export function releaseTask(s: Store, task: string, note: string): Row {
   return s.tx(() => { const row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'release reason'); check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Bound work cannot be released before verified retirement and handoff reconciliation',4); return change(s, row, { owner: null, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null }, 'released', { note }); });

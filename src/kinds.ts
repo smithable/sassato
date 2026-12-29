@@ -183,14 +183,14 @@ function suggested(s: Store, row: Row, kind: string, role: string): string[] {
  * D5: a slot of a kind named by role is asked what context it brings. With --context the text is kept in the
  * write's event and the slot is named on purpose; without, a warning (slot_context refuse: a refusal, exit 3).
  */
-export function namedSlot(s: Store, row: Row, role: string, context: string | undefined, act: string): Row {
+export function namedSlot(s: Store, row: Row, role: string, context: string | undefined, act: string, allowHumanOverride = true): Row {
   if (context !== undefined) check(typeof context === 'string' && context.trim().length >= 15 && context.length <= 2000, '--context says in at least 15 characters what the named slot brings', 2);
   const kind = s.role(role).kind === 'agent' ? kindsOf(s, role)[0] : undefined;
   if (!kind) return {};
   if (context) return { context: { role, text: context } };
   const others = suggested(s, row, kind, role);
   const said = `${role} is a slot of '${kind}' and was named with no --context: say what context it brings, or write '${kind}' so any fresh slot takes it${others.length ? ` (also worked in these areas this week: ${others.join(', ')})` : ''}`;
-  check(s.acts(s.requireActor()) || workspaceSettings(s).slot_context !== 'refuse', `Refused (slot_context is refuse): ${said}`, 3);
+  check((allowHumanOverride && s.acts(s.requireActor())) || workspaceSettings(s).slot_context !== 'refuse', `Refused (slot_context is refuse): ${said}`, 3);
   reportLine(`kind ${act} T${row.id ?? '(new)'}: ${said}`);
   return { context: { role, text: null } };
 }
