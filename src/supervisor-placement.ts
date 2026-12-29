@@ -452,7 +452,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (no) return no;
     const policy = getSupervisorPolicy(s)!, used = placesTaken(s).size;
     const slots = policy.maximum_workers - used, needs = classesOf(s, role);
-    const room = once(s, ['pick', slots, needs, io.room], () => pick(s, { ...io.room, slots, needs, noKinds: true, plain: true }));
+    const room = once(s, ['pick', slots, needs], () => pick(s, { ...io.room, slots, needs, noKinds: true, plain: true }));
     return room.picked.some((p) => p.task === task && p.to === 'new worker') ? undefined : `no room: ${room.reason ?? 'the pick does not give it to a new worker now'}`;
   };
   // T4240: a kind task's start is counted by the round itself, not by pick (which leaves kinds out): only a start actually

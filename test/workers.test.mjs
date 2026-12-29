@@ -711,6 +711,7 @@ test('the pick, the report and a round ask the database no more questions when m
     // At a high load nothing is offered or started, so every task is looked at to the end.
     decide: () => f.would({ room: HIGH }), 'decide, with room': () => f.would(), round: () => assert.deepEqual([...f.round({ room: HIGH })], []),
     pick: () => pick(f.s, { load: 0, mem: 9000 }), 'pick, plain': () => pick(f.s, { load: 0, mem: 9000, plain: true }), 'pick, high load': () => pick(f.s, { load: 999, mem: 9000 }),
+    // What is decided today is worked out for each line shown, so for the same five lines.
     report: () => f.as('lead', () => workersReport(f.s, 5, { room: HIGH })),
   };
   const asks = () => Object.fromEntries(Object.entries(looks).map(([name, look]) => [name, queries(f.s, look)]));

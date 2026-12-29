@@ -110,7 +110,7 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
     at = undefined;
     try {
       const line = s.tx(() => {
-        // The supervisor's own check of a role, asked once in this look.
+        // The supervisor's own check of a role, asked once in this look: inside this write transaction no one else changes its answer.
         const seen = new Map<string, boolean>(), blocked = (role: string): boolean => { if (!seen.has(role)) seen.set(role, io.blocked(role)); return seen.get(role)!; };
         const x = readOnce(s, () => wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, blocked) }))?.find((d) => d.kind !== 'finished' && d.start);
         if (!x) return undefined;
