@@ -231,6 +231,17 @@ def read_held(connection, workspace, role, worker_id):
     return False
 
 
+def separate_job(row, known):
+    """T6554: a job of another role, worker and checkout, judged so before the signal and unchanged since, its runner alive."""
+    if row["status"] != "running" or row["orphans"] not in (None, "[]") or not any(all(row[key] == job[key] for key in job) for job in known):
+        return False
+    boot, start = row["process_start"].split(":")
+    runner = record(row["pid"])
+    names = " ".join(os.readlink(f"/proc/{row['pid']}/ns/{kind}") for kind in ("pid", "cgroup"))
+    return bool(runner and runner["state"] not in ("Z", "X") and runner["start"] == start and names == row["runner_ns"]
+                and Path("/proc/sys/kernel/random/boot_id").read_text().strip() == boot)
+
+
 def signal_guards(fd):
     guards = json.loads(os.environ['SASSATO_ATTENDED_SIGNAL_GUARDS'])
     busy = subprocess.run([guards['node'], guards['busy_helper']], env={**os.environ, 'SASSATO_ATTENDED_BUSY_CHECKS': json.dumps(guards['busy_checks'])}, capture_output=True, text=True, check=False)
@@ -273,7 +284,9 @@ def signal_guards(fd):
             raise RuntimeError('Handled notification progress changed before signal')
         if connection.execute('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role IN (?,?) AND cleared_at IS NULL', (guards['workspace'], *guards['roles'])).fetchone():
             raise RuntimeError('STOP arrived before signal')
-        if connection.execute("SELECT 1 FROM jobs WHERE status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]')").fetchone():
+        jobs = connection.execute("SELECT * FROM jobs WHERE status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]')")
+        columns = [column[0] for column in jobs.description]
+        if not all(separate_job(dict(zip(columns, row)), guards.get('separate_jobs', [])) for row in jobs):
             raise RuntimeError('A running/unknown protected job arrived before signal')
         if os.path.lexists(guards['stop_file']):
             raise RuntimeError('STOP arrived immediately before signal')

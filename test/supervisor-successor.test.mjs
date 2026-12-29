@@ -33,6 +33,7 @@ import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
 import { positivelyGone } from '../dist/supervisor-monitor.js';
+import { namespaces } from '../dist/jobs.js';
 import { captureFixtureConfiguration,supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import { FixtureController } from '../dist/fixture-controller.js';
@@ -540,6 +541,62 @@ test('a task or a job that comes after ready still stops the end (T6609)',async 
     assert.equal(log.some(e=>e.step==='signal'),when!=='after ready',JSON.stringify(log));
     if(when!=='after ready')assert.match(log.find(e=>e.step==='blocked').reason,/before (signal|idle shutdown)/);
     assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+  });
+});
+
+// T6554: a detached job of another role, in a checkout of its own, with a live runner.
+function separateJob(t,f,over={}) {
+  const directory=join(f.dir,'first-checkout'),actor=f.s.actor;
+  execFileSync('git',['-C',f.root,'worktree','add','--detach',directory],{stdio:'pipe'});
+  asHuman(f,()=>setRole(f.s,'first',{working_dir:directory}));
+  f.s.actor='first';const checkout=registerCheckout(f.s,directory).checkout_id;f.s.actor=actor;
+  const runner=spawn('/usr/bin/sleep',['120'],{stdio:'ignore'});t.after(()=>runner.kill('SIGKILL'));
+  const id=Number(f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,process_start,runner_ns,scoped_worker_id,scoped_generation,scoped_checkout_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    f.s.ws,'first','gate','[]','running',1,1,1,runner.pid,processIdentity(runner.pid),namespaces(),'worker-of-first',1,checkout,new Date().toISOString()).lastInsertRowid);
+  const set=values=>{for(const [key,value] of Object.entries(values))f.s.run(`UPDATE jobs SET ${key}=? WHERE id=?`,value,id);};
+  set({cgroup:`/sys/fs/cgroup/sassato-job-${id}-${runner.pid}.scope`,...over});
+  return {runner,set,row:()=>f.s.get('SELECT * FROM jobs WHERE id=?',id)};
+}
+
+test("a worker ends and its next one starts beside another role's scoped job (T6554)",async t=>{
+  const {f,io,log,ready}=await idleHandover(t,opus),next=newTask(f,'Next work'),running=separateJob(t,f);
+  json(await ready());
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f),undefined,JSON.stringify(log));
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(JSON.parse(worker(f).context).task_id,next,JSON.stringify(log));
+  assert.equal(log.filter(e=>e.step==='released').length,2,JSON.stringify(log));
+  assert.equal(running.row().status,'running');assert.equal(running.runner.exitCode,null);
+});
+
+test("a worker is replaced beside another role's scoped job (T6554)",async t=>{
+  const {f}=await drained(t),fake=supervise(t,f),{log,io}=service(t,f);fake.real();
+  const running=separateJob(t,f);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).generation,2,JSON.stringify(log));
+  assert.ok(log.some(e=>e.step==='released'),JSON.stringify(log));
+  assert.equal(running.row().status,'running');assert.equal(running.runner.exitCode,null);
+});
+
+test('only a separate job as it was judged lets the signal through (T6554)',async t=>{
+  for(const [name,over,change,ends,signal=true] of [
+    ['in the checkout of the role itself',f=>({scoped_checkout_id:JSON.parse(worker(f).context).checkout_id}),null,false,false],
+    ['without a scope of its own',()=>({scoped_worker_id:null}),null,false,false],
+    ['that ends just before the signal',()=>({}),({set})=>set({status:'done',ended_at:new Date().toISOString()}),true],
+    ['that leaves processes just before the signal',()=>({}),({set})=>set({status:'done',orphans:'[{"pid":1}]'}),false],
+    ['whose runner dies just before the signal',()=>({}),({runner})=>{process.kill(runner.pid,'SIGKILL');execFileSync('sleep',['0.3']);},false],
+    ['whose record changes just before the signal',()=>({}),({set})=>set({scoped_generation:2}),false],
+    ['joined by another just before the signal',()=>({}),(_,f)=>job(f),false],
+  ])await t.test('a job '+name,async t=>{
+    const {f,io,log,ready}=await idleHandover(t,opus);json(await ready());
+    const pid=worker(f).pid,running=separateJob(t,f,over(f));log.length=0;
+    if(change)atSignal(io,()=>change(running,f));
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(log.some(e=>e.step==='signal'),signal,JSON.stringify(log));
+    if(ends)return assert.equal(worker(f),undefined,JSON.stringify(log));
+    assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+    if(signal)assert.match(log.find(e=>e.step==='blocked').reason,/job arrived before signal/);
+    else assert.match(log.find(e=>e.step==='stand-down').reason,/job inventory/);
   });
 });
 
@@ -1963,9 +2020,10 @@ test('a silent generation is not ended outside end_silent_roles, nor while its p
 
 test('a silent generation whose guard refuses before the signal goes back to running and is not ended',async t=>{
   const {f,log,io,pid,process_start}=await runningGeneration(t);io.look=silentLook(f);
-  // A job on record: the guard just before the signal refuses.
-  f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",f.s.ws,'builder','gate','[]','running',1,1,1,process.pid,new Date().toISOString());
+  // A job that comes at the signal: the guard just before it refuses. One on record earlier stands the round down (T6554).
+  atSignal(io,()=>job(f));
   await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='signal'),true,JSON.stringify(log));
   assert.equal(log.some(e=>e.step==='back to running'),true,JSON.stringify(log));
   assert.equal(worker(f).state,'running');assert.equal(positivelyGone(pid,process_start),false);
 });

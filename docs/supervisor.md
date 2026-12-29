@@ -1153,10 +1153,12 @@ Require positive idle evidence; absent configuration, errors or unknown results
 block retirement. Ordinary jobs hold the shared maintenance lock for their whole
 run. Detached jobs hold it through admission and record the reservation on the
 job row before running. A detached job is scoped only when the verified worker's
-checkout contains its working directory and its own systemd scope is running.
+checkout contains its working directory and it has its own systemd scope.
 The reservation protects the job's runner, owner and checkout. It does not sandbox
 the payload's filesystem access. Ordinary retirement, exit, replacement and first
-start may proceed while a live scoped job has a separate owner and checkout.
+start may proceed while a live scoped job has a separate owner and checkout. The
+last guard before the signal gets those jobs by identity and reads each again under
+its write lock: a job that is new, changed or without its runner refuses the signal.
 Waiting jobs, unknown scopes or runners, and unresolved descendants block lifecycle
 work. Install, rebind, recovery and attended handover check the whole inventory.
 Lifecycle work takes the exclusive maintenance lock nonblocking before final idle

@@ -236,9 +236,16 @@ function isSeparateJob(s: Store, job: Row, target: LifecycleJobTarget): boolean 
     assertPhysicalIdentity(JSON.parse(other.identity));
     const stat = readFileSync(`/proc/${job.pid}/stat`, 'utf8');
     const state = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')[0];
-    return /^[RSDTtIPW]$/.test(state) && /^populated 1$/m.test(readFileSync(`${job.cgroup}/cgroup.events`, 'utf8')) &&
-      processIdentity(job.pid) === job.process_start;
+    // The scope itself may be empty: just before the payload starts, and between its end and the runner's record of it.
+    return /^[RSDTtIPW]$/.test(state) && processIdentity(job.pid) === job.process_start;
   } catch { return false; }
+}
+
+/** What the last guard before a signal compares: the jobs that do not stand in this target's way, as they are now. */
+export function separateJobs(s: Store, target: LifecycleJobTarget): Row[] {
+  return s.all(`SELECT * FROM jobs WHERE ${countedJobs} ORDER BY id`).filter(job => isSeparateJob(s, job, target))
+    .map(({ id, role, pid, process_start, runner_ns, cgroup, scoped_worker_id, scoped_generation, scoped_checkout_id }) =>
+      ({ id, role, pid, process_start, runner_ns, cgroup, scoped_worker_id, scoped_generation, scoped_checkout_id }));
 }
 
 export function firstBusyJob(s: Store, target?: LifecycleJobTarget): string | undefined {
