@@ -14,26 +14,28 @@ import { runningWaiter } from './waiter-beat.js';
 export const REST_MS = 10_000;
 export interface EffortIo { log(entry: Row): void; /** Throws while a STOP, an install, a lock or a job of the role stands in the way. */ clear(role: string, w: Live): void; adaptors?: Adaptors; waiter?: (role: string) => boolean }
 
-/** Why the session is not between two turns, or undefined. A turn can go on after its turn-end hook, so its writes count too. */
+/**
+ * Why the session is not between two turns, or undefined. A Claude turn can go on after its turn-end hook, so what the session
+ * wrote since counts too. Codex says itself whether a turn runs (its adaptor asks), so there only a write of just now holds it.
+ */
 export function notAtRest(s: Store, role: string, w: Live, after: number, now: number, waiter = (r: string) => !!runningWaiter(s, r)): string | undefined {
   const task = inHand(s, role);
   if (task) return `it is in the middle of ${task}`;
-  let since = after;
-  if (w.provider === 'claude') {
-    const mark = s.get("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action IN ('busy','free') ORDER BY id DESC LIMIT 1", s.ws, role);
-    if (mark?.action !== 'free' || mark.id <= after || now - Date.parse(mark.created_at) < REST_MS) return 'its turn has not ended';
-    if (!waiter(role)) return 'no waiter of it is armed, so nothing would wake it';
-    since = mark.id;
-  }
-  return s.get(`SELECT 1 FROM events WHERE workspace_id=? AND actor=? AND id>? AND ${OWN_WRITE} AND NOT (entity='message' AND action LIKE 'confirmation-%')
-    AND entity NOT IN ('urgent-receipt','stale-session','${EFFORT}') LIMIT 1`, s.ws, role, since) ? 'it still writes' : undefined;
+  const write = s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} AND NOT (entity='message' AND action LIKE 'confirmation-%')
+    AND entity NOT IN ('urgent-receipt','stale-session','${EFFORT}') ORDER BY id DESC LIMIT 1`, s.ws, role);
+  if (w.provider !== 'claude') return write && now - Date.parse(write.created_at) < REST_MS ? 'it still writes' : undefined;
+  const mark = s.get("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action IN ('busy','free') ORDER BY id DESC LIMIT 1", s.ws, role);
+  if (mark?.action !== 'free' || mark.id <= after || now - Date.parse(mark.created_at) < REST_MS) return 'its turn has not ended';
+  if (!waiter(role)) return 'no waiter of it is armed, so nothing would wake it';
+  return write && write.id > mark.id ? 'it still writes' : undefined;
 }
 
-/** The mail that wakes the session for the task it asked for, once for each outcome. */
+/** The mail that wakes the session for the task it asked for, once for each request: what its own take settles after that, the take answers. */
 function tell(s: Store, role: string, w: Live): void {
   s.tx(() => {
     const step = lastStepOf(s, role, w);
-    if (step?.why !== 'task' || step.action === 'requested' || s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='told' AND id>? LIMIT 1", s.ws, EFFORT, role, step.id)) return;
+    if (step?.why !== 'task' || step.action === 'requested' || s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='told'
+      AND id>(SELECT max(id) FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='requested') LIMIT 1`, s.ws, EFFORT, role, s.ws, EFFORT, role)) return;
     const { task, from, to, source, reason } = step, row = s.task(task!);
     // Taken meanwhile, by itself or another: nothing to take again. Its own session goes on, any other waits for its next task.
     const mail = row.owner === role && row.status !== 'open' ? undefined : send(s, [role], row.status !== 'open'
@@ -102,7 +104,7 @@ export async function effortRound(s: Store, now: number, io: EffortIo): Promise<
         continue;
       }
       tell(s, role, w);
-      const change = lowered ? undefined : changeForUsage(s, role, w);
+      const change = lowered ? undefined : changeForUsage(s, role, w, now);
       if (!change || notAtRest(s, role, w, 0, now, io.waiter)) continue;
       io.clear(role, w); lowered = true;
       await give(s, role, w, 'usage', null, change, now, io, 0);

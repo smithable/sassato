@@ -183,7 +183,7 @@ const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NE
 const uiValue = (v: string) => { check(UI_STAGES.includes(v), `--ui takes ${UI_STAGES.join(', ')}, or none to clear it`, 2); return v; };
 const scopeValue = (v: string) => { check(SCOPES.includes(v), `--scope takes ${SCOPES.join(', ')}, or none to clear it`, 2); return v; };
 /** A placement check on the task as the write leaves it; a refusal throws inside the write's transaction, so nothing is written. */
-function placed(s: Store, task: Row, role: string | null | undefined, act: Act, reason?: string, extra: { pending?: string; allowHumanOverride?: boolean } = {}): Row {
+function placed(s: Store, task: Row, role: string | null | undefined, act: Act, reason?: string, extra: { pending?: string; ran?: string; allowHumanOverride?: boolean } = {}): Row {
   if (!role) { check(reason === undefined, '--placement-reason applies only when a role is checked', 2); return {}; }
   const { allowHumanOverride, ...input } = extra;
   const result = enforcePlacement(s, { act, role, task, ...input }, reason, allowHumanOverride);
@@ -365,7 +365,7 @@ export function takeTask(s: Store, task: string, options: { hours?: number; plac
   if (options.effort) s.tx(() => settleEffort(s, s.requireActor(), options.effort));
   const taken = s.tx(() => {
     const row = s.task(task), actor = s.requireActor(), { action, patch } = assertTakes(s, row, actor, options.hours);
-    const placement = placed(s, { ...row, ...patch }, actor, 'take', options.placementReason), wants = action === 'claimed' ? changeFor(s, actor, row, options.effort) : undefined;
+    const placement = placed(s, { ...row, ...patch }, actor, 'take', options.placementReason, { ran: options.effort }), wants = action === 'claimed' ? changeFor(s, actor, row, options.effort) : undefined;
     // The request is kept and the take is not: refused below, outside this transaction, or nothing would be written.
     return wants ? askEffort(s, actor, row, wants) : change(s, row, patch, action, withModel(s, placement));
   });

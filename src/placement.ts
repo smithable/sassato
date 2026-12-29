@@ -267,7 +267,7 @@ const fits = (e: Entry, who: Who & { role: string }, f: Facts): boolean =>
 
 /** A new launch is checked with its planned effort. Live claims and verdicts use the generation's recorded effort. */
 /** `canStart`: for a choice of a fresh start, which other ready tasks could be started now; tier-1 among them goes first. */
-export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who; starting?: boolean; canStart?: (row: Row) => boolean }
+export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who; starting?: boolean; canStart?: (row: Row) => boolean; /** The level the asking session's own command shows (T6227). */ ran?: string }
 
 /** A running generation or a session: else the role is judged by its next start (T6615). */
 export const roleRuns = (s: Store, role: string): boolean => once(s, ['runs', role], () => !!s.get(`SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'
@@ -307,9 +307,9 @@ export function startsAboveTier(s: Store, role: string, task: Row): boolean {
   const { family = null, advisor_family = null, model = null, effort = null, provider = null } = startSubject(s, role, task);
   return task.needs === 'tier-2' && family === 'opus' && modelTier(provider, family, advisor_family, model, effort) === 'tier-1';
 }
-/** T6227: a take that waits for a higher effort is judged at that effort. */
-const atTake = (s: Store, act: Act, role: string, task: Row, now: Snapshot): Snapshot => {
-  const effort = act === 'take' ? raisedFor(s, role, task, now.effort) : undefined;
+/** T6227: a take that waits for a higher effort is judged at that effort, and so is a task given to the role for its next take. */
+const atTake = (s: Store, { act, role, task, ran }: CheckInput, now: Snapshot): Snapshot => {
+  const effort = act === 'take' || act === 'route' ? raisedFor(s, role, task, now.effort, { assigned: act === 'route', ran }) : undefined;
   return effort ? { ...now, effort } : now;
 };
 /** The findings for a role and a task as the write would leave it. Reads only. */
@@ -324,7 +324,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   // One that runs is judged by what its generation was started with.
   const plan = input.starting || ((act === 'route' || input.pending) && !input.subject && !roleRuns(s, role));
   const subject = input.subject ?? (plan ? startSubject(s, role, task, act === 'read') : undefined);
-  const me = subject ? { ...subject, session: null, advisor: null } : atTake(s, act, role, task, once(s, ['snapshot', role], () => snapshotOf(s, role))), who = { role, family: me.family, advisor_family: me.advisor_family };
+  const me = subject ? { ...subject, session: null, advisor: null } : atTake(s, input, once(s, ['snapshot', role], () => snapshotOf(s, role))), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = subject ? subject.provider : r.provider;
   const geminiModel = provider === 'gemini' ? me.model ?? null : null;
   if (me.family === 'gemini' && provider && provider !== 'gemini')

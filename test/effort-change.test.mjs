@@ -7,15 +7,15 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { setRole } from '../dist/coordination.js';
-import { addTask, submitTask, takeTask } from '../dist/tasks.js';
+import { send, setRole } from '../dist/coordination.js';
+import { addTask, releaseTask, submitTask, takeTask } from '../dist/tasks.js';
 import { requestStop } from '../dist/control.js';
 import { placementCheck, roleClasses, snapshotOf } from '../dist/placement.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { keepUsageSample } from '../dist/usage-advisory.js';
 import { effortRound, REST_MS } from '../dist/supervisor-effort.js';
-import { EFFORT_WAIT_MS, runningEffort, settleEffort } from '../dist/effort-change.js';
+import { askEffort, EFFORT_WAIT_MS, runningEffort, settleEffort } from '../dist/effort-change.js';
 import { taskHeld } from '../dist/supervisor-workers.js';
 import { workBlocker } from '../dist/supervisor-idle.js';
 import { recordRan } from '../dist/model-ran.js';
@@ -153,6 +153,7 @@ test('a change that did not take leaves the record at what runs, and the take is
   const f = live(t, { model: OPUS }), id = f.task({ needs: 'tier-1' });
   assert.ok(roleClasses(f.s, 'w').includes('tier-1'), 'offered what it can be raised for');
   assert.deepEqual(placementCheck(f.s, { act: 'take', role: 'w', task: f.s.task(id) }).filter((x) => x.level === 'refuse'), []);
+  const given = f.as('lead', () => f.task({ needs: 'tier-1', forRole: 'w' })); assert.equal(f.s.task(given).for_role, 'w', 'it can be given what it can be raised for');
   f.mark('busy'); refused(() => f.take(id, 'medium'), /asks for high effort \(Opus tier-1\)/);
   f.mark('free'); await f.round();
   refused(() => f.take(id, 'medium'), /tier-1/i, 3);
@@ -178,6 +179,7 @@ test('a role outside effort_roles, a model that would read its conversation agai
     assert.equal(f.take(id, 'medium').status, 'doing', JSON.stringify([options, tier])); assert.deepEqual(f.steps(), []);
   }
   const f = live(t, { model: OPUS, roles: [] }), id = f.task({ needs: 'tier-1' });
+  assert.throws(() => f.as('lead', () => f.task({ needs: 'tier-1', forRole: 'w' })), /tier-1/);
   assert.ok(!roleClasses(f.s, 'w').includes('tier-1')); refused(() => f.take(id, 'medium'), /tier-1/i, 3);
 });
 
@@ -205,9 +207,9 @@ test('Codex: the app server says what it runs at, before and after', async (t) =
   assert.deepEqual([g.calls, g.level(), g.mails().length], [[], 'high', 1]);
 });
 
-const reading = (s, used, at = Date.now()) => {
-  const one = { provider: 'claude', window: 'weekly', used_percent: used, resets_at: Math.floor(Date.now() / 1000) + 86_400, read_at: new Date(at).toISOString(), source: 'fixture' };
-  keepUsageSample(s, { provider: 'claude', at, windows: { short: one, weekly: one } }, Date.now());
+const reading = (s, used, at = Date.now(), provider = 'claude') => {
+  const one = { provider, window: 'weekly', used_percent: used, resets_at: Math.floor(Date.now() / 1000) + 86_400, read_at: new Date(at).toISOString(), source: 'fixture' };
+  keepUsageSample(s, { provider, at, windows: { short: one, weekly: one } }, Date.now());
   return one;
 };
 test('while usage runs out an idle session at its role\'s own level goes to medium, and back afterwards', async (t) => {
@@ -259,4 +261,52 @@ test('a level the supervisor changed is what the turn-end hook is compared with'
   f.mark('busy'); refused(() => f.take(id, 'medium'), /not taken yet/); f.mark('free'); await f.round();
   assert.deepEqual(hook('high').differs, []);
   assert.deepEqual(hook('low').differs, ['effort low, asked high']);
+});
+
+/** Usage is on course to run out, and a human lets idle sessions of the provider be lowered for it. */
+const usage = (f, provider) => {
+  f.as('human', () => setWorkspaceSettings(f.s, { effort_saving: [provider] }));
+  const one = reading(f.s, 80, Date.now(), provider); f.as('lead', () => f.s.event('usage-pace', provider, 'warned', { window: 'weekly', reset: one.resets_at * 1000, runsOut: 0, text: 'fixture' }));
+};
+
+test('Codex: what it wrote before its turn ended does not hold a change, and one idle since long is lowered', async (t) => {
+  const f = live(t, { model: SOL, role_effort: 'high', effort: 'medium' }), id = f.task();
+  refused(() => f.take(id), /asks for high effort/);
+  f.as('w', () => send(f.s, ['lead'], 'One last word in the same turn'));
+  await f.round(0); assert.deepEqual(f.calls, []); assert.match(f.waits().at(-1), /still writes/);
+  await f.round(); assert.deepEqual(f.calls, ['medium>high']); assert.equal(f.level(), 'high');
+  f.take(id); f.s.run("UPDATE tasks SET status='done' WHERE id=?", Number(id.slice(1)));
+  usage(f, 'codex');
+  await f.round(EFFORT_WAIT_MS + 1000); assert.deepEqual(f.calls, ['medium>high', 'high>medium']);
+});
+
+test('one mail for a request: what the session\'s own take settles after it is not mailed again', async (t) => {
+  const f = live(t, { model: OPUS }), id = f.task({ needs: 'tier-1' });
+  f.mark('busy'); refused(() => f.take(id, 'medium'), /asks for high/); f.mark('free'); f.state.lands = 'medium';
+  await f.round(); assert.equal(f.mails().length, 1);
+  refused(() => f.take(id, 'medium'), /tier-1/, 3); assert.equal(f.steps().at(-1), 'kept');
+  await f.round(); await f.round(); assert.equal(f.mails().length, 1);
+  const g = live(t), other = g.task({ effort: 'high' });
+  g.mark('busy'); refused(() => g.take(other, 'medium'), /asks for high/); g.mark('free'); await g.round();
+  g.take(other, 'high'); g.as('w', () => releaseTask(g.s, other, 'not mine after all')); g.mark('free');
+  await g.round(); assert.equal(g.mails().length, 1); assert.equal(taskHeld(g.s, g.s.task(other), Date.now()), undefined, 'taken once and given back: free for anyone');
+});
+
+test('a session raised for a task is not lowered to save usage before it has taken it', async (t) => {
+  const f = live(t, { model: OPUS }), id = f.task({ needs: 'tier-1' });
+  usage(f, 'claude');
+  f.mark('busy'); refused(() => f.take(id, 'medium'), /asks for high/); f.mark('free'); await f.round();
+  f.as('w', () => settleEffort(f.s, 'w', 'high')); assert.equal(f.level(), 'high'); f.mark('free');
+  await f.round(); assert.deepEqual(f.calls, ['medium>high']);
+  // It never took it: lowered after ten minutes, and a later take asks again instead of being judged at medium.
+  await f.round(EFFORT_WAIT_MS + 1000); assert.deepEqual(f.calls, ['medium>high', 'high>medium']);
+  f.as('w', () => settleEffort(f.s, 'w', 'medium')); refused(() => f.take(id, 'medium'), /asks for high/);
+});
+
+test('the placement rules judge a take by the change it waits for, and only one session waits for a task', (t) => {
+  const f = live(t, { model: OPUS }), id = f.task({ needs: 'tier-1' });
+  refused(() => f.take(id, 'high'), /tier-1/, 3); assert.deepEqual(f.steps(), [], 'the record says medium, and nothing would change it');
+  refused(() => f.take(id, 'medium'), /asks for high/);
+  const said = f.s.tx(() => askEffort(f.s, 'a', f.s.task(id), { from: 'medium', to: 'high', source: 'fixture' }));
+  assert.match(said, /is not taken: w takes it once its effort is changed/); assert.deepEqual(f.steps(), ['requested']);
 });

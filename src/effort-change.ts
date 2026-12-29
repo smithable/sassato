@@ -88,53 +88,64 @@ function stillNeeded(s: Store, role: string, w: Live): Wanted | undefined {
     .sort((a, b) => rank(b.effort) - rank(a.effort))[0];
 }
 
+/** What is the same for every task the role could take: asked for each ready one, so read once in a look. */
+const here = (s: Store, role: string) => once(s, ['effort-here', role], () => {
+  const w = effortWorker(s, role), supervisor = getSupervisorPolicy(s)?.controller_role;
+  if (!w || unchangeable(w)) return undefined;
+  return { w, level: levelOf(s, role, w), held: stillNeeded(s, role, w), saves: saving(s, w.provider) === 'saving',
+    waits: !!inHand(s, role) || !supervisor || activeStop(s, [role, supervisor]) || !!holdActive(s) };
+});
+
 /**
  * The change a take of this task waits for, or undefined when it goes on at the level that runs. Reads only.
  * `ran` is the level the asking session's own command shows. A request is answered once; after that the take goes on, and
- * the placement rules judge the level that is recorded.
+ * the placement rules judge the level that is recorded. One that was granted and taken back since is asked for again.
  */
 export function changeFor(s: Store, role: string, row: Row, ran?: string, now = Date.now()): Change | undefined {
-  const w = effortWorker(s, role), task = `T${row.id}`;
-  if (!w || w.task === task || inHand(s, role) || unchangeable(w)) return undefined;
-  const last = lastStepOf(s, role, w, task);
-  if (last && !(last.action === 'requested' && now - Date.parse(last.at) < EFFORT_WAIT_MS)) return undefined;
-  const supervisor = getSupervisorPolicy(s)?.controller_role;
-  if (!supervisor || activeStop(s, [role, supervisor]) || holdActive(s)) return undefined;
-  const wants = taskEffort(s, role, w, row);
+  const at = here(s, role), task = `T${row.id}`;
+  if (!at || at.waits || at.w.task === task) return undefined;
+  const { w, held, saves, level } = at, wants = taskEffort(s, role, w, row);
   if (!wants) return undefined;
   let want = wants.preferred;
-  if (rank(wants.least) < rank(want.effort) && saving(s, w.provider) === 'saving') want = { effort: wants.least, source: `${want.source}'s ${want.effort}, lowered to save usage` };
-  const held = stillNeeded(s, role, w);
+  if (saves && rank(wants.least) < rank(want.effort)) want = { effort: wants.least, source: `${want.source}'s ${want.effort}, lowered to save usage` };
   if (held && rank(held.effort) > rank(want.effort)) want = held;
-  const from = ran ?? levelOf(s, role, w), to = want.effort;
-  return from && from !== to && rank(from) >= 0 && rank(to) >= MEDIUM ? { from, to, source: want.source } : undefined;
+  const from = ran ?? level, to = want.effort;
+  if (!from || from === to || rank(from) < 0 || rank(to) < MEDIUM) return undefined;
+  const last = lastStepOf(s, role, w, task);
+  const again = !last || (last.action === 'requested' ? now - Date.parse(last.at) < EFFORT_WAIT_MS : last.action === 'changed' && last.to !== level);
+  return again ? { from, to, source: want.source } : undefined;
 }
-/** For the placement rules: the level a take would run at, when that is higher than the one that runs. A lower one frees nothing. */
-export function raisedFor(s: Store, role: string, row: Row, now: string | null | undefined): string | undefined {
-  // Asked for every ready task of every role: what is the same for all of them is read once in a look, and most end here.
-  const w = once(s, ['effort-worker', role], () => effortWorker(s, role)), wants = w && taskEffort(s, role, w, row);
-  if (!w || !wants || !now) return undefined;
-  const held = once(s, ['effort-held', role], () => stillNeeded(s, role, w));
-  if (Math.max(rank(wants.preferred.effort), held ? rank(held.effort) : -1) <= rank(now)) return undefined;
-  const change = changeFor(s, role, row);
+/**
+ * For the placement rules: the level a take would run at, when that is higher than the one that runs. A lower one frees nothing.
+ * `assigned`: the task is given to the role, which may be in the middle of another: its own take comes later and asks then.
+ */
+export function raisedFor(s: Store, role: string, row: Row, now: string | null | undefined, { assigned = false, ran }: { assigned?: boolean; ran?: string } = {}): string | undefined {
+  const at = here(s, role), wants = at && taskEffort(s, role, at.w, row);
+  if (!wants || !now || Math.max(rank(wants.preferred.effort), at.held ? rank(at.held.effort) : -1) <= rank(now)) return undefined;
+  if (assigned) return at.w.task === `T${row.id}` || lastStepOf(s, role, at.w, `T${row.id}`)?.action === 'kept' ? undefined : wants.preferred.effort;
+  const change = changeFor(s, role, row, ran);
   return change && rank(change.to) > rank(change.from) ? change.to : undefined;
 }
 
 /** Whether this session could be raised for a task, so that it is offered and picks what a fresh start of it could do. */
-export function raisable(s: Store, role: string): boolean {
-  const w = once(s, ['effort-worker', role], () => effortWorker(s, role));
-  return !!w && !unchangeable(w) && !inHand(s, role);
-}
+export const raisable = (s: Store, role: string): boolean => { const at = here(s, role); return !!at && !at.waits; };
 
+/** The open task a session asked an effort for and has not taken since: ten minutes from the latest step. */
+function awaits(s: Store, role: string, w: Live, now: number): string | undefined {
+  const last = lastStepOf(s, role, w);
+  return last?.task && last.action !== 'kept' && now - Date.parse(last.at) < EFFORT_WAIT_MS && s.task(last.task).status === 'open' &&
+    !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='claimed' AND id>? LIMIT 1", s.ws, last.task, last.id) ? last.task : undefined;
+}
 /** The tasks a session was told to take again once its effort is changed, and by whom: no other worker is started for one meanwhile. */
 export const awaited = (s: Store, now: number): Map<string, string> => once(s, ['effort-awaited', now], () => new Map((workspaceSettings(s).effort_roles ?? []).flatMap((role) => {
-  const w = effortWorker(s, role), last = w && lastStepOf(s, role, w);
-  return last?.task && last.action !== 'kept' && now - Date.parse(last.at) < EFFORT_WAIT_MS && s.task(last.task).status === 'open' ? [[last.task, role] as [string, string]] : [];
+  const w = effortWorker(s, role), task = w && awaits(s, role, w, now);
+  return task ? [[task, role] as [string, string]] : [];
 })));
 
 /** In the take's transaction: writes the request once, and gives the words the take is refused with. */
 export function askEffort(s: Store, role: string, row: Row, change: Change): string {
-  const w = effortWorker(s, role)!, task = `T${row.id}`;
+  const w = effortWorker(s, role)!, task = `T${row.id}`, other = awaited(s, Date.now()).get(task);
+  if (other && other !== role) return `${task} is not taken: ${other} takes it once its effort is changed. Take another task.`;
   // The turn that asks may have marked its end already, when a hook held it open: its real end marks a new one.
   if (busyOf(s, role, DEFAULT_BUSY_CAP_MINUTES)?.state === 'free') s.event('session', role, 'busy', { role });
   const last = lastStepOf(s, role, w);
@@ -143,8 +154,9 @@ export function askEffort(s: Store, role: string, row: Row, change: Change): str
 }
 
 /** A session idle at a level usage asks to lower, or one lowered for it that goes back. */
-export function changeForUsage(s: Store, role: string, w: Live): Change | undefined {
-  if (inHand(s, role) || unchangeable(w)) return undefined;
+export function changeForUsage(s: Store, role: string, w: Live, at = Date.now()): Change | undefined {
+  // One that was just given an effort for a task keeps it until it has had the time to take the task.
+  if (inHand(s, role) || unchangeable(w) || awaits(s, role, w, at)) return undefined;
   const now = levelOf(s, role, w), pace = saving(s, w.provider), last = lastStepOf(s, role, w);
   if (!now || pace === 'unknown') return undefined;
   if (pace === 'over') return last?.why === 'usage' && last.action !== 'kept' && last.to === now && rank(last.from) > rank(now)
