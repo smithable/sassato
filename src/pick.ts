@@ -24,7 +24,8 @@ export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
 export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[]; /** T4154: the role a new-worker line would go to (offeredTask) */ candidate?: string; /** Check a specific candidate for a fresh launch. */ starting?: boolean;
   /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean;
-  /** T5100: for a caller that takes the tasks and not their reasons: what the workers setting says of each is not worked out. */ plain?: boolean }
+  /** T5100: for a caller that takes the tasks and not their reasons: what the workers setting says of each is not worked out. */ plain?: boolean;
+  /** T6615: a line that is not for the caller takes no place, not the one heavy task's either. `holder` is the role it goes to; none for a new worker. */ fits?: (row: Row, holder?: string) => boolean }
 export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number; usage_advice?: PlacementAdvice; recommendation?: Recommendation }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; deferred?: TaskDelay[]; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
@@ -105,6 +106,7 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
     // task's class, and dropped only when none of them fits. Its warnings are said.
     findings ??= placedFor(s, row, holder ?? options.candidate, options.starting || (!near && !options.candidate && !!target && !roleRuns(s, target)));
     if (!findings) continue;
+    if (options.fits && !options.fits(row, holder ?? undefined)) continue;
     if (heavy && heavyShown) continue;
     if (!holder && used >= slots) continue;
     if (holder) given.add(holder);

@@ -646,7 +646,8 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
     check(enrolled(s, role) && allowedKind(s, role, context), SWITCHED_OFF, 4);
     // What the plan was read from may not change until the signal: the guard looks, with the write lock held.
-    const until = Date.parse(nextRuleChange(s) ?? ''), planned = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws)!.n);
+    // The event first: a rule approved after it is refused by its event, and one before it is in the times read next.
+    const planned = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws)!.n), until = Date.parse(nextRuleChange(s) ?? '');
     effort = planEffort();
     // T6554: read before the signal is logged; the guard takes no other job, and each of these only as it is here.
     const reads = idle ? readsJudged(s, role) : undefined, target = jobTarget(s, w), separate = target ? separateJobs(s, target) : [];

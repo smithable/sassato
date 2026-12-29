@@ -820,7 +820,9 @@ test('a finished worker is retired and its role started afresh, once, on the nex
 });
 
 test('a start after a finish goes to ready tier-one work before an explicit high tier-two task (T6615)',async t=>{
-  const {f,made,retire}=await finished(t,({f})=>({middle:newTask(f,'High tier-two work',{needs:'tier-2',effort:'high',priority:9,heavy:true}),top:newTask(f,'Tier-one work',{needs:'tier-1',priority:1,heavy:true})}),'claude-opus-5-6');
+  const {f,made,retire}=await finished(t,({f})=>({middle:newTask(f,'High tier-two work',{needs:'tier-2',effort:'high',priority:9,heavy:true}),
+    // Heavy tier-one work of another role comes first, and takes the one heavy place from nobody here.
+    others:newTask(f,'Of another role',{needs:'tier-1',priority:5,heavy:true,forRole:'second'}),top:newTask(f,'Tier-one work',{needs:'tier-1',priority:1,heavy:true})}),'claude-opus-5-6');
   await retire();
   assert.deepEqual(starts(f).map(e=>[e.action,e.task]),[['requested',made.top]]);assert.equal(f.s.task(made.middle).owner,null);
   // The rule itself for a role about to start, which has no session yet.

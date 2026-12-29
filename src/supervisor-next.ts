@@ -37,16 +37,16 @@ const placementRole = (s: Store, role: string): boolean => !underWorkers(s, role
 /** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
 function free(s: Store, role: string, room: Room, starting = false): { lines: PickLine[]; reason: string } {
   // T4155: work for a kind only for a slot of it that its placement takes.
-  const fits = (p: PickLine) => (!p.kind || slotOf(s, role, p.kind)) &&
-    ((!p.kind && !isModelTier(p.needs)) || !placementCheck(s, { act: 'take', role, task: s.task(p.task), starting }).some((f) => f.level === 'refuse'));
-  const fitting = (needs: string[]) => {
-    const got = pick(s, { ...room, slots: 1000, needs });
-    return { lines: got.picked.filter((p) => p.to === 'new worker' && fits(p)), reason: got.reason ?? 'no open task fits' };
+  const fits = (row: Row) => (!row.for_kind || slotOf(s, role, row.for_kind)) &&
+    ((!row.for_kind && !isModelTier(row.needs ?? 'opus')) || !placementCheck(s, { act: 'take', role, task: row, starting }).some((f) => f.level === 'refuse'));
+  const fitting = (needs: string[], alone = false) => {
+    const got = pick(s, { ...room, slots: 1000, needs, fits: (row, holder) => holder ? !alone : fits(row) });
+    return { lines: got.picked.filter((p) => p.to === 'new worker'), reason: got.reason ?? 'no open task fits' };
   };
   const all = fitting(roleClasses(s, role, starting));
   if (!starting || !all.lines[0] || !startsAboveTier(s, role, s.task(all.lines[0].task))) return all;
-  // Asked for alone: the pick shows one heavy task, and the tier-2 one may have hidden it.
-  const top = fitting(['tier-1']);
+  // Asked for alone: the pick shows one heavy task, and the tier-2 one, or one that goes to its holder, may have hidden it.
+  const top = fitting(['tier-1'], true);
   return top.lines.length ? top : all;
 }
 
