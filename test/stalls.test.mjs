@@ -14,6 +14,7 @@ import { saveCheckpoint } from '../dist/recovery-write.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { addTask, takeTask, noteTask, submitTask, doneTask, updateTask, addDependency, removeDependency, releaseTask } from '../dist/tasks.js';
 import { findStalls, tellStalls } from '../dist/stalls.js';
+import { tookSince } from '../dist/kinds.js';
 import { context, renderContext } from '../dist/coordination.js';
 import { setPace, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { idleReason } from '../dist/wake.js';
@@ -49,6 +50,64 @@ function fixture(t) {
   const mail = (role = 'lead', start = 'Standing still') => as(role, () => inbox(s, { peek: true })).filter((m) => m.body.includes(start));
   return { s, as, wait, running, later, keys, doing, mail };
 }
+
+/** The SQL of one stall look. */
+function asked(s) {
+  const found = [], own = { all: s.all, get: s.get };
+  for (const op of ['all', 'get']) s[op] = function (sql, ...params) { found.push(sql); return own[op].call(this, sql, ...params); };
+  try { findStalls(s, Date.now()); } finally { delete s.all; delete s.get; }
+  return found;
+}
+
+test('a stall look reads mail and session ends once for all roles, and more tasks ready or in progress, mail and session ends ask no more (T6688)', (t) => {
+  const f = fixture(t);
+  f.doing('b', 'Held'); f.running('b'); f.running('c'); f.running('lead');
+  const add = (n) => { for (let i = 0; i < n; i++) {
+    const { id } = f.as('lead', () => addTask(f.s, { title: `Ready ${Math.random()}`, forRole: 'c' }));
+    f.as('c', () => { takeTask(f.s, id); releaseTask(f.s, id, 'later'); });
+    const held = f.doing('b', `Held ${Math.random()}`);
+    for (const task of [id, held]) f.as('lead', () => send(f.s, ['b'], 'About it', { task }));
+    f.as('b', () => send(f.s, ['lead'], 'On it', { task: held }));
+    f.s.event('session', String(900 + i), 'ended', { role: i % 2 ? 'b' : 'lead' });
+  } };
+  add(20); f.later(30); const few = asked(f.s); add(40); f.later(30); const many = asked(f.s);
+  assert.equal(many.length, few.length);
+  assert.equal(many.filter((sql) => /entity='session' AND action IN/.test(sql)).length, 1, 'the session ends of all roles are read once');
+  assert.equal(many.filter((sql) => /FROM messages WHERE workspace_id=\? AND task_id/.test(sql)).length, 1, 'and so is the mail about all doing tasks');
+  const released = many.find((sql) => /action='released'/.test(sql));
+  assert.match(f.s.all(`EXPLAIN QUERY PLAN ${released}`, f.s.ws, '["T1"]', 'c', '2026').map((r) => r.detail).join(' | '), /event_entity \(workspace_id=\? AND entity=\? AND entity_id=\?\)/);
+});
+
+test('roles that wrote nothing for long share one walk back through the log, and their last write counts from when it was (T6688)', (t) => {
+  const f = fixture(t);
+  for (const role of ['b', 'c']) { f.as('lead', () => addTask(f.s, { title: `For ${role}`, forRole: role })); f.running(role); }
+  f.later(3);
+  f.as('b', () => send(f.s, ['lead'], 'My last write')); f.as('c', () => send(f.s, ['lead'], 'Mine'));
+  // What another role wrote since, and what c only read and renewed: no write of its own.
+  f.s.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+    INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) SELECT ${f.s.ws},'task','T1',CASE i%3 WHEN 0 THEN 'c' ELSE 'a' END,CASE i%3 WHEN 0 THEN 'renewed' ELSE 'note' END,'{}','${new Date().toISOString()}' FROM n`);
+  const idle = () => f.keys().filter((key) => key.startsWith('idle:'));
+  f.later(1); assert.deepEqual(idle(), [], 'three hours ready, one hour since the last write');
+  f.later(1); assert.deepEqual(idle(), ['idle:b', 'idle:c']);
+  // Steps of 2000, 4000 and 8000 events reach the start of the log; one walk for each role would be six.
+  assert.equal(asked(f.s).filter((sql) => /GROUP BY actor/.test(sql)).length, 3);
+  f.as('c', () => send(f.s, ['lead'], 'Back')); assert.deepEqual(idle(), ['idle:b']);
+});
+
+test('what a role claimed since its session began is searched from about that time, and is found where ids and times disagree (T6688)', (t) => {
+  const f = fixture(t), row = (actor, id, at) => f.s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'task',?,?,'claimed','{}',?)", f.s.ws, id, actor, new Date(at).toISOString());
+  const start = Date.now(), began = start + 26 * HOUR, since = new Date(began).toISOString();
+  for (let i = 0; i < 500; i++) row('c', 'T7', start + i * 1000);
+  const froms = [], get = f.s.get;
+  f.s.get = function (sql, ...params) { if (/action='claimed'/.test(sql)) froms.push(params[3]); return get.call(this, sql, ...params); };
+  t.after(() => { delete f.s.get; });
+  assert.equal(tookSince(f.s, 'c', since), undefined, 'what it claimed before does not count');
+  assert.ok(froms[0] >= 500, `began at ${froms[0]}`);
+  // A claim just after the start, written before events of a clock that had been set back ten hours.
+  row('c', 'T8', began + 1); for (let i = 30; i > 0; i--) row('a', 'T9', began - i * HOUR / 3);
+  const fresh = new Store(f.s.path ?? f.s.db.location(), 'human'); fresh.use('team'); t.after(() => { if (fresh.db.isOpen) fresh.close(); });
+  assert.equal(tookSince(fresh, 'c', since), 'T8'); assert.equal(tookSince(f.s, 'c', since), 'T8');
+});
 
 test('a doing task with no write for the stall time is found, counting only the time its owner ran', (t) => {
   const f = fixture(t);
