@@ -7,7 +7,7 @@ import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
 import { SUPERVISED } from './supervisor-kind.js';
 import { askStart, openStart } from './supervisor-start.js';
-import { hasPendingRetirementHandoff, retireHeld, type RetiredHandoff, type RetireIo } from './supervisor-retire.js';
+import { hasPendingRetirementHandoff, JobInTheWay, jobTarget, retireHeld, type RetiredHandoff, type RetireIo } from './supervisor-retire.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { startNext, type Room } from './supervisor-next.js';
 import { activeStop } from './control.js';
@@ -82,7 +82,7 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo, locks:
   const { tries, last, lived_ms } = triesOf(s, w);
   const base = { role, worker_id: w.id, generation };
   // T6554: a generation proven gone is retired like any other: a separate job of another role is not in its way.
-  const job = firstBusyJob(s, { role, checkout: w.checkout_id as string, worker: w.id as string });
+  const job = firstBusyJob(s, jobTarget(s, w));
   if (job) return void io.log({ event: 'restart', ...base, step: 'stand-down', reason: `Running or unknown job inventory (${job})` });
   // Once per dead generation: a STOP or a refused retirement holds it here round after round.
   const resetDone = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='tries-reset' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? LIMIT 1", s.ws, RESTART, role, w.id, generation);
@@ -143,8 +143,8 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo, locks:
   catch (error) {
     const said = String((error as Error).message ?? error).slice(0, 1000);
     io.log({ event: 'restart', ...base, step: 'stand-down', reason: said });
-    // A STOP is waited out like any other, and so is a changed task: the next round looks again.
-    if (moved || said.startsWith('A STOP came')) return;
+    // A STOP is waited out like any other, and so are a changed task and a job (T6554): the next round looks again.
+    if (moved || said.startsWith('A STOP came') || error instanceof JobInTheWay) return;
     return io.block('restart refused', `the dead generation could not be retired: ${said}`, { dead: `${w.id}:${generation}` });
   }
   io.log({ event: 'restart', ...base, ...(task ? { step: 'asked', try: tries + 1, task, checkout } : { step: transferring ? 'retired-handoff' : 'retired-idle' }), reason });

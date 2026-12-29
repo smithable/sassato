@@ -1158,9 +1158,13 @@ The reservation protects the job's runner, owner and checkout. It does not sandb
 the payload's filesystem access. Ordinary retirement, exit, replacement and first
 start may proceed while a live scoped job has a separate owner and checkout. The
 last guard before the signal gets those jobs by identity and reads each again under
-its write lock: a job that is new, changed or without its runner refuses the signal,
-and the worker, which got none, is ready again for the next round. A worker proven
-gone is retired, and started again, under the same rule; ending a silent one is not.
+its write lock: a job that is new, changed or without its runner refuses the signal.
+A worker proven gone is retired, and started again, under the same rule, and waits
+for a job in its way; ending a silent one, or one resumed after a suspension, looks
+at every job.
+After any refusal that certainly came before a signal (the guard says so itself) the
+worker is ready again and the next round looks: up to five times for one generation,
+then the role is blocked and told, as after a signal or in doubt.
 Waiting jobs, unknown scopes or runners, and unresolved descendants block lifecycle
 work. Install, rebind, recovery and attended handover check the whole inventory.
 Lifecycle work takes the exclusive maintenance lock nonblocking before final idle

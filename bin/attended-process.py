@@ -231,6 +231,16 @@ def read_held(connection, workspace, role, worker_id):
     return False
 
 
+# Whether a signal may have been sent. A failure says so, and only a plain "no" lets the caller treat it as a refusal (T6554).
+SIGNALLED = False
+
+
+def terminate(fd):
+    global SIGNALLED
+    SIGNALLED = True
+    signal.pidfd_send_signal(fd, signal.SIGTERM)
+
+
 def separate_job(row, known):
     """T6554: a job of another role, worker and checkout, judged so before the signal and unchanged since, its runner alive."""
     if row["status"] != "running" or row["orphans"] not in (None, "[]") or not any(all(row[key] == job[key] for key in job) for job in known):
@@ -293,7 +303,7 @@ def signal_guards(fd):
             raise RuntimeError('A running/unknown protected job arrived before signal')
         if os.path.lexists(guards['stop_file']):
             raise RuntimeError('STOP arrived immediately before signal')
-        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        terminate(fd)
 
 
 def await_exit(fd, pid, identity, seconds=30):
@@ -364,7 +374,7 @@ def end_helper(helper, deadline):
                 return "ended by itself"
             time.sleep(0.01)
         raise
-    signal.pidfd_send_signal(fd, signal.SIGTERM)
+    terminate(fd)
     while time.monotonic() < deadline:
         if gone(fd):
             return "TERM"
@@ -441,5 +451,5 @@ if __name__ == "__main__":
     try:
         print(json.dumps(main()))
     except Exception as error:
-        print(json.dumps({"error": str(error)}))
+        print(json.dumps({"error": str(error), "signalled": SIGNALLED}))
         sys.exit(4)

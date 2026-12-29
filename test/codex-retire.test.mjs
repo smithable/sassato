@@ -18,7 +18,7 @@ HOST = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time
 ap.CODEX_RETIRE_SECONDS = 3
 ap.CODE_MODE_HOST_ARGS = ["-c", HOST]
 ap.WSL_INIT_EXE = os.path.realpath(sys.executable)
-ap.signal_guards = lambda fd: signal.pidfd_send_signal(fd, signal.SIGTERM)  # the guards have tests of their own
+ap.signal_guards = ap.terminate  # the guards have tests of their own
 boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 start = lambda pid: pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
 def alive(pid):
@@ -83,7 +83,7 @@ time.sleep(120)
         except OSError:
             pass
     leader.wait()
-print(json.dumps({"error": out.get("error"), "steps": out.get("codex_steps"), "exited": out.get("exited"), "left": left}))
+print(json.dumps({"signalled": ap.SIGNALLED, "error": out.get("error"), "steps": out.get("codex_steps"), "exited": out.get("exited"), "left": left}))
 `], { encoding: 'utf8', timeout: 120_000 });
 
 const result = (mode) => {
@@ -103,6 +103,7 @@ test('a Codex generation with its app server, code-mode host and clipboard reade
 test('a foreign child of the app server stands the retirement down before any signal', () => {
   const r = result('foreign child');
   assert.match(r.error, /another process is under the generation/);
+  assert.equal(r.signalled, false);
   assert.deepEqual(r.left.sort(), ['app server', 'extra', 'host', 'leader', 'reader']);
 });
 
@@ -121,6 +122,7 @@ test('a second code-mode host is not the one: nothing is signalled', () => {
 test('a code-mode host that ignores TERM blocks at its step, with its pid, inside the deadline, and is not KILLed',()=>{
   const started=Date.now(),r=result('stubborn host');
   assert.match(r.error,/TERM deadline elapsed at the code-mode host step: pid \d+ is left/);
+  assert.equal(r.signalled,true);
   assert.deepEqual(r.left,['host']);
   assert.ok(Date.now()-started<30_000);
 });

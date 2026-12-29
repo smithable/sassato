@@ -328,7 +328,7 @@ test('T6554 a job whose scope systemd refuses never runs its command', { timeout
     try {
       while (spawnSync('systemctl', ['--user', 'is-active', '-q', unit]).status !== 0) await new Promise(done => setTimeout(done, 50));
       const s = new Store(${JSON.stringify(f.db)}, 'a'); s.use('team');
-      const code = await runStartedJob(s, ${id}, { kind: 'other', command: ['/usr/bin/touch', ${JSON.stringify(marker)}], log: () => {} });
+      const code = await runStartedJob(s, ${id}, { kind: 'other', command: ['/usr/bin/touch', ${JSON.stringify(marker)}], log: () => {} }, 'a');
       console.log(JSON.stringify({ code, unit }));
     } finally { taken.kill('SIGKILL'); spawnSync('systemctl', ['--user', 'stop', unit], { stdio: 'ignore' }); }`;
   const ran = spawnSync(process.execPath, ['--input-type=module', '-e', runner], { env, encoding: 'utf8', timeout: 50000 });

@@ -539,7 +539,8 @@ test('a task or a job that comes after ready still stops the end (T6609)',async 
     toAll(f);
     await successorRound(f.s,Date.now(),io);
     assert.equal(log.some(e=>e.step==='signal'),when!=='after ready',JSON.stringify(log));
-    if(when!=='after ready')assert.match(log.find(e=>e.step===(name==='a job'?'back to ready':'blocked')).reason,/before (signal|idle shutdown)/);
+    if(when!=='after ready')assert.match(log.find(e=>e.step==='back to ready').reason,/before (signal|idle shutdown)/);
+    assert.equal(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),false);
     assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
   });
 });
@@ -590,7 +591,7 @@ test('only a separate job as it was judged lets the signal through (T6554)',asyn
     ['whose record changes just before the signal',()=>({}),({set})=>set({scoped_generation:2}),false],
     ['joined by another just before the signal',()=>({}),(_,f)=>job(f),false],
   ])await t.test('a job '+name,async t=>{
-    const {f,io,log,ready}=await idleHandover(t,opus);json(await ready());
+    const {f,io,log,ready,fake}=await idleHandover(t,opus);json(await ready());
     const pid=worker(f).pid,running=separateJob(t,f,over(f));log.length=0;
     if(change)atSignal(io,()=>change(running,f));
     await successorRound(f.s,Date.now(),io);
@@ -601,11 +602,23 @@ test('only a separate job as it was judged lets the signal through (T6554)',asyn
       // Nothing was signalled: ready again, nobody told, and the end goes through once the job is out of the way.
       assert.match(log.find(e=>e.step==='back to ready').reason,/job arrived before signal/);
       assert.equal(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),false);
+      assert.equal(fake.termed(2),false,'the worker says when it gets a TERM');
       f.s.run("UPDATE jobs SET status='done',orphans=NULL");io.log=entry=>log.push(entry);
       await successorRound(f.s,Date.now(),io);
-      assert.equal(worker(f),undefined,JSON.stringify(log));
+      assert.equal(worker(f),undefined,JSON.stringify(log));assert.equal(fake.termed(2),true);
     }else assert.match(log.find(e=>e.step==='stand-down').reason,/job inventory/);
   });
+});
+
+test('a generation refused again and again before its signal is told in the end (T6554)',async t=>{
+  const {f,io,log,ready}=await idleHandover(t);json(await ready());
+  const {id,generation,pid}=worker(f);
+  for(let i=0;i<5;i++)f.s.event('supervisor-replace','builder','unchanged',{reason:'earlier',back_to_ready:id,generation});
+  atSignal(io,()=>job(f));
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='back to ready'),false,JSON.stringify(log));
+  assert.equal(blockedRole(f.s,'builder'),true);assert.ok(mailTo(f,'first').length);
+  assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
 });
 
 test('a review asked of the role after ready still stops the end of a name under the workers setting (T6609)',async t=>{
@@ -1787,6 +1800,25 @@ test("a worker proven gone is retired and started again beside another role's sc
     await successorRound(f.s,Date.now(),io);
     assert.equal(outcome().at(-1).action,'started',JSON.stringify(outcome()));
     assert.equal(running.row().status,'running');assert.equal(running.runner.exitCode,null);
+  });
+  await t.test('a job whose runner dies while the generation is looked at',async t=>{
+    const {f,log,io,units,outcome}=await deadGeneration(t);asCodex(f,false);
+    const running=separateJob(t,f),members=units.members;let killed=false;
+    units.members=group=>{if(!killed){killed=true;process.kill(running.runner.pid,'SIGKILL');execFileSync('sleep',['0.3']);}return members(group);};
+    t.after(()=>{units.members=members;});
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(killed,true);assert.match(log.find(e=>e.event==='restart').reason,/job inventory blocks/,JSON.stringify(log));
+    assert.ok(worker(f));assert.equal(blockedRole(f.s,'builder'),false);
+    running.set({status:'done'});
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(outcome().at(-1).by,'restart',JSON.stringify(log));
+  });
+  await t.test('a separate job beside a generation resumed after a suspension',async t=>{
+    const {f,log,io}=await deadGeneration(t);asCodex(f,false);separateJob(t,f);
+    f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.resumed_from_suspension',json('true')) WHERE worker_id=?",worker(f).id);
+    await successorRound(f.s,Date.now(),io);
+    assert.match(log.find(e=>e.event==='restart').reason,/job inventory/,JSON.stringify(log));
+    assert.ok(worker(f));assert.equal(blockedRole(f.s,'builder'),false);
   });
 });
 
