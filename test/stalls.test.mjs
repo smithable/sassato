@@ -50,6 +50,29 @@ function fixture(t) {
   return { s, as, wait, running, later, keys, doing, mail };
 }
 
+test('a stall look reads mail and session ends once for all roles, and more ready tasks, mail and session ends ask no more (T6688)', (t) => {
+  const f = fixture(t);
+  f.doing('b', 'Held'); f.running('b'); f.running('c'); f.running('lead');
+  const add = (n) => { for (let i = 0; i < n; i++) {
+    const { id } = f.as('lead', () => addTask(f.s, { title: `Ready ${Math.random()}`, forRole: 'c' }));
+    f.as('c', () => { takeTask(f.s, id); releaseTask(f.s, id, 'later'); });
+    f.as('lead', () => send(f.s, ['b'], 'About it', { task: id }));
+    f.s.event('session', String(900 + i), 'ended', { role: i % 2 ? 'b' : 'lead' });
+  } };
+  const asks = () => {
+    const found = [], own = { all: f.s.all, get: f.s.get };
+    for (const op of ['all', 'get']) f.s[op] = function (sql, ...params) { found.push(sql); return own[op].call(this, sql, ...params); };
+    try { findStalls(f.s, Date.now()); } finally { delete f.s.all; delete f.s.get; }
+    return found;
+  };
+  add(20); f.later(30); const few = asks(); add(40); f.later(30); const many = asks();
+  assert.equal(many.length, few.length);
+  assert.equal(many.filter((sql) => /entity='session' AND action IN/.test(sql)).length, 1, 'the session ends of all roles are read once');
+  assert.equal(many.filter((sql) => /FROM messages WHERE workspace_id=\? AND task_id/.test(sql)).length, 1, 'and so is the mail about all doing tasks');
+  const released = many.find((sql) => /action='released'/.test(sql));
+  assert.match(f.s.all(`EXPLAIN QUERY PLAN ${released}`, f.s.ws, '["T1"]', 'c', '2026').map((r) => r.detail).join(' | '), /event_entity \(workspace_id=\? AND entity=\? AND entity_id=\?\)/);
+});
+
 test('a doing task with no write for the stall time is found, counting only the time its owner ran', (t) => {
   const f = fixture(t);
   const task = f.doing('b', 'Held');

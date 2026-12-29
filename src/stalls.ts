@@ -8,6 +8,7 @@ import { checksSince, leftToCheck, quietKey } from './checks.js';
 import { confirmerOf } from './close-confirm.js';
 import { escalateTo, nudgeChain, nudgePace, PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
 import { observeWake } from './supervisor-monitor.js';
+import { inLook, once } from './look.js';
 
 /**
  * Work that stands still (T1800), told to the nudge's escalation role in one mail. There is no daemon: a waiter
@@ -92,7 +93,10 @@ export function lasted(since: number, now: number, need: number, quiet: (at: num
 /** The calendar day of a moment in a zone, as text. */
 const dayIn = (zone: string) => { const f = new Intl.DateTimeFormat('en-CA', { timeZone: zone }); return (at: number): string => f.format(at); };
 
-export function findStalls(s: Store, now: number, settings: WorkspaceSettings = workspaceSettings(s)): Stall[] {
+/** T6688: one look, so what several roles or tasks ask alike is read once. */
+export const findStalls = (s: Store, now: number, settings: WorkspaceSettings = workspaceSettings(s)): Stall[] => inLook(s, () => stallsNow(s, now, settings));
+
+function stallsNow(s: Store, now: number, settings: WorkspaceSettings): Stall[] {
   const quiet = quietAt(settings.quiet_hours), found: Stall[] = [];
   const stallHours = PACES[settings.pace].stallHours;
   const ran = new Map<string, ReturnType<typeof waiterSpans>>();
@@ -121,14 +125,14 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
       // T2644: a standing task the role released today, with the release reason as its note, is not work for it until tomorrow.
       const today = dayIn(settings.quiet_hours?.zone ?? settings.import_timezone);
       const open = idleOpenWork(s, role);
-      // T2647: the role's releases of the last two days read once; the ones that fall on today are set aside.
-      const releasedToday = open.length ? new Set(s.all("SELECT entity_id,created_at FROM events WHERE workspace_id=? AND entity='task' AND action='released' AND actor=? AND created_at>?", s.ws, role, new Date(now - 2 * DAY).toISOString())
+      // T2647: the role's releases of the last two days read once; the ones that fall on today are set aside. T6688: of these tasks only, which an index finds.
+      const releasedToday = open.length ? new Set(s.all("SELECT entity_id,created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id IN (SELECT value FROM json_each(?)) AND action='released' AND actor=? AND created_at>?", s.ws, JSON.stringify(open), role, new Date(now - 2 * DAY).toISOString())
         .filter((e) => today(Date.parse(String(e.created_at))) === today(now)).map((e) => String(e.entity_id))) : new Set<string>();
       const ready = open.filter((id) => !releasedToday.has(id));
       if (ready.length) {
         const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
         // Work that became ready a moment ago has not waited: count from the longest-ready task.
-        const readySince = Math.min(...ready.map((id) => becameReady(s, id)));
+        const readySince = Math.min(...ready.map((id) => once(s, ['became ready', id], () => becameReady(s, id))));
         if (stood(role, Math.max(readySince, write ? Date.parse(write.created_at) : 0), IDLE_HOURS))
           found.push({ key: `idle:${role}`, text: `${role}: idle for ${IDLE_HOURS} h with ready work (${ready.join(', ')})` });
       }
@@ -175,15 +179,18 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
 /** Doing tasks with no block or question open, each with its owner's last write on it: the write on the task, what
  * put it back in the owner's hands, or the owner's mail about it. */
 export function quietTasks(s: Store): { id: string; owner: string; written: string }[] {
-  return s.all(`SELECT t.id,t.owner FROM tasks t WHERE t.workspace_id=? AND t.status='doing' AND t.kind='work'
+  const doing = s.all(`SELECT t.id,t.owner FROM tasks t WHERE t.workspace_id=? AND t.status='doing' AND t.kind='work'
       AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
       AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
-      ORDER BY t.id`, s.ws).flatMap((task) => {
+      ORDER BY t.id`, s.ws);
+  // T6688: no index finds the mail about a task, so all of these tasks' is read in one go.
+  const mailed = new Map(!doing.length ? [] : s.all(`SELECT task_id,sender,max(created_at) AS at FROM messages WHERE workspace_id=? AND task_id IN (SELECT value FROM json_each(?)) GROUP BY task_id,sender`,
+    s.ws, JSON.stringify(doing.map((task) => Number(task.id)))).map((m) => [`${m.task_id} ${m.sender}`, String(m.at)]));
+  return doing.flatMap((task) => {
     const owner = String(task.owner), id = `T${task.id}`;
-    const written = s.get(`SELECT max(at) AS at FROM (
-        SELECT created_at AS at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action!='renewed' AND (actor=? OR action IN ('handed-off','blocker-resolved','review-rejected','reopened'))
-        UNION ALL SELECT created_at FROM messages WHERE workspace_id=? AND task_id=? AND sender=?)`, s.ws, id, owner, s.ws, task.id, owner)!.at;
-    return written ? [{ id, owner, written: String(written) }] : [];
+    const event = s.get(`SELECT max(created_at) AS at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action!='renewed' AND (actor=? OR action IN ('handed-off','blocker-resolved','review-rejected','reopened'))`, s.ws, id, owner)!.at;
+    const mail = mailed.get(`${task.id} ${owner}`) ?? '', written = event && String(event) > mail ? String(event) : mail;
+    return written ? [{ id, owner, written }] : [];
   });
 }
 
