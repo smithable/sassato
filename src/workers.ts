@@ -235,7 +235,9 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
           const higher = waitingTierOne(rows, slot, candidate => {
             if (given.has(candidate.id) || skip?.(candidate) || taskHeld(s, candidate, now) || noRoomNow(s, candidate, room, heavyGiven)) return false;
             if (slot && candidate.for_kind && !slotOf(s, slot, candidate.for_kind)) return false;
-            return !unfit(s, candidate, entry, !!(candidate.owner ?? candidate.for_role), slot);
+            // As its own turn above judges it: one that would not start there holds nothing back.
+            const named = candidate.owner ?? candidate.for_role;
+            return !unfit(s, candidate, entry, !!named, named ?? undefined);
           });
           if (higher) {
             waits.push({ key: `tier-1:${label(entry)}`, text: `Tier-1 task T${higher.id} is ready for ${slot ?? label(entry)}` });

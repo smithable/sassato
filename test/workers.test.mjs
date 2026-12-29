@@ -15,8 +15,9 @@ import { keepUsageSample } from '../dist/usage-advisory.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, send, setRole } from '../dist/coordination.js';
-import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
+import { addTask, reviewTask, submitTask, takeTask, answerQuestion } from '../dist/tasks.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
+import { proposeRule } from '../dist/rules.js';
 import { readHeld } from '../dist/supervisor-reads.js';
 import { idleOpenWork, nudgeWork, waitForWork } from '../dist/mail-wait.js';
 import { startable } from '../dist/supervisor-start.js';
@@ -461,6 +462,15 @@ test('a ready task gets a fresh start of the first model with a free place, on t
   assert.deepEqual([...f.round()], [], 'every place is taken, so the last task waits');
   assert.deepEqual(f.waits(), [`${d} tier-2: ${NEW} 2 of 2, ${SOL} 1 of 1, ${OLD} 1 of 0`]);
   assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='role' AND action='updated' AND json_extract(detail,'$.by_workers') IS NOT NULL").n, 2, 'a model that is right already is not written again');
+});
+
+test('tier-one work that a rule keeps from an unnamed start holds back no tier-two work of the same slot (T6615)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), middle = f.task('Tier two', { effort: 'high', priority: 9 }), top = f.task('Tier one', { needs: 'tier-1', priority: 1 });
+  const question = f.as('lead', () => proposeRule(f.s, 'placement.one-slot', JSON.stringify({ act: 'take', level: 'refuse', match: { needs: ['tier-1'] }, allow: [{ role: 'opus-1' }] }))).question_id;
+  const first = f.waits();
+  assert.ok(first.some((x) => x.startsWith(`${middle} `) && x.includes(top)), first.join(' | '));
+  answerQuestion(f.s, question, 'approve');
+  assert.deepEqual([...f.round()], [`${middle} opus-1 ${NEW}`]);
 });
 
 test('with no name moved nothing is started, and a name that is not moved is never used (T4727)', (t) => {
