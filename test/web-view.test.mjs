@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { request } from "node:http";
 import test from "node:test";
-import { webView } from "../web/server.mjs";
+import { readSassato, ReadTimeout } from "../web/read.mjs";
+import { pages, webView } from "../web/server.mjs";
 
 const stamp = "2026-01-02T03:04:00.000Z";
 const row = (id, fields = {}) => ({ id, title: `Example ${id}`, owner: "worker", status: "doing", updated_at: stamp, ...fields });
@@ -144,8 +146,123 @@ test("a failed CLI read shows a safe error and can be retried", async (t) => {
   });
   const result = await send(port, "/sessions");
   assert.equal(result.status, 503);
-  assert.doesNotMatch(result.text, /private diagnostic/);
+  assert.match(result.text, /Sassato unavailable/);
+  assert.match(result.text, /Could not read the latest data/);
+  assert.doesNotMatch(result.text, /private diagnostic|timed out/);
   assert.equal((await send(port, "/sessions")).status, 200);
+});
+
+for (const [description, onTerm] of [
+  ["ignores SIGTERM", "() => {}"],
+  ["exits like a permission refusal on SIGTERM", "() => process.exit(3)"],
+]) {
+  test(`a timed-out read names the command when the child ${description}`, async (t) => {
+    const script = `
+      process.on("SIGTERM", ${onTerm});
+      console.error("private diagnostic");
+      setTimeout(() => process.exit(1), 5_000);
+    `;
+    const read = readSassato("team", [process.execPath, "-e", script, "--"], process.env, 1_000);
+    let stalled;
+    const port = await start(t, (command, ...args) => {
+      if (command === "supervise") return stalled ??= read(command, ...args);
+      return { items: [{ id: "T1", title: "Work still visible", status: "doing" }] };
+    });
+    const options = { signal: AbortSignal.timeout(4_000) };
+    const [sessions, now] = await Promise.all([send(port, "/sessions", options), send(port, "/", options)]);
+    assert.equal(sessions.status, 503);
+    assert.equal(now.status, 200);
+    assert.match(now.text, /Work still visible/);
+    for (const { text } of [sessions, now]) {
+      assert.match(text, /The computer is responding slowly[.] The <code>supervise status<\/code> read timed out/);
+      assert.doesNotMatch(text, /private diagnostic|Sassato unavailable|Not switched on yet/);
+    }
+  });
+}
+
+test("a timeout response does not wait for the CLI process to exit", async (t) => {
+  // Model a child that cannot exit right away even after it is sent SIGKILL.
+  const kill = t.mock.method(ChildProcess.prototype, "kill", () => true);
+  const read = readSassato("team", [process.execPath, "-e", "setTimeout(() => {}, 5_000)", "--"], process.env, 1_000);
+  const port = await start(t, read);
+  const response = await send(port, "/sessions", { signal: AbortSignal.timeout(4_000) });
+  assert.equal(response.status, 503);
+  assert.match(response.text, /The <code>supervise status<\/code> read timed out/);
+  assert.equal(kill.mock.callCount(), 1);
+  assert.deepEqual(kill.mock.calls[0].arguments, ["SIGKILL"]);
+});
+
+test("a checkpoint timeout keeps the sessions visible and the next request retries", async (t) => {
+  const { read, calls } = fixture();
+  let first = true;
+  const port = await start(t, async (...command) => {
+    if (command[0] === "checkpoint" && first) {
+      first = false;
+      throw new ReadTimeout(command);
+    }
+    return read(...command);
+  });
+  const result = await send(port, "/sessions");
+  assert.equal(result.status, 200);
+  assert.match(result.text, /Checkpoint E5/);
+  assert.match(result.text, /The <code>checkpoint show<\/code> read timed out/);
+  assert.match(result.text, /T5/);
+  assert.doesNotMatch(result.text, /unavailable/);
+  const retry = await send(port, "/sessions");
+  assert.equal(retry.status, 200);
+  assert.match(retry.text, /Checkpoint E5.*current/);
+  assert.doesNotMatch(retry.text, /timed out/);
+  assert.equal(calls.filter(([read]) => read === "supervise").length, 2);
+});
+
+test("a slow changes menu probe starts alongside the requested history read and can be retried", async () => {
+  const probe = Promise.withResolvers();
+  let called = 0, saidStarted = false;
+  const read = async (...command) => {
+    assert.equal(command[0], "said");
+    saidStarted = true;
+    return { items: [], total: 0, page: 1, pages: 1, repeated: 0 };
+  };
+  read.short = async (...command) => {
+    assert.equal(command[0], "changes-page");
+    called++;
+    if (called === 1) return probe.promise;
+    return {};
+  };
+  const { render } = pages(read);
+  const url = new URL("http://localhost/said");
+  const pending = render(url);
+  const startedBeforeProbeFinished = saidStarted;
+  probe.reject(new ReadTimeout(["changes-page"]));
+  const first = await pending;
+  assert.ok(startedBeforeProbeFinished);
+  assert.equal(first.status, 200);
+  assert.match(first.body, /What was said/);
+  assert.match(first.body, /href="\/changes"/);
+  assert.doesNotMatch(first.body, /read timed out/);
+  const next = await render(url);
+  assert.equal(next.status, 200);
+  assert.equal(called, 2);
+  assert.match(next.body, /href="\/changes"/);
+  assert.doesNotMatch(next.body, /read timed out/);
+});
+
+test("a refused page keeps its permission help when the question lookup times out", async (t) => {
+  const read = async (...command) => {
+    assert.equal(command[0], "stats-page");
+    throw Object.assign(new Error("not allowed"), { code: 3 });
+  };
+  read.short = async (...command) => {
+    if (command[0] === "changes-page") return {};
+    assert.equal(command[0], "pending-questions");
+    throw new ReadTimeout(command);
+  };
+  const port = await start(t, read, "human");
+  const result = await send(port, "/stats");
+  assert.equal(result.status, 503);
+  assert.match(result.text, /Not switched on yet/);
+  assert.match(result.text, /workspace set --stats-viewers/);
+  assert.match(result.text, /The <code>pending-questions<\/code> read timed out/);
 });
 
 const said = (id, fields = {}) => ({ id, said_at: stamp, by: "human", to: "helper", state: "kept", text: `Words ${id}`, question: false, reply: "none", replies: [], unanswered: null, led_to: [], open: false, ...fields });
