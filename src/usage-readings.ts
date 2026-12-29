@@ -142,10 +142,15 @@ export function usageStatus(s: Store, now = Date.now()): Row[] {
   });
 }
 
-/** One supervisor-round step: read, keep, log a hold and its end, and tell Fable once per window past WARN_USED. */
+/** One supervisor-round step: read, keep, log a hold and its end, and tell HA (Fable where there is no HA) once per window past WARN_USED. */
 type UsageReader = () => Reading | UsageRead | undefined;
-export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: UsageReader | UsageReader[] = [readCodexSummary, readClaudeSummary], to = 'fable'): void {
+export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: UsageReader | UsageReader[] = [readCodexSummary, readClaudeSummary], to?: string): void {
+  const ha = Boolean(s.get("SELECT 1 FROM roles WHERE workspace_id=? AND name='hassist' AND viewer=0", s.ws));
   const samples: UsageSample[] = [];
+  // A warning that cannot be sent is not marked as sent, and stops neither the reading nor the other provider's (T6740).
+  const tell = (work: () => void) => {
+    try { s.tx(work); } catch (error) { log({ event: 'error', error: `usage warning: ${String((error as Error).message ?? error)}` }); }
+  };
   for (const read of [reads].flat()) {
     const result = read();
     if (!result || 'provider' in result) keepReading(s, result);
@@ -161,21 +166,26 @@ export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: 
     if (u.state === 'warn' || u.state === 'out') {
       const key = `${provider}:${Math.round(u.reading.resets_at / 3600)}:${u.state}`;
       if (!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='usage-warned' AND entity_id=?", s.ws, key)) {
-        s.event('usage-warned', key, 'told', { used_percent: u.reading.used_percent });
-        const mail = send(s, [to], `${provider} has used ${Math.round(u.reading.used_percent)}% of its ${u.reading.window} window; it resets ${new Date(u.reading.resets_at * 1000).toISOString()}${u.state === 'out' ? '. Starts and replacements of its roles are held until then.' : '.'}`, { watcher: true });
-        log({ event: 'usage-warned', provider, mail: mail.id });
+        tell(() => {
+          s.event('usage-warned', key, 'told', { used_percent: u.reading.used_percent });
+          const mail = send(s, [to ?? (ha ? 'hassist' : 'fable')], `Usage of ${provider}: ${Math.round(u.reading.used_percent)}% of its ${u.reading.window} window is used; it resets ${new Date(u.reading.resets_at * 1000).toISOString()}${u.state === 'out' ? '. Starts and replacements of its roles are held until then.' : '.'}`, { watcher: true });
+          log({ event: 'usage-warned', provider, mail: mail.id });
+        });
       }
     }
   }
-  for (const sample of samples) s.tx(() => {
-    if (!keepUsageSample(s, sample, now)) return;
-    const advice = usagePaceTransition(s, sample.provider, now);
-    if (advice === null) s.event('usage-pace', sample.provider, 'cleared', {});
-    if (!advice) return;
-    if (s.get("SELECT 1 FROM roles WHERE workspace_id=? AND name='hassist' AND viewer=0", s.ws)) {
-      const mail = send(s, ['hassist'], advice.text, { watcher: true });
-      log({ event: 'usage-pace-warned', provider: sample.provider, mail: mail.id });
-    }
-    s.event('usage-pace', sample.provider, 'warned', advice);
-  });
+  for (const sample of samples) {
+    keepUsageSample(s, sample, now);
+    // Also when this reading was kept before: a warning that could not be sent then is due still, and one that was is not told again.
+    tell(() => {
+      const advice = usagePaceTransition(s, sample.provider, now);
+      if (advice === null) s.event('usage-pace', sample.provider, 'cleared', {});
+      if (!advice) return;
+      if (ha) {
+        const mail = send(s, ['hassist'], advice.text, { watcher: true });
+        log({ event: 'usage-pace-warned', provider: sample.provider, mail: mail.id });
+      }
+      s.event('usage-pace', sample.provider, 'warned', advice);
+    });
+  }
 }

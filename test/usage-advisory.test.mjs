@@ -241,6 +241,55 @@ test('pace advice mails HA once and is shown only in the orchestrator context', 
   assert.equal(context(store).sections.usage_pace, undefined);
 });
 
+test('a provider that is also a role is warned about, and a warning that cannot be sent costs only itself (T6740)', (t) => {
+  const { store } = fixture(t), hour = 60 * minute, logs = [];
+  for (const role of ['hassist', 'codex', 'claude']) setRole(store, role, { kind: 'agent' });
+  const reset = (start + 48 * hour) / 1000;
+  const sample = (provider, at, used_percent) => () => {
+    const reading = { provider, window: 'seven_day', used_percent, resets_at: reset, read_at: iso(at), source: 'fixture' };
+    return { legacy: { ...reading, out: false }, sample: { provider, at, windows: { weekly: reading } } };
+  };
+  const round = (at, used, to = 'lead') => usageRound(store, at, entry => logs.push(entry), ['codex', 'claude'].map(p => sample(p, at, used)), to);
+  const mails = (role) => store.all("SELECT m.body FROM messages m JOIN receipts r ON m.id=r.message_id AND m.workspace_id=r.workspace_id WHERE r.recipient=? ORDER BY m.id", role).map(row => row.body);
+  round(start, 60);
+  round(start + 2 * hour, 90, 'nobody');
+  assert.equal(logs.filter(l => l.event === 'error' && /usage warning: .*nobody/.test(l.error)).length, 2, 'no such recipient, for each provider');
+  for (const provider of ['codex', 'claude']) assert.equal(status(store, provider, start + 2 * hour).windows.weekly.headroom.left_percent, 10, 'the reading is kept');
+  assert.deepEqual(mails('hassist').map(body => body.split(':')[0]), ['Usage of codex, weekly', 'Usage of claude, weekly']);
+  assert.deepEqual(mails('lead'), []);
+  round(start + 2 * hour + minute, 90); round(start + 2 * hour + 2 * minute, 90);
+  assert.deepEqual(mails('lead').map(body => body.split(' of its')[0]), ['Usage of codex: 90%', 'Usage of claude: 90%'], 'tried again, and told once');
+  assert.equal(mails('hassist').length, 2);
+});
+
+test('the warning of a used window goes to HA, and to Fable where there is no HA (T6740)', (t) => {
+  for (const roles of [['fable', 'hassist'], ['fable']]) {
+    const { store } = fixture(t);
+    for (const role of roles) setRole(store, role, { kind: 'agent' });
+    usageRound(store, start, () => {}, () => ({ provider: 'codex', window: '10080m', used_percent: 90, resets_at: weekReset / 1000, read_at: iso(start), out: false, source: 'fixture' }));
+    assert.deepEqual(store.all('SELECT recipient FROM receipts').map(row => row.recipient), [roles.at(-1)]);
+  }
+});
+
+test('a pace warning that could not be sent is tried again on the same reading, and told once (T6740)', (t) => {
+  const { store } = fixture(t), hour = 60 * minute, logs = [];
+  setRole(store, 'hassist', { kind: 'agent' });
+  const round = (now, at, used_percent) => usageRound(store, now, entry => logs.push(entry), () => ({ sample: { provider: 'codex', at, windows: { weekly: {
+    provider: 'codex', window: 'weekly', used_percent, resets_at: (start + 48 * hour) / 1000, read_at: iso(at), source: 'fixture' } } } }), 'lead');
+  const count = (sql) => store.get(`SELECT count(*) AS n FROM ${sql}`).n;
+  round(start, start, 60);
+  const run = store.run;
+  store.run = function (sql, ...params) { if (/INSERT INTO messages/.test(sql)) throw Error('disk is full'); return run.call(this, sql, ...params); };
+  round(start + 2 * hour, start + 2 * hour, 80);
+  store.run = run;
+  assert.equal(logs.filter(l => /usage warning: disk is full/.test(l.error)).length, 1);
+  assert.equal(count("events WHERE entity='usage-pace'"), 0);
+  for (let i = 1; i < 4; i++) round(start + 2 * hour + i * minute, start + 2 * hour, 80);
+  assert.equal(count("messages WHERE body LIKE 'Usage of codex, weekly: 20%'||'%'"), 1);
+  assert.equal(count("events WHERE entity='usage-pace'"), 1);
+  assert.equal(count("events WHERE entity='usage-advisory'"), 2, 'the reading is kept once');
+});
+
 test('pace that lasts or lacks a known reset gives no advice, and a reset clears an alert', (t) => {
   const { store } = fixture(t);
   setRole(store, 'hassist', { kind: 'agent' });
@@ -282,9 +331,9 @@ for (const [first, second, observations] of [
   const mailed = () => store.all("SELECT body FROM messages").map(row => row.body);
   read(start, ...observations[0]);
   read(start + hour, ...observations[1]);
-  assert.match(mailed().at(-1), new RegExp(`^claude ${first} usage`));
+  assert.match(mailed().at(-1), new RegExp(`^Usage of claude, ${first}:`));
   read(start + 2 * hour, ...observations[2]);
-  assert.match(mailed().at(-1), new RegExp(`^claude ${second} usage`));
+  assert.match(mailed().at(-1), new RegExp(`^Usage of claude, ${second}:`));
   assert.equal(usagePaceContext(store, start + 2 * hour)[0].text, mailed().at(-1));
   read(start + 2 * hour + minute, ...observations[2]);
   assert.equal(mailed().length, 2);
