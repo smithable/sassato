@@ -30,6 +30,7 @@ import { preflightGeminiWorker, rehearseGeminiWorkerCompletion } from '../dist/g
 import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completion.js';
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
+import { openReads } from '../dist/supervisor-reads.js';
 import { addTask, noteTask, submitTask } from '../dist/tasks.js';
 
 const linux = { skip: process.platform !== 'linux' };
@@ -190,8 +191,9 @@ test('refuses a reviewer when the submission does not say whom it asks (T6719)',
   f.s.actor = 'author';
   try { submitTask(f.s, task, 'Submitted again', ['gemini-worker']); } finally { f.s.actor = 'human'; }
   review();
-  for (const detail of ['{"reviewers":', 'null', '[]', '"x"', '{"reviewer_kinds":{}}']) {
+  for (const detail of ['{"reviewers":', 'null', '[]', '"x"', '{"reviewers":[["gemini-worker"]]}', '{"reviewers":["gemini-worker"],"reviewer_kinds":{}}']) {
     submitted(detail);
+    assert.deepEqual(openReads(f.s).filter(read => read.task === task).flatMap(read => [...read.named, ...read.kinds]), []);
     assert.throws(review, /does not say who is asked/, detail);
   }
 });
