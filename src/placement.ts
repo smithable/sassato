@@ -266,8 +266,12 @@ const fits = (e: Entry, who: Who & { role: string }, f: Facts): boolean =>
 /** A new launch is checked with its planned effort. Live claims and verdicts use the generation's recorded effort. */
 export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who; starting?: boolean }
 
+/** A running generation or a session: else the role is judged by its next start (T6615). */
+export const roleRuns = (s: Store, role: string): boolean => once(s, ['runs', role], () => !!s.get(`SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'
+  UNION ALL SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL`, s.ws, role, s.ws, role));
+
 export function startSubject(s: Store, role: string, task: Row, read = false): Who {
-  const r = s.role(role);
+  const r = once(s, ['role', role], () => s.role(role));
   const advisor = settingsAdvisor(workspaceSettings(s) as unknown as Row, role);
   let effort: string | null = null;
   try { effort = effortForTask(task, r, read).effort; } catch { /* Start admission reports provider effort errors. */ }
@@ -296,9 +300,8 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const primary = new Set(authors.map(a => a.family).filter((x): x is string => !!x));
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
-  // T6615: a role that does not run is judged by its next start, one that runs by what its generation was started with.
-  const plan = input.starting || ((act === 'route' || input.pending) && !input.subject &&
-    !once(s, ['runs', role], () => !!s.get("SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state='running' UNION ALL SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL", s.ws, role, s.ws, role)));
+  // One that runs is judged by what its generation was started with.
+  const plan = input.starting || ((act === 'route' || input.pending) && !input.subject && !roleRuns(s, role));
   const subject = input.subject ?? (plan ? startSubject(s, role, task, act === 'read') : undefined);
   const me = subject ? { ...subject, session: null, advisor: null } : once(s, ['snapshot', role], () => snapshotOf(s, role)), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = subject ? subject.provider : r.provider;
@@ -329,11 +332,10 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     if (act !== 'read' && tier !== task.needs && !(me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2')) {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${(provider === 'gemini' ? me.model : me.family) ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
     }
-    if (act === 'take' && !subject && me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2' &&
-      // What is the role's already was given to it, by a start above all: only new work waits for tier-1.
-      !s.get('SELECT 1 FROM tasks WHERE workspace_id=? AND id=? AND owner=?', s.ws, task.id, role)) {
+    if (act === 'take' && !subject && me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2') {
       const higher = tierOneFor(s, role);
-      if (higher) out.push({ level: 'refuse', rule: 'opus-priority', text: `Tier-1 task T${higher.id} is ready for ${role}` });
+      // What is the role's already was given to it, by a start above all: only new work waits for tier-1.
+      if (higher && !s.get('SELECT 1 FROM tasks WHERE workspace_id=? AND id=? AND owner=?', s.ws, task.id, role)) out.push({ level: 'refuse', rule: 'opus-priority', text: `Tier-1 task T${higher.id} is ready for ${role}` });
     }
   }
   if (isUiSpecialistWork(task.ui, task.work_type, act === 'read') &&

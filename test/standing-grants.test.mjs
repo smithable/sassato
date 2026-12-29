@@ -16,6 +16,7 @@ import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { checkRunningStandingUse, checkStandingGrant, endStandingGrantBeta, finishStandingUse, issueStandingGrant, previewStandingGrant, recordStandingRefusal, reserveStandingUse, revokeStandingGrant, showStandingGrant, startStandingUse } from '../dist/standing-grants.js';
 import { authorizeStandingInstallSwitch, installReplayConfiguration, recordInstallReview, runStandingInstall, verifyReviewedMerge } from '../dist/standing-install.js';
 import { stripStandingGrantsSql } from './fixtures/team.mjs';
+import { managedEffort } from './fixtures/managed-effort.mjs';
 import { coordinationIdentity } from '../dist/standing-install-identity.js';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -343,6 +344,7 @@ function installFixture(t) {
   s.run("INSERT INTO roles(workspace_id,name,kind,provider,model) VALUES(?, 'builder', 'agent', 'codex', 'gpt-6.2-sol'), (?, 'reviewer', 'agent', 'codex', 'gpt-6.3-astra')",s.ws,s.ws);
   const task=addTask(s,{title:'Reviewed fixture build',forRole:'builder',reviewRequired:true});
   s.actor='builder'; takeTask(s,task.id); submitTask(s,task.id,'Synthetic review request',['reviewer']);
+  s.actor='human'; managedEffort(s,f.profile.worktree,'reviewer','high');
   s.actor='reviewer'; reviewTask(s,task.id,{approve:true,note:'Fixture independent approval',expected_version:s.task(task.id).version});
   const baseline={ root:'/fixture/installation', commit:'a'.repeat(40), build:'b'.repeat(16), coordination:coordinationIdentity(s.path) };
   const evidence={pull:31,head:'c'.repeat(40),tree:'d'.repeat(40),baselineCommit:baseline.commit,

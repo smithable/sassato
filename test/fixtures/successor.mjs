@@ -109,11 +109,11 @@ if(!args.includes('resume'))process.exit(2);
     writeFileSync(join(bin,provider),`#!${process.execPath}
 if(process.argv[2]==='--version'){console.log(${JSON.stringify(provider==='codex'?'codex-cli 99.0.0':'1.0')});process.exit(0);}
 if(process.argv[2]==='--help'){console.log('  --effort <level>  Effort level for the current session');process.exit(0);}
-${codex}
-{ const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen+'.tmp')},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));fs.renameSync(${JSON.stringify(seen+'.tmp')},${JSON.stringify(seen)});
+${codex&&`{${codex}}`}
+const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen+'.tmp')},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));fs.renameSync(${JSON.stringify(seen+'.tmp')},${JSON.stringify(seen)});
 const taken=new Set(),box=${JSON.stringify(bin)};
 setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.cmd$/.exec(name);if(!m||taken.has(name)||!m[1].startsWith(process.env.SASSATO_WORKER_GENERATION+'-'))continue;taken.add(name);
-  require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20); }
+  require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20);
 `,{mode:0o755});
     process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
     if(provider==='codex'){

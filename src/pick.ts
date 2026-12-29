@@ -6,7 +6,7 @@ import { machine } from './jobs.js';
 import { coordinators, takesOpenWork, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
-import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
+import { classesFor, roleClasses, roleRuns, newWorkerKinds, placementCheck, type Finding } from './placement.js';
 import { isFableScope, isModelTier, isUiSpecialistWork } from './model-needs.js';
 import { settingRefusal, wouldDecide } from './workers.js';
 import { delayText, type TaskDelay } from './task-readiness.js';
@@ -103,8 +103,7 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
     // T4154: placement first, so a refused task takes no slot and no heavy place: a line to a role is checked
     // for that role; a new worker for the role asking (offeredTask), or else for every kind of worker of the
     // task's class, and dropped only when none of them fits. Its warnings are said.
-    findings ??= placedFor(s, row, holder ?? options.candidate, options.starting || (!near && !options.candidate && !!target &&
-      !s.get("SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL UNION ALL SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, target, s.ws, target)));
+    findings ??= placedFor(s, row, holder ?? options.candidate, options.starting || (!near && !options.candidate && !!target && !roleRuns(s, target)));
     if (!findings) continue;
     if (heavy && heavyShown) continue;
     if (!holder && used >= slots) continue;
