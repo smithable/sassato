@@ -59,6 +59,9 @@ See [Delayed starts after an install](supervisor.md#start-at-service-start-and-t
 `last_start_outcome` with the outcome, time and any refusal reason. A missed ping,
 stale checkpoint or missing waiter never authorizes termination or replacement.
 
+`supervise restart-check` names the workers that would refuse the supervisor's restart
+after an install, and then exits 4. Any role can run it; it only reads.
+
 `supervise check ROLE [--task T] [--checkout ID]` lists the conditions for a
 first start and gives a fix for each unmet condition. Any role can run it. It
 uses the role's single owned candidate task and its registered working directory
@@ -654,7 +657,7 @@ The checks, the snapshots they read and the clause's keys are in [placement.md](
 | `add TITLE --for 'NAME-*'` | Work any fresh slot of the kind may take; no owner, not human-only or spare |
 | `kinds 'NAME-*'` | The kind's slots, the roles left out and why, and the fresh slots; writes nothing |
 | `handoff T1 'NAME-*' REASON` | Gives the work back to the kind: no owner, open or blocked |
-| `submit T1 SUMMARY --reviewer 'NAME-*'` | One read by any slot of the kind, counted once per submission |
+| `submit T1 SUMMARY --reviewer 'NAME-*'` | One read by any slot of the kind, counted once per submission. `NAME-1` whose session has declared ready to end is read as `NAME-*`, and the command says so (T6719) |
 | `--context TEXT` on `add`, `update`, `handoff`, `submit` | Why a named slot and not its kind (15 characters or more), kept in the event |
 | `workspace set --named-roles ROLE,ROLE\|none` / `--slot-context warn\|refuse` | Roles kept out of every kind; whether naming a slot without `--context` warns or refuses an agent |
 

@@ -69,6 +69,35 @@ elif [ "$count" -gt 0 ]; then grep -qxF -- "$ws" <<<"$names" || die "the databas
 # 2: one install at a time, from before the old target is read to the last doctor
 exec 9>"$global.lock" && flock -n 9 || die "another install holds $global.lock"
 old=$(readlink -f "$global")   # read again under the lock
+# T6716: a worker that would refuse the supervisor's restart is said before anything is changed: by the installed build on
+# the live database, now and again just before the switch. Only an installed build that does not know the command leaves
+# it to the new one, on a copy made at that moment; any other failure is a refusal. A worker between two states is asked
+# about again first.
+copy_live() {
+  "$node_bin" -e '
+const { DatabaseSync, backup } = require("node:sqlite");
+const [from, to] = process.argv.slice(1);
+const d = new DatabaseSync(from, { readOnly: true });
+backup(d, to).then(() => d.close());' "$db" "$1" && chmod 600 "$1" || die "could not copy the database"
+}
+new_build=""; restart_asked=0; restart_refused="the supervisor could not be restarted after this install, or that could not be asked (see above); nothing was installed"
+restart_check() {
+  local try code said
+  for try in 1 2 3; do
+    code=0; said=$(onws "$node_bin" "$old/bin/sassato.js" supervise restart-check 2>&1) || code=$?
+    if [ "$code" = 0 ] && [[ "$said" == *'"clear"'* ]]; then restart_asked=1; return 0; fi
+    if [ "$code" = 2 ] && [ "$restart_asked" = 0 ] && [[ "$said" == *"Unknown command supervise restart-check"* ]]; then
+      [ -n "$new_build" ] || return 0
+      copy_live "$into/asked.db"
+      code=0; said=$(SASSATO_DB="$into/asked.db" onws "$node_bin" bin/sassato.js migrate 2>&1 && SASSATO_DB="$into/asked.db" onws "$node_bin" bin/sassato.js supervise restart-check 2>&1) || code=$?
+      rm -f "$into"/asked.db*
+      [ "$code" != 0 ] || return 0
+    fi
+    [ "$try" = 3 ] || sleep "${INSTALL_RESTART_WAIT:-20}"
+  done
+  printf '%s\n' "$said" >&2; die "$restart_refused"
+}
+restart_check
 
 if [ "$kind" = folder ] && [ "$(stat -c %d "$global")" != "$(stat -c %d "$(dirname "$into")")" ]; then die "$into is on another file system than $global; the folder cannot be renamed into it"; fi
 if [ -e "$into" ]; then
@@ -209,20 +238,16 @@ new_build=$(env -i HOME="$into" PATH="$PATH" SASSATO_DB="$into/none.db" "$node_b
 [ -n "$new_build" ] || die "the new build reports no build id; nothing was installed"
 
 echo "== proof on a copy of the live database"
-"$node_bin" -e '
-const { DatabaseSync, backup } = require("node:sqlite");
-const [from, to] = process.argv.slice(1);
-const d = new DatabaseSync(from, { readOnly: true });
-backup(d, to).then(() => d.close());' "$db" "$into/before.db" || die "could not copy the database"
-chmod 600 "$into/before.db"
+copy_live "$into/before.db"
 cp -p "$into/before.db" "$into/proof.db"
 SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js migrate || die "migrate failed on the copy; nothing was installed"
 SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js doctor || die "doctor failed on the copy; nothing was installed"
 oldreads=1
 if ! SASSATO_DB="$into/proof.db" onws "$node_bin" "$old/bin/sassato.js" doctor >/dev/null 2>&1; then oldreads=0; echo "install.sh: warning: the old build cannot read the migrated schema, so a failure after the live migrate will NOT put the old build back" >&2; fi
 rm -f "$into"/proof.db*
-if [ "$dry" = 1 ]; then : > "$into/done"; armed=0; echo "dry run: the proof passed for $sha ($new_build); nothing was installed"; exit 0; fi
+if [ "$dry" = 1 ]; then restart_check; : > "$into/done"; armed=0; echo "dry run: the proof passed for $sha ($new_build); nothing was installed"; exit 0; fi
 
+restart_check   # may wait, so before the CI result that the grant is given
 if [ -n "$standing_use" ]; then
   standing_ci=$(ci_green) || die "standing installation requires green main CI at switch time"
   onws "$node_bin" "$old/bin/sassato.js" grant install-switch "$standing_use" "$sha" "$new_build" "$standing_ci" --as "$standing_human" --json >/dev/null || die "standing installation switch was refused"

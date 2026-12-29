@@ -139,15 +139,14 @@ test('a requested read launches its reader, which binds and judges the task with
   json(await fake.ask(1,'review',id,'--reject','--expect',String(f.s.task(id).version),'--note','One thing to fix'));
   assert.deepEqual([f.s.task(id).owner,f.s.task(id).status],['sol-1','doing']);
   await successorRound(f.s,Date.now(),run.io);assert.equal(requests(),1,JSON.stringify(log));
-  // The author's next submission comes before it is ready: it goes on, and ends after that verdict.
+  // T6719: the author's next submission comes before it is ready: a read it has not begun passes to its kind, and it ends.
   const actor=f.s.actor;f.s.actor='sol-1';submitTask(f.s,id,'fixed',[ROLE]);f.s.actor=actor;
   json(await fake.ask(1,'ack','M'+f.s.get('SELECT max(id) id FROM messages WHERE handover=1').id));
-  const early=await ready();assert.notEqual(early.code,0);assert.match(early.err+early.out,/New work, mail or jobs prevent idle shutdown/);
-  json(await fake.ask(1,'review',id,'--approve','--expect',String(f.s.task(id).version),'--note','Fixed'));
-  json(await ready());
-  await rounds(()=>!k.worker(f),'the reader is retired');
-  assert.equal(starts(f).filter(e=>e.by==='workers').length,1,'no second start');
-  assert.deepEqual([f.s.task(id).owner,f.s.task(id).status,f.s.task(id).reviewed_by],['sol-1','review',ROLE]);
+  assert.deepEqual(json(await ready()).reads_passed_on,[{task:id,kind:'opus-*'}]);
+  const asks=()=>starts(f).filter(e=>e.by==='workers'&&e.action==='requested');assert.equal(asks().length,1);
+  await rounds(()=>log.some(e=>e.step==='signal')&&asks().length===2,'the reader is retired and a fresh one asked for');
+  assert.deepEqual([asks()[1].task,asks()[1].read.kind],[id,'opus-*']);
+  assert.deepEqual([f.s.task(id).owner,f.s.task(id).status,f.s.task(id).reviewed_by],['sol-1','review',null]);
 });
 
 test('a ready task launches a worker by the setting, and a read superseded before its launch is refused with the task untouched (T4727)',async t=>{

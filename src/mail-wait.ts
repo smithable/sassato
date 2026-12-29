@@ -1,4 +1,5 @@
 import { readIsOf } from './supervisor-reads.js';
+import { submissionOf } from './submission.js';
 import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, offerKey, sweepClaims, unclaimedNotice } from './kind-mail.js';
 import { kindsOf } from './kinds.js';
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
@@ -133,10 +134,9 @@ function available(s:Store,actor:string,condition:string,params:Param[],includeD
     .filter(t=>t.owner||t.for_role||(!held&&!takeRefused(s,t,actor))).map(t=>`T${t.id}`));
 }
 function asked(s:Store,id:number,task:Row):string[] {
-  const submitted=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1",s.ws,`T${id}`);
-  let d:Row={};try{d=submitted?JSON.parse(String(submitted.detail)):{};}catch{d={};}
+  const {reviewers:named=[],reviewer_kinds:kinds=[]}=submissionOf(s,`T${id}`)??{};
   // T4155: a kind asked to read wakes its slots; one of them gives the kind's verdict.
-  const named=Array.isArray(d.reviewers)?d.reviewers.map(String):[],slots=Array.isArray(d.reviewer_kinds)?d.reviewer_kinds.flatMap((k:unknown)=>{try{return slotsOf(s,String(k)).slots;}catch{return [];}}):[];
+  const slots=kinds.flatMap(k=>{try{return slotsOf(s,k).slots;}catch{return [];}});
   if(named.length||slots.length)return [...new Set([...named,...slots])];
   // A creator that is a person runs no waiter, so its tasks stay open to every eligible role.
   return task.creator&&task.creator!==task.owner&&s.role(String(task.creator)).kind!=="human"?[String(task.creator)]:[];
