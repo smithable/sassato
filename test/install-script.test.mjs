@@ -352,3 +352,21 @@ test('with no --into the export goes under the data folder, made when it is not 
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.equal(existsSync(join(data, 'sassato', 'installs', `install-${f.onMain.slice(0, 8)}`, 'done')), true);
 });
+
+test('a new build that asks more of the database than the installed one is not installed, in a dry run too (T6784)', (t) => {
+  const f = fixture(t, { fake: true }), seen = join(f.dir, 'seen');
+  const d = new DatabaseSync(f.db); d.exec("CREATE TABLE workspaces(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO workspaces(name) VALUES('team')"); d.close();
+  const commit = (code) => {
+    f.git(f.clone, 'checkout', '-q', 'main'); mkdirSync(join(f.clone, 'scripts'), { recursive: true });
+    writeFileSync(join(f.clone, 'scripts', 'real-db-compare.mjs'), `import { appendFileSync, existsSync } from 'node:fs'; const a = process.argv.slice(2); appendFileSync(${JSON.stringify(seen)}, JSON.stringify([...a, existsSync(a[1])]) + '\\n'); process.exit(${code});\n`);
+    f.git(f.clone, 'add', '.'); f.git(f.clone, 'commit', '-q', '-m', `compare ${code}`); f.git(f.clone, 'push', '-q', 'origin', 'HEAD:main'); return f.git(f.clone, 'rev-parse', 'HEAD');
+  };
+  const slow = commit(1);
+  for (const more of [['--dry-run'], []]) {
+    const into = join(f.dir, 'slow'), r = f.run('--commit', slow, '--into', into, ...more);
+    assert.notEqual(r.status, 0); assert.match(r.stderr, /asks more of the database than the installed one[^]*nothing was installed/); f.untouched(); assert.equal(existsSync(into), false);
+  }
+  const into = join(f.dir, 'even'), r = f.run('--commit', commit(0), '--into', into);
+  assert.equal(r.status, 0, r.stderr + r.stdout); assert.equal(readlinkSync(f.pkg), join(into, 'src'));
+  assert.deepEqual(JSON.parse(readFileSync(seen, 'utf8').trim().split('\n').at(-1)), [join(into, 'src'), join(into, 'before.db'), '--installed', join(f.dir, 'installed'), '--workspace', 'team', true]);
+});
