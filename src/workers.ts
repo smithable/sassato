@@ -7,10 +7,10 @@ import { CLAUDE_MODEL_ID } from './claude-model.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { holdActive } from './install-hold.js';
-import { kindSubject } from './kinds.js';
+import { kindSubject, slotOf } from './kinds.js';
 import { modelKey } from './merges.js';
-import { isModelTier, providerOfFamily } from './model-needs.js';
-import { classesFor, familyOf, placementCheck } from './placement.js';
+import { isModelTier, isOpus56, providerOfFamily } from './model-needs.js';
+import { classesFor, familyOf, placementCheck, waitingTierOne } from './placement.js';
 import { readyRows } from './pick.js';
 import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
 import { areasClosedLast, releasedAt, said, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
@@ -222,6 +222,19 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
       else {
         const free = nameOf?.(entry, row.for_kind, target);
         if (free && 'why' in free) { waits.push({ key: `name:${label(entry)}`, text: `${label(entry)} ${free.why}` }); continue; }
+        const slot = free?.role ?? target ?? undefined;
+        if (row.needs === 'tier-2' && isOpus56(entry.model) &&
+            effortForTask(row, { provider: 'claude', model: entry.model }).effort === 'high') {
+          const higher = waitingTierOne(rows, slot, candidate => {
+            if (given.has(candidate.id) || skip?.(candidate) || taskHeld(s, candidate, now) || noRoomNow(s, candidate, room, heavyGiven)) return false;
+            if (slot && candidate.for_kind && !slotOf(s, slot, candidate.for_kind)) return false;
+            return !unfit(s, candidate, entry, !!(candidate.owner ?? candidate.for_role), slot);
+          });
+          if (higher) {
+            waits.push({ key: `tier-1:${label(entry)}`, text: `Tier-1 task T${higher.id} is ready for ${slot ?? label(entry)}` });
+            continue;
+          }
+        }
         chosen = entry; role = free?.role; break;
       }
     }

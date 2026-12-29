@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { uniqueCalls } from '../scripts/usage-pilot/calls.mjs';
 import { usagePilot } from '../scripts/usage-pilot/report.mjs';
+import { Store } from '../dist/storage.js';
+import { fixtureCredentials, managedEffort } from './fixtures/managed-effort.mjs';
 
 const claude = (input, read, write, output) => ({
   input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: output,
@@ -67,7 +69,8 @@ test('candidate CLI closes synthetic work and the pilot links calls, reviewers a
   const db = join(dir, 'fixture.db');
   const env = { PATH: process.env.PATH, TERM: process.env.TERM || 'dumb' };
   const run = (as, args) => spawnSync(process.execPath, [bin, ...args, '--as', as, '--db', db, '--workspace', 'pilot', '--json'],
-    { cwd: dir, env, encoding: 'utf8', timeout: 5000 });
+    { cwd: dir, env: as === 'b' && args[0] === 'review' ? { ...env, SASSATO_WORKER_GENERATION: fixtureCredentials.generation,
+      SASSATO_WORKER_TOKEN: fixtureCredentials.token } : env, encoding: 'utf8', timeout: 5000 });
   const cli = (as, ...args) => {
     const result = run(as, args);
     assert.equal(result.status, 0, `${args[0]} ${result.stderr}${result.stdout}`);
@@ -79,6 +82,11 @@ test('candidate CLI closes synthetic work and the pilot links calls, reviewers a
   cli('human', 'role', 'set', 'b', '--provider', 'codex', '--model', 'gpt-6.3-astra', '--effort', 'high');
   const registered = cli('a', 'session', 'register', '--provider', 'claude', '--session-id', 'synthetic-session');
   const reviewer = cli('b', 'session', 'register', '--provider', 'codex', '--session-id', 'synthetic-reviewer');
+  const store = new Store(db, 'human');
+  try {
+    store.use('pilot');
+    managedEffort(store, dir, 'b', 'high');
+  } finally { store.close(); }
   const builderSession = registered.id;
   const reviewSession = reviewer.id;
   function claim(title) {

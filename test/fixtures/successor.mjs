@@ -18,8 +18,12 @@ import { supervisorDigest } from '../../dist/supervisor-snapshot.js';
 export const successorRuntime=mkdtempSync(join(tmpdir(),'sassato-runtime-'));
 process.env.XDG_RUNTIME_DIR=successorRuntime;
 process.on('exit',()=>rmSync(successorRuntime,{recursive:true,force:true}));
-export const parentOf=pid=>{try{const stat=readFileSync(`/proc/${pid}/stat`,'utf8');return Number(stat.slice(stat.lastIndexOf(')')+2).split(' ')[1]);}catch{return 0;}};
-const tree=root=>[root,...readdirSync('/proc').filter(name=>/^\d+$/.test(name)).map(Number).filter(pid=>parentOf(pid)===root).flatMap(tree)];
+const processFields=pid=>{try{const stat=readFileSync(`/proc/${pid}/stat`,'utf8');return stat.slice(stat.lastIndexOf(')')+2).split(' ');}catch{return [];}};
+export const parentOf=pid=>Number(processFields(pid)[1]??0);
+const tree=root=>[root,...readdirSync('/proc').filter(name=>/^\d+$/.test(name)).map(Number).filter(pid=>{
+  const [state,parent]=processFields(pid);
+  return state!=='Z'&&Number(parent)===root;
+}).flatMap(tree)];
 /** Units without systemd: each is one child started with no environment at all, in a control group of its own. */
 export function fakeUnits(t){
   const running=new Map(),live=child=>child&&child.exitCode===null&&child.signalCode===null;
@@ -67,18 +71,57 @@ export function successorKit(role){
     if(!keepLocks){f.maintenance.close();f.lock.close();}
     const log=[],units=fakeUnits(t);return {log,units,io:{log:entry=>log.push(entry),locks:[protectedLock],units}};
   }
-  function supervise(t,f){
+  function supervise(t,f,{provider='claude'}={}){
     const bin=mkdtempSync(join(tmpdir(),'sassato-provider-')),seen=join(bin,'seen.json'),path=process.env.PATH;
-    writeFileSync(join(bin,'claude'),`#!${process.execPath}
-if(process.argv[2]==='--version'){console.log('1.0');process.exit(0);}
+    const state=process.env.XDG_STATE_HOME, fixtureState=join(f.dir,'state');
+    const codexCalls=join(bin,'codex-calls.jsonl'),codexThread=generation=>`00000000-0000-4000-8000-${String(generation).padStart(12,'0')}`;
+    const codex = provider === 'codex' ? `
+const args=process.argv.slice(2),generation=process.env.SASSATO_WORKER_GENERATION;
+const fs=require('node:fs');
+if(args[0]==='exec'){
+  fs.appendFileSync(${JSON.stringify(codexCalls)},JSON.stringify({generation,args})+'\\n');
+  console.log(JSON.stringify({type:'thread.started',thread_id:'00000000-0000-4000-8000-'+generation.padStart(12,'0')}));
+  process.exit(0);
+}
+if(args[0]==='app-server'){
+  const option=key=>JSON.parse(args.find(value=>value.startsWith(key+'=')).split('=').slice(1).join('='));
+  const at=args.indexOf('--listen');
+  if(at<0){
+    const config={model:option('model'),sandbox:{type:'readOnly'},approvalPolicy:option('approval_policy'),reasoningEffort:option('model_reasoning_effort')};
+    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id}=JSON.parse(line);
+      if(id)console.log(JSON.stringify({id,result:id===2?config:{}}));
+    });
+  }else{
+    fs.appendFileSync(${JSON.stringify(codexCalls)},JSON.stringify({generation,args})+'\\n');
+    require('node:net').createServer().listen(args[at+1].slice(7));
+    const parent=process.ppid;
+    setInterval(()=>{if(process.ppid!==parent)process.exit(0);},50);
+  }
+  return;
+}
+if(args[0]==='queue'){
+  if(args[1]==='--help')console.log('--thread --message --resume --remote');
+  process.exit(0);
+}
+if(!args.includes('resume'))process.exit(2);
+` : '';
+    writeFileSync(join(bin,provider),`#!${process.execPath}
+if(process.argv[2]==='--version'){console.log(${JSON.stringify(provider==='codex'?'codex-cli 99.0.0':'1.0')});process.exit(0);}
 if(process.argv[2]==='--help'){console.log('  --effort <level>  Effort level for the current session');process.exit(0);}
-const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen+'.tmp')},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));fs.renameSync(${JSON.stringify(seen+'.tmp')},${JSON.stringify(seen)});
+${codex}
+{ const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen+'.tmp')},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));fs.renameSync(${JSON.stringify(seen+'.tmp')},${JSON.stringify(seen)});
 const taken=new Set(),box=${JSON.stringify(bin)};
 setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.cmd$/.exec(name);if(!m||taken.has(name)||!m[1].startsWith(process.env.SASSATO_WORKER_GENERATION+'-'))continue;taken.add(name);
-  require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20);
+  require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20); }
 `,{mode:0o755});
     process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
-    const actor=f.s.actor;f.s.actor='human';setRole(f.s,role,{kind:'agent',provider:'claude',working_dir:f.root});f.s.actor=actor;
+    if(provider==='codex'){
+      process.env.XDG_STATE_HOME=fixtureState;
+      t.after(()=>{if(state===undefined)delete process.env.XDG_STATE_HOME;else process.env.XDG_STATE_HOME=state;});
+    }
+    const actor=f.s.actor;f.s.actor='human';setRole(f.s,role,{kind:'agent',provider,working_dir:f.root,
+      ...(provider==='codex'?{model:'gpt-6.3-astra',reasoning_effort:'medium',sandbox_mode:'read-only',approval_policy:'never'}:{})});f.s.actor=actor;
     const configuration={...providerConfigurationNow(f.s,role,{evidence_kind:'supervised',argv_template:['--fake']}),role_settings:f.s.role(role)};
     const digest=supervisorDigest(configuration);
     for(const row of f.s.all("SELECT id,payload FROM managed_transitions WHERE state='ready'")){
@@ -93,7 +136,9 @@ setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.
     const start=(generation,args)=>{const id=`${generation}-${++count}`,cmd=join(bin,id+'.cmd');writeFileSync(cmd+'.tmp',JSON.stringify([...args,'--json']));renameSync(cmd+'.tmp',cmd);
       return async()=>{const out=join(bin,id+'.out');await until(()=>existsSync(out),'sassato '+args.join(' '));return JSON.parse(readFileSync(out,'utf8'));};};
     const ask=(generation,...args)=>start(generation,args)();
-    return {bin,seen,configuration,start,ask,real(){asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:[role]}));}};
+    return {bin,seen,configuration,start,ask,codexThread,
+      codexCalls:()=>readFileSync(codexCalls,'utf8').trim().split('\n').map(line=>JSON.parse(line)),
+      real(){asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:[role]}));}};
   }
   async function successor(t,model){
     const {f,secret,child}=await drained(t);
@@ -104,9 +149,9 @@ setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.
       throw new Error(error.message+' | '+(existsSync(join(dir,'terminal.log'))?readFileSync(join(dir,'terminal.log'),'utf8').slice(-2000):readdirSync(dir).join())+' | '+JSON.stringify(log));});
     return {f,secret,child,fake,log,units,io};
   }
-  async function handingOver({f,fake},generation){
+  async function handingOver({f,fake},generation,sessionId=`conversation-${generation}`){
     const assignment=json(await fake.ask(generation,'supervise','assignment'));
-    json(await fake.ask(generation,'supervise','reconcile','--session-id','conversation-'+generation));
+    json(await fake.ask(generation,'supervise','reconcile','--session-id',sessionId));
     assert.equal(worker(f).state,'running');
     const brief=join(fake.bin,`brief-${generation}.json`);
     writeFileSync(brief,JSON.stringify({...report(f),configuration:{digest:assignment.configuration_digest,provenance:['The assignment']}}));

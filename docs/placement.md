@@ -82,15 +82,15 @@ A fresh Opus 5.6 start on tier-1 work uses high effort. A fresh Opus start on ti
 medium unless the task sets its own effort. For a live Opus generation, only recorded high effort
 on Opus 5.6 qualifies for tier-1. It can take tier-2 work when it has no eligible ready tier-1 task.
 
-Fable takes named, untiered work in the architecture and business scopes. Fable cannot review work.
-Critical and Sassato reviews require Astra or Opus 5.6 at recorded high or xhigh effort. An Opus reviewer
-cannot review work from the Opus family at any effort.
+Fable takes named, untiered work in the architecture and business scopes. Fable cannot review work or
+advise on a review or tier task. Critical and Sassato reviews require recorded high effort for Astra
+or recorded high or xhigh effort for Opus 5.6. An Opus reviewer cannot review work from the Opus family at any effort.
 
 Gemini workers still need a named assignment. Carbon and unrecognized models are ineligible.
 All Gemini models count as one family for review independence. The required critical and core reads remain restricted.
 
-Tier-tagged UI drafts go to Astra, and Astra does the final look. A dedicated final-look review task
-goes to Astra as its worker. Independence checks still apply when that task itself is reviewed.
+Opus 5.6 at high effort makes UI drafts and does the final look. A dedicated final-look review task
+goes to that model as its worker. Independence checks still apply when that task itself is reviewed.
 Legacy classes and the unset Opus default remain valid. The schema migration keeps all task values
 and references. `sassato placement tier-map` lists retagging candidates without changing records,
 and leaves named, active, human-only and ambiguous work for manual placement.

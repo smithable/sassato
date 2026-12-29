@@ -121,6 +121,7 @@ test('shadow comparison reads recorded approvals only when a usual provider has 
   const { s, dir } = fixture(t);
   setRole(s, 'c', { provider: 'claude', model: 'claude-opus-5-6', reasoning_effort: 'medium' });
   managedEffort(s, dir, 'c', 'high');
+  managedEffort(s, dir, 'lead', 'high');
   const task = addTask(s, { title: 'Critical fixture', critical: true });
   s.actor = 'b';
   takeTask(s, task.id);
@@ -151,6 +152,7 @@ test('a Sassato submission needs exact-head top evidence even without a named to
   const { s, dir } = fixture(t);
   setRole(s, 'a', { provider: 'claude', model: 'claude-opus-5-6' });
   managedEffort(s, dir, 'a', 'high');
+  managedEffort(s, dir, 'lead', 'high');
   setRole(s, 'b', { provider: 'codex', model: 'gpt-6.2-terra' });
   setRole(s, 'd', { provider: 'codex', model: 'gpt-6.2-sol', reasoning_effort: 'high' });
   quota(s, 'claude', 90);
@@ -230,6 +232,7 @@ test('pick explains explicit needs and effort without changing the picks or rese
 
 test('specialists, advisor, repeated models, and reserved routes', t => {
   const { s } = fixture(t);
+  setRole(s, 'a', { model: 'claude-opus-5-6' });
   setRole(s, 'coordinator', { provider: 'claude', model: 'claude-sonnet-5-5' });
   const one = (title, fields) => addTask(s, { title, size: 'small', category: 'studio', ...fields });
   one('UI', { ui: 'draft', needs: 'tier-1' });
@@ -239,7 +242,8 @@ test('specialists, advisor, repeated models, and reserved routes', t => {
   one('Risk', { critical: true });
   const choices = () => pickWithAdvice(s, { ...room, slots: 8 }, now).picked.map(p => p.recommendation);
   const [ui, named, docs, risk] = choices();
-  assert.equal(ui.first.model, 'astra');
+  assert.equal(ui.first.model, 'opus');
+  assert.equal(ui.effort, 'high');
   assert.equal(named, undefined);
   assert.equal(docs.first.model, 'opus');
   assert.equal(risk.first.model, 'opus');

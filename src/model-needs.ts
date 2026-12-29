@@ -8,6 +8,12 @@ export const isModelTier = (value: unknown): value is ModelTier => MODEL_TIERS.s
 export const isFableScope = (scope: unknown): boolean => scope === 'architecture' || scope === 'business';
 export const isOpus56 = (model: string | null): boolean =>
   /^claude-opus-5-6(?:-\d{8})?(?:\[1m\])?$/.test(model ?? '');
+export const isAstra = (model: string | null): boolean =>
+  /^(?:gpt-[0-9.]+-)?astra$/.test(model ?? '');
+
+export function isUiSpecialistWork(ui: unknown, workType: unknown, read: boolean): boolean {
+  return ui === 'draft' ? !read : ui === 'final-look' && (workType === 'review' ? !read : read);
+}
 
 export function providerOfFamily(family: string | null): 'codex' | 'claude' | 'gemini' | undefined {
   if (family && ['astra', 'sol', 'terra'].includes(family)) return 'codex';
@@ -33,7 +39,7 @@ export function geminiModelRefusal(model: string | null, vertex?: boolean): stri
 
 export function modelTier(provider: string | null, family: string | null, advisor: string | null = null,
   model: string | null = null, effort: string | null = null): ModelTier | undefined {
-  if (!family || provider !== providerOfFamily(family)) return undefined;
+  if (!family || advisor === 'fable' || provider !== providerOfFamily(family)) return undefined;
   switch (family) {
     case 'astra': return 'tier-1';
     case 'opus': return isOpus56(model) && effort === 'high' ? 'tier-1' : 'tier-2';
@@ -46,5 +52,6 @@ export function modelTier(provider: string | null, family: string | null, adviso
 }
 
 export function isTopReader(provider: string | null, family: string | null, model: string | null, effort: string | null): boolean {
-  return family !== 'gemini' && modelTier(provider, family, null, model, effort === 'xhigh' ? 'high' : effort) === 'tier-1';
+  return provider === 'codex' && family === 'astra' && effort === 'high' ||
+    provider === 'claude' && family === 'opus' && isOpus56(model) && (effort === 'high' || effort === 'xhigh');
 }

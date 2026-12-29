@@ -1,5 +1,5 @@
 import { activeStop } from './control.js';
-import { isFableScope, MODEL_TIERS, modelTier, providerOfFamily } from './model-needs.js';
+import { isFableScope, isUiSpecialistWork, MODEL_TIERS, modelTier, providerOfFamily } from './model-needs.js';
 import { authorsOf, classesFor, familyOf, isCritical, placementCheck, startSubject } from './placement.js';
 import type { Usage } from './placement-advice.js';
 import type { Row, Store } from './storage.js';
@@ -46,7 +46,8 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
   const authorTiers = authors.map(a => modelTier(providerOfFamily(a.family) ?? null, a.family, a.advisor_family, a.model ?? null, a.effort ?? null));
   const category = review ? `review-${providers.values().next().value}` : task.category;
   const row = preference(category, task.size);
-  const effort = review && isCritical(task) || task.needs === 'tier-1' ? 'high' : task.effort ?? row?.effort ?? 'medium';
+  const ui = isUiSpecialistWork(task.ui, task.work_type, false);
+  const effort = ui || review && isCritical(task) || task.needs === 'tier-1' ? 'high' : task.effort ?? row?.effort ?? 'medium';
   const result = (reason: string, choices: Choice[] = []): Recommendation => ({
     version: 3, first: choices[0] ?? null, alternate: choices[1] ?? null, effort,
     explicit_needs: task.needs, explicit_effort: task.effort, reason,
@@ -59,8 +60,8 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
   let models: string[] = row.models, reason = `${category} ${task.size}`;
   if (isFableScope(task.scope)) {
     models = review ? [] : ['fable']; reason = `${task.scope} decision with a named assignment`;
-  } else if (task.ui === 'draft' || (task.ui === 'final-look' && review)) {
-    models = ['astra']; reason = 'UI draft or final look';
+  } else if (ui) {
+    models = ['opus']; reason = 'UI draft or final look';
   } else if (review && isCritical(task)) {
     models = authors.some(a => a.family === 'opus') ? ['astra'] : ['astra', 'opus']; reason = 'critical review';
   } else if (!review && task.critical) {
@@ -73,16 +74,16 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
       if (used.has(role.name) || familyOf(role.model) !== model || role.provider !== providerOfFamily(model)) continue;
       const advisor = roleAdvisor(settings, role.name), family = familyOf(advisor);
       if ((advisor && !family) || (model === 'sonnet' && family !== 'opus')) continue;
-      const subject = startSubject(s, role.name, task, review);
+      const subject = startSubject(s, role.name, task, review && !ui);
       if (task.needs && !classesFor(role.provider, role.model, advisor, subject.effort).includes(task.needs) && !(review && isCritical(task))) continue;
-      if (!task.needs?.startsWith('tier-') && !(review && isCritical(task)) && (task.effort || role.reasoning_effort) && role.reasoning_effort !== 'ultra' &&
+      if (!ui && !task.needs?.startsWith('tier-') && !(review && isCritical(task)) && (task.effort || role.reasoning_effort) && role.reasoning_effort !== 'ultra' &&
           EFFORTS.indexOf(role.reasoning_effort) < EFFORTS.indexOf(effort)) continue;
       if (activeStop(s, [role.name]) || Date.parse(role.usage_until) > now) continue;
       const sources = new Set([role.provider, family ? providerOfFamily(family) : role.provider]);
       if ([...sources].some(p => !p || providerHold(s, p, now))) continue;
       const states = [...sources].map(p => usage.find(u => u.provider === p)?.placement ?? 'unknown');
       if (states.some(state => state === 'out' || state === 'reserve')) continue;
-      if (!review && placementCheck(s, { act: 'take', role: role.name, task, subject }).some(f => f.level === 'refuse')) continue;
+      if ((!review || ui) && placementCheck(s, { act: 'take', role: role.name, task, subject }).some(f => f.level === 'refuse')) continue;
       if (review) {
         const tier = modelTier(role.provider, model, family, role.model, subject.effort);
         if (!tier || authors.some(a => a.role === role.name)) continue;

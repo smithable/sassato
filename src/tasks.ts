@@ -18,7 +18,7 @@ import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
-import { isModelTier, TASK_NEEDS, type ModelTier } from './model-needs.js';
+import { isModelTier, isUiSpecialistWork, TASK_NEEDS, type ModelTier } from './model-needs.js';
 import { enforcePlacement, isCritical, placementCheck, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
 import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -193,9 +193,9 @@ function placedTargets(s: Store, task: Row, reason?: string): Row {
 /** T4155: a kind is checked as the would-be worker it stands for (its family and advisor). */
 function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
   let tier: ModelTier | undefined;
-  if (act === 'read') {
-    if (isCritical(task) || (isModelTier(task.needs) && task.ui === 'final-look' && task.work_type !== 'review')) tier = 'tier-1';
-  } else if (isModelTier(task.needs)) {
+  if (isUiSpecialistWork(task.ui, task.work_type, act === 'read') || act === 'read' && isCritical(task)) {
+    tier = 'tier-1';
+  } else if (act !== 'read' && isModelTier(task.needs)) {
     tier = task.needs;
   }
   const subject = tier ? tierKindSubject(s, kind, task, tier, act === 'read') : kindSubject(kind);

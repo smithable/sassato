@@ -1,8 +1,8 @@
 // T4155: work for a kind of worker (NAME-*, such as 'astra-*'), done by any fresh slot of that kind (docs/kinds.md).
 import { check } from './errors.js';
 import { searchLog } from './log-search.js';
-import { familyOf, reportLine, startSubject } from './placement.js';
-import { isTopReader, modelTier, type ModelTier } from './model-needs.js';
+import { classesFor, familyOf, reportLine, startSubject } from './placement.js';
+import { isTopReader, type ModelTier } from './model-needs.js';
 import type { Row, Store } from './storage.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
@@ -162,7 +162,7 @@ export function tierKindSubject(s: Store, kind: string, task: Row, tier: ModelTi
   for (const role of slotsOf(s, kind).slots) {
     const subject = startSubject(s, role, task, read);
     const { provider = null, family, advisor_family, model = null, effort = null } = subject;
-    if (read ? isTopReader(provider, family, model, effort) : modelTier(provider, family, advisor_family, model, effort) === tier)
+    if (advisor_family !== 'fable' && (read ? isTopReader(provider, family, model, effort) : classesFor(provider, model, advisor_family, effort).includes(tier)))
       return subject;
   }
   return { ...kindSubject(kind), provider: null };

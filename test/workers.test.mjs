@@ -160,6 +160,14 @@ test('older classes, a kind, a named role, the ceiling and the room are read as 
   assert.match(g.says({ room: { load: 0, mem: 100 } })[heavy[0]], /wait: tier-2: 100 MB available/);
 });
 
+test('an Opus slot gives ready tier-one work precedence over a fresh high tier-two start', t => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']);
+  const fallback = f.task('Tier two at high', { forRole: 'opus-*', effort: 'high', priority: 80 });
+  const tierOne = f.task('Tier one for the same slot', { forRole: 'opus-*', needs: 'tier-1', priority: 10 });
+  assert.match(f.says()[fallback], new RegExp(`Tier-1 task ${tierOne} is ready for opus-1`));
+  assert.deepEqual([...f.round()], [`${tierOne} opus-1 ${NEW}`]);
+});
+
 test('a finished worker above its number ends; else it is offered a task on the same files within eight hours; else it ends', (t) => {
   const f = fixture(t, { workers: `${NEW}=2,${OLD}=0` });
   f.done('opus-1', 'studio'); f.done('opus-2', 'studio'); f.done('opus-3', 'studio');

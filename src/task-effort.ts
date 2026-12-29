@@ -4,7 +4,7 @@
 // provider does not know is refused at the start, before anything is launched.
 import type { Row, Store } from './storage.js';
 import { check } from './errors.js';
-import { isOpus56 } from './model-needs.js';
+import { isAstra, isOpus56, isUiSpecialistWork } from './model-needs.js';
 import { PROVIDER_EFFORTS } from './role-options.js';
 
 const RANK = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -23,6 +23,10 @@ export function effortForTask(t: Row | undefined, r: Row, read = false): StartEf
   const own: string | null = r.reasoning_effort ?? null;
   const wanted: string | null = t?.effort ?? null, id = t ? `T${t.id}` : '';
   const opus = r.provider === 'claude' && /^(?:claude-)?opus(?:-|$)/.test(r.model ?? '');
+  if (read && t && isCritical(t) && r.provider === 'codex' && isAstra(r.model))
+    return { effort: 'high', source: 'critical Astra review' };
+  if (t && opus && isOpus56(r.model) && isUiSpecialistWork(t.ui, t.work_type, read))
+    return { effort: 'high', source: 'Opus UI specialist' };
   if (opus && isOpus56(r.model) && (read ? t && isCritical(t) : t?.needs === 'tier-1'))
     return { effort: read && own === 'xhigh' ? 'xhigh' : 'high', source: read ? 'critical Opus review' : 'Opus tier-1' };
   const opusTier2 = opus && !read && t?.needs === 'tier-2';
@@ -58,15 +62,18 @@ export function recordedEffort(s: Store, role: string, generation: { worker_id: 
   return { effort: d.effort ?? null, source: d.source };
 }
 
-/** Older ordinary launches may use the bootstrap fallback. Top-effort Opus starts require a record. */
+/** Older ordinary launches may use the bootstrap fallback. A required specialist effort needs a record. */
 export function launchEffort(s: Store, role: string, generation: { worker_id: string; generation: number },
-  task: string | null | undefined, read = false): StartEffort {
+  task: string | null | undefined, read = false, r = s.role(role)): StartEffort {
   const kept = recordedEffort(s, role, generation);
-  if (kept?.effort === 'high' || (read && kept?.effort === 'xhigh')) return kept;
-  const r = s.role(role), t = task ? s.task(task) : undefined;
-  if (t && r.provider === 'claude' && isOpus56(r.model)) {
-    check(read ? !isCritical(t) : t.needs !== 'tier-1',
-      read ? 'No recorded high or xhigh launch effort for the critical Opus reviewer' : 'No recorded high launch effort for the Opus tier-1 worker', 4);
+  const t = task ? s.task(task) : undefined;
+  if (t && read && isCritical(t) && r.provider === 'codex' && isAstra(r.model)) {
+    check(kept?.effort === 'high', 'No recorded high launch effort for the critical Astra reviewer', 4);
+  } else if (t && r.provider === 'claude' && isOpus56(r.model)) {
+    if (isUiSpecialistWork(t.ui, t.work_type, read) || !read && t.needs === 'tier-1')
+      check(kept?.effort === 'high', 'No recorded high launch effort for the Opus tier-1 or UI worker', 4);
+    else if (read && isCritical(t))
+      check(kept?.effort === 'high' || kept?.effort === 'xhigh', 'No recorded high or xhigh launch effort for the critical Opus reviewer', 4);
   }
   if (kept) return kept;
   const now = effortForTask(t, r, read);

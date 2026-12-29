@@ -7,7 +7,7 @@ import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { holdActive } from './install-hold.js';
 import { slotOf, slotsOf } from './kinds.js';
-import { providerOfFamily } from './model-needs.js';
+import { isFableScope, isModelTier, isUiSpecialistWork, providerOfFamily } from './model-needs.js';
 import { familyOf, placementCheck } from './placement.js';
 import { recordedEffort } from './task-effort.js';
 import { idleRequest } from './supervisor-idle.js';
@@ -157,11 +157,21 @@ export function assertRead(s: Store, role: string, task: string, ref: ReadRef, r
   check(!why, `${role} may not read ${task}: ${why}`, 4);
 }
 
-/** Recheck a read against this generation's captured model and effort. */
-export function assertRecordedRead(s: Store, role: string, worker: { id: string; generation: number }, context: Row): void {
-  if (!context.read) return;
-  const { model, argv_template: argv } = context.configuration;
-  const advisor = argv.indexOf('--advisor');
+/** Placement of the task that this generation keeps, at the admission boundary. */
+export function assertGenerationPlacement(s: Store, role: string, context: Row, runs: Runs & { provider: string }): void {
+  if (context.read) return assertRead(s, role, context.task_id, context.read, runs);
+  const task = s.task(context.task_id), family = familyOf(runs.model);
+  if (!isModelTier(task.needs) && !isFableScope(task.scope) && family !== 'fable' && !isUiSpecialistWork(task.ui, task.work_type, false)) return;
+  const subject = { ...runs, family, advisor_family: familyOf(runs.advisor) };
+  const refused = placementCheck(s, { act: 'take', role, task, subject }).find(f => f.level === 'refuse');
+  check(!refused, `Placement refuses ${role} for ${context.task_id}: ${refused?.text}`, 4);
+}
+
+/** Recheck the retained task or read against this exact generation's captured model and effort. */
+export function assertRecordedPlacement(s: Store, role: string, worker: { id: string; generation: number }, context: Row): void {
+  if (!Array.isArray(context.configuration.argv_template)) return; // Fixture-only configuration.
+  const { model, provider, argv_template: argv } = context.configuration;
+  const advisorIndex = argv.indexOf('--advisor');
   const effort = recordedEffort(s, role, { worker_id: worker.id, generation: worker.generation })?.effort ?? null;
-  assertRead(s, role, context.task_id, context.read, { model: model ?? null, advisor: advisor < 0 ? null : argv[advisor + 1], effort });
+  assertGenerationPlacement(s, role, context, { provider, model: model ?? null, advisor: advisorIndex < 0 ? null : argv[advisorIndex + 1], effort });
 }

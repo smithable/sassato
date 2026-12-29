@@ -82,3 +82,18 @@ test('a critical Opus reader cannot infer high effort from its role or from an e
   const tierOne = tasks.addTask(s, { title: 'Tier-one fixture', needs: 'tier-1' }).id;
   assert.throws(() => launchEffort(s, 'w', { ...first, generation: 2 }, tierOne), /No recorded high launch effort/);
 });
+
+test('a critical Astra read always launches at exactly its generation’s recorded high effort', t => {
+  const s = fixture(t, 'codex', 'xhigh'), generation = { worker_id: 'astra-reader', generation: 2 };
+  s.run("UPDATE roles SET model='gpt-6.3-astra' WHERE name='w'");
+  const review = tasks.addTask(s, { title: 'Critical fixture review', critical: true, effort: 'medium' }).id;
+  assert.equal(startEffort(s, 'w', review, s.role('w'), true).effort, 'high');
+  recordEffort(s, 'w', { ...generation, generation: 1 }, { effort: 'high', source: 'fixture' });
+  assert.throws(() => launchEffort(s, 'w', generation, review, true), /critical Astra reviewer/);
+  for (const effort of ['medium', 'xhigh']) {
+    recordEffort(s, 'w', generation, { effort, source: 'fixture' });
+    assert.throws(() => launchEffort(s, 'w', generation, review, true), /critical Astra reviewer/);
+  }
+  recordEffort(s, 'w', generation, { effort: 'high', source: 'fixture' });
+  assert.equal(launchEffort(s, 'w', generation, review, true).effort, 'high');
+});

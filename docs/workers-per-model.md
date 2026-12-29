@@ -134,7 +134,7 @@ workers are started for reads and never for build tasks.
 
 Exceptions are named by the kind of work, never by a name. They are placement rules in the
 workspace's database (`docs/placement.md`), each approved by a human, and only a human adds one. The
-first exists already as a built-in check: UI drafts go to Astra, and Astra does the final look.
+first exists already as a built-in check. Opus 5.6 at high effort makes UI drafts and does the final look.
 
 ## The long-running sessions
 

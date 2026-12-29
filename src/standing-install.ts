@@ -56,8 +56,8 @@ export function parseInstallReview(raw: unknown): ReviewEvidence {
 export function recordInstallReview(s: Store, task: string, evidence: ReviewEvidence, installed: InstalledSassato): Row {
   return s.tx(() => {
     const reviewer = s.requireActor(), role = s.role(reviewer), row = s.task(task);
-    const { family, model, effort } = snapshotOf(s, reviewer);
-    check(s.caller === reviewer && role.kind === 'agent' && !role.viewer && isTopReader(role.provider, family, model, effort ?? null)
+    const { family, advisor_family, model, effort } = snapshotOf(s, reviewer);
+    check(s.caller === reviewer && role.kind === 'agent' && !role.viewer && advisor_family !== 'fable' && isTopReader(role.provider, family, model, effort ?? null)
       && row.owner && row.owner !== reviewer && familyOf(s.role(row.owner).model) !== family
       && !authorsOf(s, row).some(author => author.family === family || author.advisor_family === family),
     'Install evidence requires the eligible independent top-model reviewer', 3);

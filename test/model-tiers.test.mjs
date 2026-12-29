@@ -55,6 +55,7 @@ test('model tiers require the correct provider and the approved Sonnet advisor, 
   assert.deepEqual(classesFor('claude', sonnet.model, 'claude-haiku-5'), ['sonnet']);
   assert.deepEqual(classesFor('codex', opus.model), ['review']);
   assert.deepEqual(classesFor('claude', fable.model), []);
+  assert.deepEqual(classesFor('claude', 'claude-opus-5-6', fable.model, 'high'), ['opus', 'core']);
 });
 
 const gemini = [
@@ -170,10 +171,12 @@ test('Gemini reviews apply model eligibility without counting another Gemini mod
 });
 
 test('placements respect explicit tiers and the specialist UI and decision signals', (t) => {
-  const { s } = fixture(t);
+  const { s, dir } = fixture(t);
   setRole(s, 'a', astra);
   setRole(s, 'b', fable);
   setRole(s, 'c', sonnet);
+  setRole(s, 'opus-1', { provider: 'claude', model: 'claude-opus-5-6', reasoning_effort: 'medium' });
+  const uiWorker = managedEffort(s, dir, 'opus-1', 'medium');
   const draft = addTask(s, { title: 'UI draft', needs: 'tier-1', ui: 'draft' });
   const final = addTask(s, { title: 'UI final', needs: 'tier-1', ui: 'final-look' });
   const look = addTask(s, { title: 'Dedicated final look', needs: 'tier-1', ui: 'final-look', type: 'review' });
@@ -182,7 +185,13 @@ test('placements respect explicit tiers and the specialist UI and decision signa
   const refusal = (task, role, act = 'take') =>
     placementCheck(s, { act, role, task: s.task(task.id) }).find(finding => finding.level === 'refuse');
   assert.equal(refusal(draft, 'b').rule, 'fable-scope');
-  assert.equal(refusal(draft, 'a'), undefined);
+  assert.equal(refusal(draft, 'a').rule, 'tier-ui');
+  assert.equal(startEffort(s, 'opus-1', draft.id).effort, 'high');
+  assert.equal(refusal(final, 'opus-1', 'read').rule, 'tier-ui');
+  recordEffort(s, 'opus-1', uiWorker, { effort: 'high', source: 'fixture' });
+  assert.equal(refusal(draft, 'opus-1'), undefined);
+  assert.equal(refusal(final, 'opus-1', 'read'), undefined);
+  assert.equal(refusal(look, 'opus-1'), undefined);
   assert.equal(refusal(final, 'b', 'read').rule, 'fable-review');
   assert.equal(refusal(look, 'b').rule, 'fable-review');
   assert.equal(refusal(look, 'b', 'read').rule, 'fable-review');
@@ -237,10 +246,11 @@ test('kind routes and pick require a slot with the configured provider and advis
 });
 
 test('pick and offers skip ineligible tier affinity and prefer the next eligible holder', (t) => {
-  const { s } = fixture(t);
+  const { s, dir } = fixture(t);
   setRole(s, 'a', sol);
   setRole(s, 'b', { provider: 'gemini', model: 'gemini-4-argon' });
-  setRole(s, 'c', astra);
+  setRole(s, 'c', { provider: 'claude', model: 'claude-opus-5-6' });
+  managedEffort(s, dir, 'c', 'high');
   const area = 'studio', room = { load: 0, mem: 8000 };
   const work = ['tier-2', 'tier-1', 'tier-1'].map((needs, index) => addTask(s, { title: `Existing work ${index}`, area, needs, ...(index === 1 ? { forRole: 'b' } : {}) }));
   for (const [index, role] of ['a', 'b'].entries()) {
@@ -379,8 +389,45 @@ test('critical reviews require recorded high Opus effort and family independence
   const ownFamily = submitTask(s, authoredByOpus.id, 'Ready for review');
   s.actor = 'opus-1';
   assert.throws(() => approve(ownFamily), /does not read its own work/);
+  s.actor = 'human';
+  managedEffort(s, dir, 'astra-1', 'high');
   s.actor = 'astra-1';
   assert.equal(approve(ownFamily).reviewed_by, 'astra-1');
+});
+
+test('Astra critical approval and its install receipt require high in the current generation', t => {
+  const { s, dir } = fixture(t);
+  setRole(s, 'astra-1', { ...astra, reasoning_effort: 'high' });
+  setRole(s, 'opus-1', opus);
+  const worker = managedEffort(s, dir, 'astra-1', undefined);
+  const task = addTask(s, { title: 'Reviewed fixture candidate', forRole: 'opus-1', category: 'sassato' });
+  s.actor = 'opus-1';
+  takeTask(s, task.id);
+  const review = submitTask(s, task.id, 'Ready for review');
+  const baseline = { root: '/fixture/installed', commit: 'a'.repeat(40), build: 'b'.repeat(16) };
+  const evidence = { pull: 1, head: 'c'.repeat(40), tree: 'd'.repeat(40), baselineCommit: baseline.commit,
+    baselineBuild: baseline.build, replayBuild: 'e'.repeat(16), replayConfig: installReplayConfiguration(s).configurationFingerprint };
+  const approve = () => s.tx(() => {
+    reviewTask(s, task.id, { approve: true, note: 'Checked the candidate', expected_version: review.version });
+    return recordInstallReview(s, task.id, evidence, baseline);
+  });
+  s.actor = 'human';
+  recordEffort(s, 'astra-1', { ...worker, generation: worker.generation + 1 }, { effort: 'high', source: 'other generation' });
+  for (const effort of [undefined, 'medium', 'xhigh']) {
+    s.actor = 'human';
+    if (effort) recordEffort(s, 'astra-1', worker, { effort, source: 'fixture' });
+    const before = s.get('SELECT count(*) n FROM events').n;
+    s.actor = 'astra-1';
+    assert.throws(approve, /recorded high effort for Astra/);
+    assert.equal(s.task(task.id).version, review.version);
+    assert.equal(s.task(task.id).reviewed_by, null);
+    assert.equal(s.get('SELECT count(*) n FROM standing_install_reviews').n, 0);
+    assert.equal(s.get('SELECT count(*) n FROM events').n, before);
+  }
+  s.actor = 'human';
+  recordEffort(s, 'astra-1', worker, { effort: 'high', source: 'fixture' });
+  s.actor = 'astra-1';
+  assert.equal(approve().receipt, 'IR1');
 });
 
 test('Fable needs a human or orchestrator to name it on untiered scoped work', t => {

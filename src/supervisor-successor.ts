@@ -14,7 +14,7 @@ import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong,
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { changeOf, nextStartProblems, roleAtNextStart } from './role-next.js';
-import { assertRecordedRead } from './supervisor-reads.js';
+import { assertGenerationPlacement, assertRecordedPlacement } from './supervisor-reads.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -585,8 +585,15 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   const idle = !!idleRequest(s,w);
   const transferring = hasPendingRetirementHandoff(s, w);
   if (idle) check(idleWorkFinished(s,w), 'Work arrived after the idle handover request', 4);
-  let effort = idle || transferring ? undefined : startEffort(s, role, context.task_id as string, roleAtNextStart(s, role), !!context.read);
-  if (effort) assertRecordedRead(s, role, old, context);
+  const planEffort = () => {
+    if (idle || transferring) return undefined;
+    const r = roleAtNextStart(s, role);
+    const planned = startEffort(s, role, context.task_id, r, !!context.read);
+    if (supervised) assertGenerationPlacement(s, role, context, { provider: r.provider, model: r.model, advisor: r.advisor, effort: planned.effort });
+    return planned;
+  };
+  let effort = planEffort();
+  if (effort) assertRecordedPlacement(s, role, old, context);
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised && !idle && !transferring) supervisedRuntime(s.path, old.id, old.generation + 1);
@@ -611,6 +618,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     const scope = ownTree(scanTree(s, units, old, holder), w, codex);
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
     check(enrolled(s, role) && allowedKind(s, role, context), SWITCHED_OFF, 4);
+    effort = planEffort();
     io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,

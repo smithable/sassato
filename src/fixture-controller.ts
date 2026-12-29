@@ -11,7 +11,7 @@ import { check,now,text } from './errors.js';
 import { activeStop,stopStatus } from './control.js';
 import { processIdentity,sessionState } from './coordination.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
-import { assertRead, assertRecordedRead, type ReadRef } from './supervisor-reads.js';
+import { assertGenerationPlacement, assertRead, assertRecordedPlacement, type ReadRef } from './supervisor-reads.js';
 import { workerTokenHash } from './managed-generation.js';
 import { getSupervisorPolicy,type SupervisorPolicy } from './supervisor-policy.js';
 import { requireSupervisorLease,type SupervisorLease } from './supervisor-locks.js';
@@ -24,8 +24,9 @@ import { firstBusyJob,settleOrphans } from './jobs.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
-import { noPlace, openStart, takesPlace } from './supervisor-start.js';
+import { launchesOn, noPlace, openStart, takesPlace } from './supervisor-start.js';
 import { applyNext,configurationWith,remoteControlNow } from './role-next.js';
+import { startEffort } from './task-effort.js';
 
 const canonicalLock=(path:string)=>resolve(realpathSync(dirname(path)),basename(path));
 export interface FixtureLaunch {role:string;task:string;checkout:string;directory:string;configuration:Row;idempotency_key:string;start_request?:number;/** T4727: the read this start is for, as its request has it */read?:ReadRef}
@@ -386,7 +387,7 @@ export class FixtureController {
     return this.s.tx(()=>{
       this.authorize(maintenance);this.permitted(worker.role,context.checkout_id);permittedKind();const fresh=this.transition(id),current=this.worker(worker.id);
       check(fresh.state===transition.state && current.state===worker.state,'Blocked state changed during reconciliation',4);
-      if (['starting','reconciling'].includes(payload.suspended_from)) assertRecordedRead(this.s,current.role,{id:current.id,generation:current.generation},context);
+      if (['starting','reconciling'].includes(payload.suspended_from)) assertRecordedPlacement(this.s,current.role,{id:current.id,generation:current.generation},context);
       assertSupervisorReservation(this.s,worker.role,context);
       if(payload.suspended_from==='starting')check(!fresh.bootstrap_released_at,'A released bootstrap cannot return to startup',4);
       else check(current.pid && processIdentity(current.pid)===current.process_start,'Post-release worker failure requires a human; it cannot resume automatically',4);
@@ -417,6 +418,12 @@ export class FixtureController {
       const settings=retry?undefined:applyNext(this.s,worker.role,{worker_id:worker.id,generation:worker.generation+1});
       const settled=settings?configurationWith(this.s,worker.role,context.configuration,settings):context.configuration;
       const configuration=retry?settled:remoteControlNow(this.s,worker.role,settled);
+      if (context.evidence_kind === SUPERVISED) {
+        const role = this.s.role(worker.role);
+        const effort = startEffort(this.s, worker.role, context.task_id, { ...role, model: configuration.model }, !!context.read).effort;
+        const runs = launchesOn(configuration, effort);
+        assertGenerationPlacement(this.s, worker.role, context, { ...runs, effort });
+      }
       if(configuration!==context.configuration){
         context={...context,configuration,configuration_digest:supervisorDigest(configuration)};
       }
@@ -443,7 +450,7 @@ export class FixtureController {
         const held=JSON.parse(fresh.payload);
         check(held.holder_pid && held.holder_start && processIdentity(held.holder_pid)===held.holder_start && parentOf(fresh.bootstrap_pid)===held.holder_pid,'The terminal holder is gone or is not the parent of the registered bootstrap',4);
       }
-      assertRecordedRead(this.s,worker.role,{id:worker.id,generation:fresh.generation},payload.context);
+      assertRecordedPlacement(this.s,worker.role,{id:worker.id,generation:fresh.generation},payload.context);
       check(Date.now()<=Date.parse(payload.bootstrap_deadline) && !activeStop(this.s,[worker.role,this.s.requireActor()]),'Bootstrap deadline or STOP prevents release',4);
       const at=now();this.s.run("UPDATE managed_transitions SET bootstrap_released_at=?,state='reconciling',updated_at=? WHERE id=? AND state='starting'",at,at,transitionId);
       this.s.run("UPDATE managed_workers SET state='reconciling',pid=?,process_start=?,updated_at=? WHERE id=?",fresh.bootstrap_pid,fresh.bootstrap_start,at,worker.id);

@@ -28,7 +28,7 @@ import { runRound } from '../dist/supervisor-service.js';
 import { send,setRole } from '../dist/coordination.js';
 import { blockedRole,clearReplacementBlock,scanScope,startOutcome,successorRound } from '../dist/supervisor-successor.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';
-import { assertOrdinaryLaunchAllowed } from '../dist/launch-admission.js';
+import { assertOrdinaryLaunchAllowed,launchLockPath } from '../dist/launch-admission.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
@@ -36,6 +36,7 @@ import { positivelyGone } from '../dist/supervisor-monitor.js';
 import { captureFixtureConfiguration,supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import { FixtureController } from '../dist/fixture-controller.js';
+import { storeNext } from '../dist/role-next.js';
 import { asHuman,fakeUnits,json,parentOf,refused,successorKit,successorRuntime } from './fixtures/successor.mjs';
 // The role builder's steps, shared with the kinds round (T4241).
 const {worker,readyGeneration,launched,drained,service,supervise,successor,handingOver}=successorKit('builder');
@@ -929,6 +930,68 @@ test('a fresh Opus critical reader keeps recorded effort through admission and a
   const approved = json(await fake.ask(2, 'review', authored.id, '--approve', '--expect',
     String(f.s.task(authored.id).version), '--note', 'Independent fixture verdict'));
   assert.equal(approved.reviewed_by, role);
+});
+
+test('an inert Codex critical read starts and hands over at recorded Astra high effort', async t => {
+  const role = 'astra-1', kit = successorKit(role), f = fixture(t, false, { role, openTask: true });
+  const fake = kit.supervise(t, f, { provider: 'codex' }), { io, log } = kit.service(t, f);
+  fake.real();
+  asHuman(f, () => {
+    setRole(f.s, 'reviewer', { model: 'claude-opus-5-6' });
+    setWorkspaceSettings(f.s, { default_human: 'human', workers: [{ model: 'gpt-6.3-astra', advisor: null, number: 1 }], workers_names: [role] });
+  });
+  f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?", f.s.ws, f.s.task(f.task.id).id);
+  f.s.event('supervisor-replace', role, 'retired', { checkout_id: f.checkout.checkout_id });
+  const authored = addTask(f.s, { title: 'Review a critical change', category: 'sassato', effort: 'medium' });
+  takeTask(f.s, authored.id);
+  submitTask(f.s, authored.id, 'Ready for review', [role]);
+  await successorRound(f.s, Date.now(), io);
+  if (openStart(f.s, role)) await successorRound(f.s, Date.now(), io);
+  assert.equal(kit.worker(f)?.generation, 1, JSON.stringify(log));
+  f.task = authored;
+  const { ready } = await kit.handingOver({ f, fake }, 1, fake.codexThread(1));
+  const lock = launchLockPath(f.s, role);
+  await until(() => existsSync(lock), 'the Codex watch started');
+  const mail = send(f.s, [role], 'Fixture worker handover', { handover: true, urgent: true });
+  json(await fake.ask(1, 'ack', mail.id));
+  json(await ready());
+  const watchLog = join(f.dir, 'state', 'sassato', 'supervisor.log');
+  await until(() => !existsSync(lock) && readFileSync(watchLog, 'utf8').includes('"step":"watch ended"'), 'the Codex watch ended');
+  await successorRound(f.s, Date.now(), io);
+  assert.equal(kit.worker(f).generation, 2, JSON.stringify(log));
+  json(await fake.ask(2, 'supervise', 'reconcile', '--session-id', fake.codexThread(2)));
+  const attempts = fake.codexCalls();
+  for (const generation of ['1', '2']) {
+    const calls = attempts.filter(record => record.generation === generation);
+    assert.deepEqual(calls.map(record => record.args[0]), ['exec', 'app-server']);
+    for (const { args } of calls) assert.deepEqual(args.filter(arg => arg.startsWith('model_reasoning_effort=')), ['model_reasoning_effort="high"']);
+  }
+  const approved = json(await fake.ask(2, 'review', authored.id, '--approve', '--expect',
+    String(f.s.task(authored.id).version), '--note', 'Independent fixture verdict'));
+  assert.equal(approved.reviewed_by, role);
+});
+
+test('a stored Fable advisor cannot replace the worker on held tier-one work', async t => {
+  const { f, fake, io, log, ask } = unstarted(t, fixture(t, false, { openTask: true }));
+  asHuman(f, () => {
+    setRole(f.s, 'builder', { model: 'claude-opus-5-6' });
+    updateTask(f.s, f.task.id, { version: f.s.task(f.task.id).version, needs: 'tier-1' });
+  });
+  json(ask());
+  await successorRound(f.s, Date.now(), io);
+  const { endWaiter, ready } = await handingOver({ f, fake }, 1);
+  json(await fake.ask(1, 'take', f.task.id));
+  asHuman(f, () => storeNext(f.s, 'builder', { advisor: 'claude-fable-5-2' }));
+  await endWaiter();
+  json(await ready());
+  log.length = 0;
+  const before = worker(f);
+  await successorRound(f.s, Date.now(), io);
+  assert.equal(worker(f).generation, before.generation);
+  assert.equal(worker(f).pid, before.pid);
+  assert.equal(worker(f).state, 'ready');
+  assert.ok(log.some(entry => /Fable does not advise/.test(entry.reason)), JSON.stringify(log));
+  assert.ok(!log.some(entry => entry.step === 'signal'), JSON.stringify(log));
 });
 
 test('a start is refused to anyone but a human, and for a role that is not fully switched on or does not hold the task',async t=>{
