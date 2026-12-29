@@ -195,7 +195,8 @@ function stallsNow(s: Store, now: number, settings: WorkspaceSettings): Stall[] 
 /** Doing tasks with no block or question open, each with its owner's last write on it: the write on the task, what
  * put it back in the owner's hands, or the owner's mail about it. */
 export function quietTasks(s: Store): { id: string; owner: string; written: string }[] {
-  const doing = s.all(`SELECT t.id,t.owner FROM tasks t WHERE t.workspace_id=? AND t.status='doing' AND t.kind='work'
+  const doing = s.all(`SELECT t.id,t.owner,(SELECT max(e.created_at) FROM events e WHERE e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id AND e.action!='renewed'
+        AND (e.actor=t.owner OR e.action IN ('handed-off','blocker-resolved','review-rejected','reopened'))) AS at FROM tasks t WHERE t.workspace_id=? AND t.status='doing' AND t.kind='work'
       AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
       AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
       ORDER BY t.id`, s.ws);
@@ -204,8 +205,7 @@ export function quietTasks(s: Store): { id: string; owner: string; written: stri
     s.ws, JSON.stringify(doing.map((task) => Number(task.id)))).map((m) => [`${m.task_id} ${m.sender}`, String(m.at)]));
   return doing.flatMap((task) => {
     const owner = String(task.owner), id = `T${task.id}`;
-    const event = s.get(`SELECT max(created_at) AS at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action!='renewed' AND (actor=? OR action IN ('handed-off','blocker-resolved','review-rejected','reopened'))`, s.ws, id, owner)!.at;
-    const mail = mailed.get(`${task.id} ${owner}`) ?? '', written = event && String(event) > mail ? String(event) : mail;
+    const event = String(task.at ?? ''), mail = mailed.get(`${task.id} ${owner}`) ?? '', written = event > mail ? event : mail;
     return written ? [{ id, owner, written }] : [];
   });
 }

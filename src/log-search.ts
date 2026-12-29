@@ -28,9 +28,10 @@ export const SKEW_MS = 60_000;
  * An event id from which every event at or after a time follows, by bisection on the primary key: a few reads, never a scan (T2568).
  * Ids and times rise together only to within a little (two writers' clocks, T2583), so the search is for a minute before the time:
  * the id may be a little early, never late, and the caller's own time test (created_at >= from) keeps the answer exact.
+ * `margin` is how far a clock may have been set back in the log without hiding an event (T6688).
  */
-export function firstIdFrom(s: Store, from: string): number {
-  const at = Date.parse(from), bound = Number.isNaN(at) ? from : new Date(at - SKEW_MS).toISOString();
+export function firstIdFrom(s: Store, from: string, margin = SKEW_MS): number {
+  const at = Date.parse(from), bound = Number.isNaN(at) ? from : new Date(at - margin).toISOString();
   const top = s.get('SELECT max(id) m FROM events WHERE workspace_id=?', s.ws)?.m;
   let lo = 0, hi = Number(top ?? 0) + 1;
   while (lo < hi) {

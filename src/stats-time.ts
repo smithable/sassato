@@ -3,7 +3,7 @@ import { check, name } from './errors.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { heldTasksByRole } from './stats.js';
 import { waiterAlive } from './waiter-beat.js';
-import { once } from './look.js';
+import { inLook, once } from './look.js';
 import { firstIdFrom, SKEW_MS } from './log-search.js';
 
 export { firstIdFrom };
@@ -46,7 +46,7 @@ export function timeTable(s: Store, options: TimeOptions): Row {
       }
     }
     const heldByRole = heldTasksByRole(s, roles, iso(end));
-    const rows = roles.map(r => {
+    const rows = inLook(s, () => roles.map(r => {
       const writes = writesByRole.get(r)!;
       const held = heldByRole.get(r)!;
       const waiters = waiterSpans(s, r, start, end, true, undefined, true);
@@ -71,7 +71,7 @@ export function timeTable(s: Store, options: TimeOptions): Row {
         s.ws, r, iso(start), iso(end))!;
       return { role: r, working_minutes: minutes.working ?? 0, waiting_minutes: minutes.waiting ?? 0, not_running_minutes: minutes.not_running ?? 0,
         working: sorted(working), waiting: sorted(waiting), waiting_by_cause: sorted(causes), late_urgent_receipts: { count: late.count, longest_wait_seconds: late.longest_wait_seconds }, nudges: nudges(s, r, nudgesByRole.get(r)!, iso(end)) };
-    });
+    }));
     return { day: options.day, from: iso(start), to: iso(end), roles: rows,
       working_means: `a write of the role's own in the ${WORKING_MINUTES} minutes before (not a checkpoint, a read, an idle reason or a waiter); time in a waiter running in the background while it writes counts as working`,
       not_stored: [
@@ -92,7 +92,7 @@ export function timeSums(s: Store, roles: string[], start: number, end: number, 
     s.ws, first, from, iso(end))) writes.get(e.actor)?.push({ id: Number(e.id), at: Date.parse(e.created_at), task: writtenTask(e) });
   for (const e of s.all("SELECT id,entity_id,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND id>=? AND action='armed' AND created_at<? ORDER BY id", s.ws, first, iso(end))) arms.get(e.entity_id)?.push(e);
   const humans = humansOf(s);
-  return new Map(roles.map(role => {
+  return inLook(s, () => new Map(roles.map(role => {
     const own = writes.get(role)!, spans = waiterSpans(s, role, start, end, true, armCauses(humans, arms.get(role)!, own), true), sums = { working: 0, waiting: new Map<string, number>(), not_running: 0 };
     let w = 0, sp = 0, last = -Infinity;
     for (let t = start; t + MINUTE <= end; t += MINUTE) {
@@ -103,7 +103,7 @@ export function timeSums(s: Store, roles: string[], start: number, end: number, 
       else sums.not_running++;
     }
     return [role, sums];
-  }));
+  })));
 }
 
 type Write = { id: number; at: number; task: string | undefined };
@@ -140,8 +140,11 @@ const heldAt = (held: { task: string; from: number; to: number }[], at: number) 
 // The two reads the stall look repeats for every role; exported so a test can assert their plans use an index (T2579).
 export const SESSION_ENDS_SQL = `SELECT id,created_at,json_extract(detail,'$.role') AS role FROM events WHERE workspace_id=? AND entity='session' AND action IN ('ended','replaced') ORDER BY id`;
 /** T6688: no index finds a role's session ends, so within one look every role's are read together. */
-const sessionEndsBefore = (s: Store, role: string, end: string): Row[] =>
-  once(s, ['session ends'], () => s.all(SESSION_ENDS_SQL, s.ws)).filter(e => e.role === role && String(e.created_at) < end);
+const sessionEndsBefore = (s: Store, role: string, end: string): Row[] => (once(s, ['session ends'], () => {
+  const by = new Map<unknown, Row[]>();
+  for (const e of s.all(SESSION_ENDS_SQL, s.ws)) { const of = by.get(e.role); if (of) of.push(e); else by.set(e.role, [e]); }
+  return by;
+}).get(role) ?? []).filter(e => String(e.created_at) < end);
 /** T4192: the retirement of the role's record ends its waiter as a session's end does: a retired worker is not waiting. */
 export const RETIRED_SQL = `SELECT id,created_at FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired'
     AND created_at<? ORDER BY id`;
