@@ -36,6 +36,7 @@ const made = ({ tasks = [], workers = [], questions = [], line, waits, off = {} 
   if (off[argv[0]]) throw off[argv[0]] === 'refused' ? Object.assign(new Error('private refusal'), { code: 3 }) : new Error('private failure');
   if (argv[0] === 'tasks') return { items: tasks, has_more: false };
   if (argv[0] === 'supervise') return { workers };
+  if (argv[0] === 'pending-questions' && argv.includes('--include-tasks')) return { items: questions.map((item) => ({ kind: 'question', ...item })), ...(line ? { answer_line: line } : {}) };
   if (argv[0] === 'pending-questions') return { questions, ...(line ? { answer_line: line } : {}) };
   if (argv[0] === 'waits-page' && waits) return { questions: [], more: false, tasks: [], ...waits };
   return refusal();
