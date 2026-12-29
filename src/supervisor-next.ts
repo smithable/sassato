@@ -38,7 +38,7 @@ const placementRole = (s: Store, role: string): boolean => !underWorkers(s, role
 function free(s: Store, role: string, room: Room, starting = false): { lines: PickLine[]; reason: string } {
   // T4155: work for a kind only for a slot of it that its placement takes.
   const fits = (row: Row) => (!row.for_kind || slotOf(s, role, row.for_kind)) &&
-    ((!row.for_kind && !isModelTier(row.needs ?? 'opus')) || !placementCheck(s, { act: 'take', role, task: row, starting }).some((f) => f.level === 'refuse'));
+    !placementCheck(s, { act: 'take', role, task: row, starting }).some((f) => f.level === 'refuse');
   // Another role's task is not this one's to take, so it takes no heavy place here either.
   const fitting = (needs: string[]) => {
     const got = pick(s, { ...room, slots: 1000, needs, fits: (row, holder) => !holder && fits(row) });
