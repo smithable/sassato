@@ -4,7 +4,7 @@ import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart,placesTaken } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,takeTask,noteTask,updateTask } from '../dist/tasks.js';
+import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,submitTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
 import { acknowledgeStop,requestStop,resumeWork,stopStatus } from '../dist/control.js';
 import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
@@ -505,6 +505,76 @@ for (const arrival of ['work','mail']) test(`new ${arrival} after an idle reques
   await successorRound(f.s,Date.now(),io);
   assert.equal(worker(f).generation,2);
   assert.equal(worker(f).state,'running');
+});
+
+// T6609: a generation that wrote ready can acknowledge nothing more.
+const receipt=(f,mail)=>f.s.get("SELECT state FROM receipts WHERE recipient='builder' AND message_id=?",Number(mail.id.slice(1))).state;
+const toAll=f=>[send(f.s,['builder','first'],'A new build is being installed'),send(f.s,['builder','first'],'Please read this soon',{urgent:true})];
+const atSignal=(io,act)=>{const log=io.log;io.log=entry=>{log(entry);if(entry.step==='signal')act();};};
+const job=f=>f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",f.s.ws,'builder','gate','[]','waiting',1,1,1,process.pid,new Date().toISOString());
+
+for(const when of ['after ready','just before the signal'])test(`mail to all ${when} waits unread for the next generation and the end goes through (T6609)`,async t=>{
+  const {f,io,log,ready}=await idleHandover(t,opus),next=newTask(f,'Next work');let mail;
+  json(await ready());
+  if(when==='after ready')mail=toAll(f);else atSignal(io,()=>{mail=toAll(f);});
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f),undefined,JSON.stringify(log));
+  assert.deepEqual(mail.map(m=>receipt(f,m)),['unread','unread']);
+  // The role is started afresh on the next task, and the mail is still there for it.
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(JSON.parse(worker(f).context).task_id,next);
+  assert.deepEqual(mail.map(m=>receipt(f,m)),['unread','unread']);
+});
+
+test('a task or a job that comes after ready still stops the end (T6609)',async t=>{
+  for(const [name,arrive] of [
+    ['a task for the role',f=>newTask(f,'For builder',{forRole:'builder'})],
+    ['a task handed to the role',f=>{const id=newTask(f,'Handed over');asHuman(f,()=>handoffTask(f.s,id,'builder','Please take this'));}],
+    ['a job',job],
+  ])for(const when of ['after ready','just before the signal'])await t.test(`${name} ${when}`,async t=>{
+    const {f,io,log,ready}=await idleHandover(t);json(await ready());
+    const pid=worker(f).pid;log.length=0;
+    if(when==='after ready')arrive(f);else atSignal(io,()=>arrive(f));
+    toAll(f);
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(log.some(e=>e.step==='signal'),when!=='after ready',JSON.stringify(log));
+    if(when!=='after ready')assert.match(log.find(e=>e.step==='blocked').reason,/before (signal|idle shutdown)/);
+    assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+  });
+});
+
+test('a review asked of the role after ready still stops the end of a name under the workers setting (T6609)',async t=>{
+  const moved=run=>asHuman(run.f,()=>setWorkspaceSettings(run.f.s,{...workspaceSettings(run.f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const review=(f,reviewers)=>{const id=newTask(f,'To be read'),actor=f.s.actor;f.s.run("UPDATE roles SET model='claude-sonnet-5-5' WHERE name='first'");f.s.actor='first';takeTask(f.s,id);submitTask(f.s,id,'Ready to read',reviewers);f.s.actor=actor;return Number(id.slice(1));};
+  // The role is no slot of a kind here: its last verdict and the submission asked of a kind are written as events.
+  const ofKind=(f,verdict)=>{const task=`T${review(f,[])}`,add=(actor,action,detail)=>f.s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'task',?,?,?,?,?)",f.s.ws,task,actor,action,JSON.stringify(detail),new Date().toISOString());
+    add(verdict,'review-rejected',{});add('first','submitted',{reviewer_kinds:['opus-*']});};
+  for(const [name,when,arrive,ends] of [
+    ['by name, after ready','round',f=>review(f,['builder']),false],
+    ['by name, just before the signal','signal',f=>review(f,['builder']),false],
+    ['a reread of a kind it last gave, just before the signal','signal',f=>ofKind(f,'builder'),false],
+    ['a kind whose last verdict is another role\'s, just before the signal','signal',f=>ofKind(f,'first'),true],
+  ])await t.test(name,async t=>{
+    const {f,io,log,ready}=await idleHandover(t,{model:'claude-opus-5-5',before:moved});json(await ready());
+    const pid=worker(f).pid;log.length=0;
+    if(when==='round')arrive(f);else atSignal(io,()=>arrive(f));
+    await successorRound(f.s,Date.now(),io);
+    if(ends)return assert.equal(worker(f),undefined,JSON.stringify(log));
+    assert.match(JSON.stringify(log),when==='round'?/Work arrived after the idle handover request/:/Work arrived before idle shutdown/);
+    assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+  });
+});
+
+test('mail from before ready that is not done still stops the end (T6609)',async t=>{
+  for(const when of ['after ready','just before the signal'])await t.test(when,async t=>{
+    const {f,io,log,ready}=await idleHandover(t),before=send(f.s,['builder'],'Before ready');
+    const set=state=>f.s.run("UPDATE receipts SET state=? WHERE recipient='builder' AND message_id=?",state,Number(before.id.slice(1)));
+    set('done');json(await ready());const pid=worker(f).pid;log.length=0;
+    if(when==='after ready')set('read');else atSignal(io,()=>set('read'));
+    await successorRound(f.s,Date.now(),io);
+    assert.match(JSON.stringify(log),/Work arrived (after the idle handover request|before idle shutdown)/);
+    assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+  });
 });
 
 test('withdrawing the idle request keeps the worker running without another request',async t=>{

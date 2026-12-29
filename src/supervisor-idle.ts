@@ -22,6 +22,14 @@ export function idleRequest(s: Store, w: Row): Row | undefined {
     ORDER BY e.id DESC LIMIT 1`, s.ws,w.role,w.id,w.generation);
 }
 
+/** The event in which this generation wrote ready, or null while it has not: mail sent after it waits for the next generation (T6609). */
+export function readyEvent(s: Store, w: Row): number | null {
+  if (!['ready', 'retiring'].includes(w.state)) return null;
+  return s.get(`SELECT e.id FROM events e JOIN managed_transitions t ON t.id=e.entity_id
+    WHERE e.workspace_id=? AND e.entity='managed-transition' AND e.action='supervised-ready' AND t.worker_id=? AND t.generation=?
+      AND json_extract(e.detail,'$.generation')=t.generation ORDER BY e.id DESC LIMIT 1`, s.ws, w.id, w.generation)?.id ?? null;
+}
+
 /** Why the generation is not idle, or undefined when it is: the guards of a cooperative finish, in order. */
 /** T4155: the task was handed off to a kind and the role has not taken it since; another slot's claim or hold since then
  * keeps the handoff. A release alone writes no handoff and does not count. */
@@ -58,7 +66,9 @@ export function workBlocker(s: Store, w: Row): string | undefined {
   if (held) return `holds T${held.id} (${held.status})`;
   const read = readHeld(s, w.role);
   if (read) return `has the read of ${read} to give`;
-  if (s.get("SELECT 1 FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done' LIMIT 1", s.ws,w.role)) return 'has mail not done';
+  // T6609: a generation that wrote ready can acknowledge nothing more. Mail sent after that is the next generation's.
+  if (s.get(`SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e
+    WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1`, s.ws,w.role,readyEvent(s,w))) return 'has mail not done';
   if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role)) return 'has a job waiting or running';
   if (placed(s, w.role) && openStart(s, w.role)) return 'has a start asked for';
   return undefined;
