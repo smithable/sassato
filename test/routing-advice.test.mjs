@@ -117,6 +117,23 @@ test('shadow scores multiply only the best exact independent read from each prov
   assert.equal(scoreReview([], [author], head, [], false).product, 1);
 });
 
+test('a named reader does not also give the read asked of its kind (T6748)', (t) => {
+  const { s, dir } = fixture(t);
+  for (const role of ['opus-1', 'opus-2']) { setRole(s, role, { kind: 'agent', provider: 'claude', model: 'claude-opus-5-6', reasoning_effort: 'high' }); managedEffort(s, dir, role, 'high'); }
+  const task = addTask(s, { title: 'Two reads asked' });
+  s.actor = 'b'; takeTask(s, task.id);
+  const submission = submitTask(s, task.id, 'Ready for review', ['opus-1', 'opus-*']);
+  s.actor = 'human'; quota(s, 'claude', 90); quota(s, 'codex', 5);
+  assert.deepEqual(reviewAdvice(s, task.id, head, now).missing_reviewers, [['opus-1'], ['opus-2']]);
+  s.actor = 'opus-1';
+  const reviewed = reviewTask(s, task.id, { approve: true, note: 'The named read', expected_version: submission.version, shadowCommit: head, shadowEffort: 'high' });
+  assert.deepEqual(reviewAdvice(s, task.id, head, now).missing_reviewers, [['opus-2']]);
+  assert.equal(reviewAdvice(s, task.id, head, now).meets_shadow_target, false);
+  s.actor = 'opus-2';
+  reviewTask(s, task.id, { approve: true, note: 'The read of the kind', expected_version: reviewed.version, shadowCommit: head, shadowEffort: 'high' });
+  assert.deepEqual(reviewAdvice(s, task.id, head, now).missing_reviewers, []);
+});
+
 test('shadow comparison reads recorded approvals only when a usual provider has 10% left', (t) => {
   const { s, dir } = fixture(t);
   setRole(s, 'c', { provider: 'claude', model: 'claude-opus-5-6', reasoning_effort: 'medium' });

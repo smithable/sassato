@@ -271,6 +271,18 @@ test('the warning of a used window goes to HA, and to Fable where there is no HA
   }
 });
 
+test('without HA the pace warning goes to Fable, and with neither it is shown in the context alone (T6745)', (t) => {
+  for (const roles of [['fable'], []]) {
+    const { store } = fixture(t), now = Date.now() - minute, hour = 60 * minute;
+    for (const role of roles) setRole(store, role, { kind: 'agent' });
+    const read = (at, used_percent) => usageRound(store, at, () => {}, () => ({ sample: { provider: 'claude', at, windows: { weekly: {
+      provider: 'claude', window: 'weekly', used_percent, resets_at: Math.floor((now + 48 * hour) / 1000), read_at: iso(at), source: 'fixture' } } } }));
+    read(now - 2 * hour, 64); read(now, 68); read(now, 68);
+    assert.deepEqual(store.all('SELECT recipient FROM receipts').map(row => row.recipient), roles);
+    assert.equal(usagePaceContext(store, now).length, 1);
+  }
+});
+
 test('a pace warning that could not be sent is tried again on the same reading, and told once (T6740)', (t) => {
   const { store } = fixture(t), hour = 60 * minute, logs = [];
   setRole(store, 'hassist', { kind: 'agent' });
