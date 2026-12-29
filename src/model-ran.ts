@@ -3,6 +3,7 @@
 // names no advisor, so nothing is said of one.
 import type { Row, Store } from './storage.js';
 import { send } from './coordination.js';
+import { effortWorker, lastStepOf, levelOf, settleEffort } from './effort-change.js';
 import { CLAUDE_MODEL_ID } from './claude-model.js';
 import { escalateTo, workspaceSettings } from './workspace-settings.js';
 
@@ -49,7 +50,10 @@ export function recordRan(s: Store, raw: string, env: NodeJS.ProcessEnv = proces
   return s.tx(() => {
     const row = s.get("SELECT id FROM sessions WHERE workspace_id=? AND role=? AND provider='claude' AND external_id=? AND ended_at IS NULL", s.ws, role, now.session);
     if (!row) return undefined;
-    const asked = env[MODEL] === undefined ? null : { model: env[MODEL] || null, effort: env[EFFORT] || null };
+    // T6227: what the supervisor has changed since the launch is what is asked for now.
+    settleEffort(s, role, now.effort);
+    const worker = effortWorker(s, role), changed = worker && lastStepOf(s, role, worker) ? levelOf(s, role, worker) : null;
+    const asked = env[MODEL] === undefined ? null : { model: env[MODEL] || null, effort: changed ?? (env[EFFORT] || null) };
     const differs: string[] = [];
     if (asked?.model && now.model && bare(asked.model) !== bare(now.model)) differs.push(`model ${now.model}, asked ${asked.model}`);
     if (asked?.effort && now.effort && asked.effort !== now.effort) differs.push(`effort ${now.effort}, asked ${asked.effort}`);

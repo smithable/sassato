@@ -14,6 +14,7 @@ import { type Row, type Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { assertTakes, CATEGORIES, NEEDS, TYPES } from './tasks.js';
 import { effortForTask, isCritical, recordedEffort } from './task-effort.js';
+import { raisable, raisedFor } from './effort-change.js';
 import { readyRows } from './pick.js';
 import { slotOf } from './kinds.js';
 
@@ -306,6 +307,11 @@ export function startsAboveTier(s: Store, role: string, task: Row): boolean {
   const { family = null, advisor_family = null, model = null, effort = null, provider = null } = startSubject(s, role, task);
   return task.needs === 'tier-2' && family === 'opus' && modelTier(provider, family, advisor_family, model, effort) === 'tier-1';
 }
+/** T6227: a take that waits for a higher effort is judged at that effort. */
+const atTake = (s: Store, act: Act, role: string, task: Row, now: Snapshot): Snapshot => {
+  const effort = act === 'take' ? raisedFor(s, role, task) : undefined;
+  return effort ? { ...now, effort } : now;
+};
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : once(s, ['role', role], () => s.role(role)), out: Finding[] = [];
@@ -318,7 +324,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   // One that runs is judged by what its generation was started with.
   const plan = input.starting || ((act === 'route' || input.pending) && !input.subject && !roleRuns(s, role));
   const subject = input.subject ?? (plan ? startSubject(s, role, task, act === 'read') : undefined);
-  const me = subject ? { ...subject, session: null, advisor: null } : once(s, ['snapshot', role], () => snapshotOf(s, role)), who = { role, family: me.family, advisor_family: me.advisor_family };
+  const me = subject ? { ...subject, session: null, advisor: null } : atTake(s, act, role, task, once(s, ['snapshot', role], () => snapshotOf(s, role))), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = subject ? subject.provider : r.provider;
   const geminiModel = provider === 'gemini' ? me.model ?? null : null;
   if (me.family === 'gemini' && provider && provider !== 'gemini')
@@ -414,7 +420,7 @@ export function classesFor(provider: string | null, model: string | null, adviso
 
 export function roleClasses(s: Store, role: string, starting = false): string[] {
   const r = s.role(role), { model, advisor, effort } = snapshotOf(s, role);
-  return starting ? classesFor(r.provider, r.model, advisor, isOpus56(r.model) ? 'high' : null)
+  return starting || raisable(s, role) ? classesFor(r.provider, r.model, advisor, isOpus56(r.model) ? 'high' : null)
     : classesFor(r.provider, model, advisor, effort);
 }
 

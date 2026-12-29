@@ -42,6 +42,7 @@ import { getNotificationProgress } from './notification-progress.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
+import { effortRound } from './supervisor-effort.js';
 import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, startedElsewhere, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 import { assertBySetting, waitsForRoom, workersRound } from './supervisor-workers.js';
@@ -979,6 +980,13 @@ async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
   // T4727: then the names under the workers setting, by that setting.
   try { workersRound(s, { log: io.log, room: io.room, now, blocked: (role) => blockedRole(s, role) || pendingRecovery.has(role) }); }
   catch (error) { io.log({ event: 'workers', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
+  // T6227: before a role is looked at, so that a session asked to finish or replaced below is not one just told to go on.
+  await effortRound(s, now, { log: io.log, clear: (role, w) => {
+    startClear(s, role, now, io);
+    if (w.provider !== 'claude') return;
+    const holder = holderOf(s, w);
+    check(holder && processIdentity(holder.pid) === holder.start && parentOf(w.pid) === holder.pid, 'Its terminal is not known to be that generation\'s', 4);
+  } });
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
   const actor = s.requireActor();

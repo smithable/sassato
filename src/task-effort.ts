@@ -7,8 +7,9 @@ import { check } from './errors.js';
 import { isAstra, isOpus56, isUiSpecialistWork } from './model-needs.js';
 import { PROVIDER_EFFORTS } from './role-options.js';
 
-const RANK = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-const FLOOR = RANK.indexOf('medium');
+/** From the least to the most. */
+export const EFFORT_RANK: readonly string[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const RANK = EFFORT_RANK, FLOOR = RANK.indexOf('medium');
 
 export interface StartEffort { effort: string | null; source: string }
 
@@ -54,12 +55,13 @@ export function recordEffort(s: Store, role: string, generation: { worker_id: st
   s.tx(() => { s.event('supervisor-replace', role, 'effort', { worker_id: generation.worker_id, generation: generation.generation, effort: decided.effort, source: decided.source }); });
 }
 
-/** Read the decision for this exact generation without inferring an effort from current settings. */
-export function recordedEffort(s: Store, role: string, generation: { worker_id: string; generation: number }): StartEffort | undefined {
-  const kept = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='effort' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, role, generation.worker_id, generation.generation);
+/** What this exact generation runs at: the level a change since its launch left (T6227), else the launch's decision. Never inferred from current settings. */
+export function recordedEffort(s: Store, role: string, generation: { worker_id: string; generation: number }): (StartEffort & { event?: number }) | undefined {
+  const of = (entity: string, action: string) => s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity=? AND entity_id=? AND action=? AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, entity, role, action, generation.worker_id, generation.generation);
+  const kept = of('supervisor-effort', 'level') ?? of('supervisor-replace', 'effort');
   if (!kept) return undefined;
   const d = JSON.parse(kept.detail as string) as { effort: string | null; source: string };
-  return { effort: d.effort ?? null, source: d.source };
+  return { effort: d.effort ?? null, source: d.source, event: Number(kept.id) };
 }
 
 /** Older ordinary launches may use the bootstrap fallback. A required specialist effort needs a record. */
