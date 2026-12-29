@@ -30,10 +30,11 @@ import { startNext } from '../dist/supervisor-next.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { startOutcome, successorRound } from '../dist/supervisor-successor.js';
 import { idleBlocker, idleRequest } from '../dist/supervisor-idle.js';
-import { assertBySetting, waitsForRoom, workersRound } from '../dist/supervisor-workers.js';
+import { assertBySetting, freeName, waitsForRoom, workersRound } from '../dist/supervisor-workers.js';
 import { assertFinishStart, reportLong, returnPicked } from '../dist/supervisor-next.js';
 import { nextSettings, storeNext } from '../dist/role-next.js';
 import { moveNames } from '../dist/workers-names.js';
+import { inLook, once as askOnce, readOnce } from '../dist/look.js';
 import { placementRoles } from '../dist/supervisor-placement.js';
 import { finishBySetting, parseWorkers, placesOf, setWorkers, settingRefusal, wouldDecide, workersReport } from '../dist/workers.js';
 
@@ -697,9 +698,16 @@ test('the pick, the report and a round ask the database no more questions when m
   // Two workers that finished, one name with no free place and one that is free, and ready work of every sort.
   const f = moved(t, `${NEW}=9,${SOL}=9`, ['opus-1', 'opus-2', 'sol-1']);
   for (const role of ['opus-1', 'opus-2']) { f.done(role, 'studio'); f.live(role, { model: NEW }); }
+  const HIGH = { load: 999, mem: 64_000 };
   const sorts = [{}, { area: 'studio' }, { forRole: 'opus-*' }, { forRole: 'opus-1' }, { forRole: 'opus-3' }, { needs: 'tier-1', category: 'docs' }, { heavy: true }];
-  const add = () => sorts.forEach((more, i) => f.task(`Sort ${i}`, { category: 'engine', ...more }));
-  const HIGH = { load: 999, mem: 64_000 }, looks = {
+  const add = () => {
+    sorts.forEach((more, i) => f.task(`Sort ${i}`, { category: 'engine', ...more }));
+    // One whose start was refused twice since it last changed.
+    const refused = f.task('Refused', { category: 'engine' });
+    f.as('lead', () => { for (let i = 0; i < 2; i++) f.s.event('supervisor-start', 'sol-2', 'refused', { request: f.asked('sol-2', { task: refused, by: 'workers' }) }); });
+    assert.match(f.says({ room: HIGH })[refused], /refused twice in a day/);
+  };
+  const looks = {
     // At a high load nothing is offered or started, so every task is looked at to the end.
     decide: () => f.would({ room: HIGH }), 'decide, with room': () => f.would(), round: () => assert.deepEqual([...f.round({ room: HIGH })], []),
     pick: () => pick(f.s, { load: 0, mem: 9000 }), 'pick, plain': () => pick(f.s, { load: 0, mem: 9000, plain: true }), 'pick, high load': () => pick(f.s, { load: 999, mem: 9000 }),
@@ -710,6 +718,26 @@ test('the pick, the report and a round ask the database no more questions when m
   for (let i = 0; i < 5; i++) add();
   assert.ok(f.would({ room: HIGH }).length >= 30);
   assert.deepEqual(asks(), few);
+});
+
+test('two readings in one look share no answer that a time, a machine, a check or a workspace changes (T6687)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), id = f.task('A'), now = Date.now(), start = `start ${NEW} as opus-1`;
+  f.s.event('usage-reading', 'claude', 'read', { provider: 'claude', window: 'weekly', used_percent: 100, out: true, resets_at: Math.floor(now / 1000) - 60, read_at: new Date(now - 180_000).toISOString(), source: 'test' });
+  const before = now - 120_000, blocked = (role) => role === 'opus-1', says = (io) => f.says(io)[id];
+  readOnce(f.s, () => {
+    assert.match(says({ now: before }), /claude is out of its limit/); assert.ok(says({ now }).startsWith(start), says({ now }));
+    assert.match(says({ now, room: { load: 0, mem: 1 } }), /1 MB available/); assert.ok(says({ now }).startsWith(start));
+    const name = (check) => f.as('lead', () => freeName(f.s, { model: NEW }, null, null, check));
+    assert.deepEqual(name(), { role: 'opus-1' }); assert.match(name(blocked).why, /opus-1 is blocked/); assert.deepEqual(name(), { role: 'opus-1' });
+  });
+  initWorkspace(f.s, 'other', fixtureConfig); f.s.use('team');
+  const ask = (answer) => inLook(f.s, () => askOnce(['question'], () => answer));
+  readOnce(f.s, () => {
+    assert.equal(ask('team'), 'team');
+    f.s.use('other'); assert.equal(ask('other'), 'other');
+    f.s.use('team'); assert.equal(ask('again'), 'team');
+  });
+  assert.equal(ask('later'), 'later');
 });
 
 test('what holds one ready task back is read for all of them and holds only that one, and the next look reads it anew (T6687)', (t) => {

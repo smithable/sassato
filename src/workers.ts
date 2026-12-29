@@ -142,8 +142,8 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
   const numberOf = (m: Model): number => entries.find((e) => same(e, m))?.number ?? 0;
   const readsOnly = (m: Model): boolean => !!entries.find((e) => same(e, m))?.reviews_only;
   // T6687: what every row asks of the same records is read once in this look.
-  const holdOn = (m: Model): string | undefined => { const provider = providerOfFamily(familyOf(m.model))!; return once(['held', provider], () => providerHold(s, provider, now)); };
-  const noRoom = (row: Row, heavy = false): string | undefined => noRoomOn(once(['machine'], () => machineNow(s, room)), row, heavy);
+  const holdOn = (m: Model): string | undefined => { const provider = providerOfFamily(familyOf(m.model))!; return once(['held', provider, now], () => providerHold(s, provider, now)); };
+  const noRoom = (row: Row, heavy = false): string | undefined => noRoomOn(once(['machine', room], () => machineNow(s, room)), row, heavy);
   const allTaken = (): number => once(['places-taken'], () => placesTaken(s).size);
   const taken = (m: Model): number => countOf(places, m) + started.filter((x) => same(x, m)).length;
 

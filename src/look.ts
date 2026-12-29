@@ -5,21 +5,22 @@ import { settingsNow, withSettings } from './workspace-settings.js';
 /**
  * T5100: what is the same for every ready task (what a slot touched lately, whether it lives, is busy or fresh, a pick) is read once while
  * a round makes its plans, and again after something was placed. The transaction that writes a plan reads everything anew
- * (`asked` is unset there), so an answer that no longer holds places nothing.
+ * (`look` is unset there), so an answer that no longer holds places nothing.
  */
 export type Answers = Map<string, unknown>;
-let asked: Answers | undefined;
+let look: { s: Store; ws: number; answers: Answers } | undefined;
 /** Readings that write nothing, each question asked once: with no memory given, for this one call. */
 export function readOnce<T>(s: Store, read: () => T, answers: Answers = new Map()): T {
-  const before = asked;
-  asked = answers;
-  try { return withSettings(s, once(['settings'], () => settingsNow(s)), read); } finally { asked = before; }
+  const before = look;
+  look = { s, ws: s.ws, answers };
+  try { return withSettings(s, once(['settings'], () => settingsNow(s)), read); } finally { look = before; }
 }
-/** T6687: the same for a reading that may be part of a larger look: then it shares that one's answers. */
-export const inLook = <T>(s: Store, read: () => T): T => asked ? read() : readOnce(s, read);
+/** T6687: the same for a reading that may be part of a larger look at the same workspace: then it shares that one's answers. */
+export const inLook = <T>(s: Store, read: () => T): T => look?.s === s && look.ws === s.ws ? read() : readOnce(s, read);
+/** The question names everything its answer depends on beside the records: a time, a machine given, a check given. */
 export function once<T>(question: unknown[], read: () => T): T {
-  if (!asked) return read();
-  const key = JSON.stringify(question);
-  if (!asked.has(key)) asked.set(key, read());
-  return asked.get(key) as T;
+  if (!look) return read();
+  const { answers } = look, key = JSON.stringify(question);
+  if (!answers.has(key)) answers.set(key, read());
+  return answers.get(key) as T;
 }

@@ -26,7 +26,7 @@ export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: numbe
 const number = (role: string): number => Number(/\d+$/.exec(role)?.[0] ?? 0);
 
 /** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free. */
-export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked = (role: string): boolean => blockedRole(s, role)): { role: string } | { why: string } {
+export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked?: (role: string) => boolean): { role: string } | { why: string } {
   const provider = providerOfFamily(familyOf(m.model)), barred = once(['barred'], () => barredRoles(s)), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
   const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
   if (!names.length) return { why: `has no ${family} name under the setting` };
@@ -36,7 +36,7 @@ export function freeName(s: Store, m: Model, kind: string | null, target: string
     const runs = (): string | null => once(['role', role], () => s.role(role)).provider;
     const why = barred.includes(role) ? `${role} is a human, a coordinator or outside open_work_roles`
       : once(['stop', role], () => activeStop(s, [role])) ? `a STOP is active for ${role}`
-      : once(['blocked', role], () => blocked(role)) ? `${role} is blocked or in recovery`
+      : once(['blocked', role, !!blocked], () => blocked ? blocked(role) : blockedRole(s, role)) ? `${role} is blocked or in recovery`
       : runs() !== provider ? `${role} is a ${runs() ?? 'providerless'} role`
       : kind && !target && !slotOf(s, role, kind) ? `${role} is no slot of ${kind}`
       : once(['start-block', role], () => startBlock(s, role));
@@ -52,14 +52,18 @@ export const onOffer = (s: Store, row: Row, now: number): boolean => allOnOffer(
 
 /** Two starts for the task that were refused since the task or the settings last changed, in a day: no third (T4268's rule). */
 function refusedTwice(s: Store, task: string, now: number): boolean {
-  // T6687: a day's refusals since the settings changed are few, and read once for all tasks; only a task with two of them is asked about.
-  const refused = once(['refused-starts', now], () => s.all(`SELECT r.id,json_extract(q.detail,'$.task') task FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
+  // T6687: read once for all tasks.
+  return once(['refused-twice', now], () => {
+    const refused = s.all(`SELECT r.id,json_extract(q.detail,'$.task') task FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
     WHERE r.workspace_id=? AND r.entity=? AND r.action='refused' AND json_extract(q.detail,'$.by')=? AND r.created_at>=?
       AND r.id>coalesce((SELECT max(id) FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'),0)`,
-  s.ws, START, WORKERS_BY, new Date(now - 86_400_000).toISOString(), s.ws)).filter((r) => r.task === task);
-  if (refused.length < 2) return false;
-  const changed = Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor<>?", s.ws, task, getSupervisorPolicy(s)?.controller_role ?? s.requireActor())?.id ?? 0);
-  return refused.filter((r) => Number(r.id) > changed).length >= 2;
+    s.ws, START, WORKERS_BY, new Date(now - 86_400_000).toISOString(), s.ws), of = (id: unknown): Row[] => refused.filter((r) => r.task === id);
+    const tasks = [...new Set(refused.map((r) => String(r.task)))].filter((id) => of(id).length >= 2);
+    if (!tasks.length) return new Set<string>();
+    const changed = new Map(s.all("SELECT entity_id,max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id IN (SELECT value FROM json_each(?)) AND actor<>? GROUP BY entity_id",
+      s.ws, JSON.stringify(tasks), getSupervisorPolicy(s)?.controller_role ?? s.requireActor()).map((e) => [String(e.entity_id), Number(e.id)]));
+    return new Set(tasks.filter((id) => of(id).filter((r) => Number(r.id) > (changed.get(id) ?? 0)).length >= 2));
+  }).has(task);
 }
 
 /** Why a ready task is left alone, whatever places are free. */
