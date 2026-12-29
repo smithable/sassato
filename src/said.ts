@@ -88,6 +88,7 @@ function spool(db: string, message: Message | Reply): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(join(dir, `${file}.tmp`), JSON.stringify(message), { mode: 0o600, flush: true });
   renameSync(join(dir, `${file}.tmp`), join(dir, file));
+  if (!existsSync(db)) log(db, 'kept in the spool: there is no database');
 }
 
 /** Moves one spooled message or reply into the database, or removes it when it is not to be kept. A file that cannot
@@ -126,7 +127,7 @@ function store(db: string, file: string, key: string): void {
 /** Oldest first. A busy database ends the round, so a call never waits for one message after another. */
 function drain(db: string): void {
   const dir = spoolDir(db), started = Date.now();
-  if (!existsSync(db)) { log(db, 'kept in the spool: there is no database'); return; }
+  if (!existsSync(db)) return;
   for (const name of readdirSync(dir).filter((n) => n.endsWith('.json')).sort()) {
     if (Date.now() - started > DRAIN_MS) return;
     try { store(db, join(dir, name), name); } catch (error) {

@@ -166,6 +166,15 @@ test('without a database nothing is created but the spool, and the caller is not
   const r = spawnSync(process.execPath, [bin, '--db', db, 'said', '--as', 'human'], { encoding: 'utf8', input: 'x', env: { ...process.env, SASSATO_ROLE: 'b' } });
   assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
   assert.equal(existsSync(db), false);
+  const log = `${db}-said.log`, before = readFileSync(log, 'utf8');
+  assert.match(before, /kept in the spool: there is no database/);
+  for (let i = 0; i < 3; i++) {
+    const filtered = spawnSync(process.execPath, [bin, '--db', db, 'said', '--as', 'human', '--from-hook'],
+      { encoding: 'utf8', input: JSON.stringify({ prompt: '<system-reminder>filtered' }), env: { ...process.env, SASSATO_ROLE: 'b' } });
+    assert.deepEqual([filtered.status, filtered.stdout, filtered.stderr], [0, '', '']);
+  }
+  assert.equal(readFileSync(log, 'utf8'), before);
+  assert.equal(readdirSync(`${db}-said`).filter(name => name.endsWith('.json')).length, 1);
 });
 
 test('what was said shows in no other output, and the record cannot be changed', (t) => {
