@@ -46,7 +46,6 @@ import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launc
 import { effortRound } from './supervisor-effort.js';
 import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, startedElsewhere, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
-import { heavyTask } from './task-room.js';
 import { assertBySetting, waitsForRoom, workersRound } from './supervisor-workers.js';
 import { finishBySetting, workersAfter, workersBefore } from './workers.js';
 import { nudgeChain, nudgePace, underWorkers, workspaceSettings } from './workspace-settings.js';
@@ -552,12 +551,6 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
         check(!holdActive(s) && !installTransition(s, now), 'An install interrupted first-start admission', 4);
         verifyReservations(s, role, asked, io, confirmed);
         check(openStart(s, role)?.id === asked.id, 'The request was cancelled or refused while the start was made', 4);
-        // A heavy request can lose its place while the final idle checks are in flight.
-        if (byFinish(asked) && !asked.read && heavyTask(s.task(asked.task))) {
-          check(!tooOld(asked, now), TOO_OLD, 4);
-          const full = waitsForRoom(s, asked, io.room);
-          check(!full, `no room: ${full}`, 4);
-        }
         assertFinishStart(s, role, asked);
         assertBySetting(s, role, asked); assertStays(s, asked);
         assertRunsOn(s, role, asked);
