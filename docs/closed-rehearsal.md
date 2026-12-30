@@ -13,8 +13,8 @@ It needs Linux with unprivileged user namespaces, and `npm ci --ignore-scripts` 
 limit, 600 by default. The exit is 0 when all went as the steps expect, 1 when not, 2 when it did not begin.
 
 Steps run only with the tool as `origin/main` has it: with a change of its own in this folder, committed or not, it refuses.
-The tool takes no script, program or setting from its caller, and gives other programs no function to call. `--check` works
-with an edited tool too, since it runs nothing.
+What runs is taken from that Git tree, not from the files beside it. The tool takes no script, program or setting from its
+caller, and gives other programs no function to call. `--check` works with a tool that is committed only, since it runs nothing.
 
 ## What closed means
 
@@ -71,7 +71,7 @@ export default async function steps(r) {
 
 `r.folder(name)` gives a worktree of an invented repository, `r.module(name)` a module of the candidate's build, `r.db` the
 database and `r.settings` the settings. A step that ends otherwise fails the run also when the steps catch it, and so do a
-check that gives `false`, a promise nobody waited for, and steps that ran nothing. Words that stay in a record (`--reason`, `--note`, `--body` and the like) must say
+check that gives `false`, a promise nobody waited for, something left running, and steps that ran nothing. Words that stay in a record (`--reason`, `--note`, `--body` and the like) must say
 that it is a rehearsal.
 
 `NEW_FOLDER` then holds `rehearsal.json` (commit, tree, build, both fingerprints, the conditions, the guard, every command

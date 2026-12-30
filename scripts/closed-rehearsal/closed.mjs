@@ -20,7 +20,8 @@ const mounts = () => lines('/proc/self/mountinfo').map((line) => {
 export function strange({ root, at, type, source, readonly }, mark) {
   if (type === 'tmpfs' && source === mark) {
     if (OWN.includes(at) && root === '/') return ['/', '/dev'].includes(at) && !readonly ? `${at} can be written` : undefined;
-    return root === '/opt/stand-in.mjs' && at.startsWith('/usr/') ? undefined : `${at} is an unknown part of the copy`;
+    if (root !== '/opt/stand-in.mjs' || !at.startsWith('/usr/')) return `${at} is an unknown part of the copy`;
+    return readonly ? undefined : `${at} can be written`;
   }
   if ((at === '/proc' && type === 'proc') || (at === '/dev/pts' && type === 'devpts')) return undefined;
   if (DEVICES.includes(at) && [at, at.slice(4)].includes(root)) return undefined;

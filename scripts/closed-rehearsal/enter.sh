@@ -5,6 +5,7 @@ set -euo pipefail
 export PATH=/usr/bin:/usr/sbin
 umask 022
 root=/mnt
+stand_in() { mount --bind /opt/stand-in.mjs "$1"; mount -o remount,bind,ro,nosuid,nodev "$1"; }
 mount --make-rprivate /
 mount -t tmpfs -o "size=$SIZE,mode=755,nosuid,nodev" "$MARK" "$root"
 cd "$root"
@@ -52,9 +53,9 @@ chmod 755 /opt/bin/node /opt/stand-in.mjs
 while read -r name; do
   ln -s ../stand-in.mjs "/opt/bin/$name"
   real=$(realpath -e "/usr/bin/$name" 2>/dev/null || true)
-  case "$real" in /usr/*) mount --bind /opt/stand-in.mjs "$real" ;; esac
+  case "$real" in /usr/*) stand_in "$real" ;; esac
 done < /opt/stand-ins.txt
-[ -L /usr/lib/git-core/git ] || mount --bind /opt/stand-in.mjs /usr/lib/git-core/git
+[ -L /usr/lib/git-core/git ] || stand_in /usr/lib/git-core/git
 printf '#!/bin/sh\nexec /opt/bin/node /rehearsal/candidate/node_modules/typescript/bin/tsc "$@"\n' > /opt/bin/tsc
 printf '#!/bin/sh\nexec /opt/bin/node /rehearsal/candidate/bin/sassato.js "$@"\n' > /opt/bin/sassato
 chmod 755 /opt/bin/tsc /opt/bin/sassato; ln -s sassato /opt/bin/sas

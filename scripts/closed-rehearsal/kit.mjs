@@ -19,7 +19,10 @@ export class Rehearsal {
     const done = spawnSync(program, args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
     return { exit: done.status, answer: (done.stdout + done.stderr).replaceAll('\r\n', '\n') };
   }
-  #step(as, argv, { exit = 0, wants = [], cwd } = {}) {
+  /** What does not hold stays in the report, so that steps which catch it do not pass. */
+  #holds(look) { try { return look(); } catch (error) { this.report.failures.push(String(error?.message ?? error).slice(0, 3000) || 'without a word'); throw error; } }
+  #step(as, argv, options) { return this.#holds(() => this.#command(as, argv, options)); }
+  #command(as, argv, { exit = 0, wants = [], cwd } = {}) {
     for (const [at, arg] of argv.entries()) if (WORDS.includes(arg)) assert.match(argv[at + 1] ?? '', /rehearsal/i, `${arg} must say that this is a rehearsal`);
     const command = ['sassato', ...argv, '--as', as], human = as === this.human;
     const done = this.#spawn(human ? typed(command.map(quote).join(' ')) : [command[0], command.slice(1)], human ? this.env : { ...this.env, SASSATO_ROLE: as }, cwd);
@@ -34,9 +37,11 @@ export class Rehearsal {
   asHuman(argv, options) { return this.#step(this.human, argv, options); }
   /** Something looked at between two commands: it throws or gives false when it does not hold, and is waited for by the steps, not here. */
   check(name, look) {
-    const seen = look();
-    assert.ok(typeof seen?.then !== 'function', `"${name}" gave a promise: await it first, then check`); assert.notEqual(seen, false, `"${name}" does not hold`);
-    this.report.steps.push({ check: name, seen: seen ?? 'holds' }); return seen;
+    return this.#holds(() => {
+      const seen = look();
+      assert.ok(typeof seen?.then !== 'function', `"${name}" gave a promise: await it first, then check`); assert.notEqual(seen, false, `"${name}" does not hold`);
+      this.report.steps.push({ check: name, seen: seen ?? 'holds' }); return seen;
+    });
   }
   /** What these steps leave out, for the reader. */
   uncovered(text) { this.report.uncovered.push(text); }

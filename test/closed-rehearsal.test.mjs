@@ -55,6 +55,7 @@ test('a copy is closed, and each condition broken on purpose stops it', closed, 
     ['a session\'s mark', [[ENTER, 'XDG_RUNTIME_DIR=/rehearsal/run \\', 'XDG_RUNTIME_DIR=/rehearsal/run SASSATO_ROLE=opus-1 \\']], /its environment is made from nothing \(SASSATO_ROLE\).*no session's marks are seen \(1: SASSATO_ROLE/],
     ['privileges', [[ENTER, 'setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- \\\n', '\\\n']], /it has no privilege \(new privileges; Cap/],
     ['a program that is no stand-in', [before(UNPACKED, 'rm /opt/bin/claude; printf \'#!/bin/sh\\n\' > /opt/bin/claude; chmod 755 /opt/bin/claude')], /every outside program is a stand-in \(claude\)/],
+    ['a stand-in that can be written', [[ENTER, 'mount --bind /opt/stand-in.mjs "$1"; mount -o remount,bind,ro,nosuid,nodev "$1"', 'mount --bind /opt/stand-in.mjs "$1"']], /\/usr\/\S+ can be written/],
     ['a git of its own beside the stand-in', [before(UNPACKED, 'umount /usr/bin/git')], /every outside program is a stand-in \(git\)/],
   ].map(([name, edits, why]) => t.test(name, async (t) => {
     const { exit, text } = await run(repository(t, typeof edits === 'function' ? edits(scratch(t)) : edits), ['--check', '--seconds', '60']);
@@ -146,11 +147,14 @@ export default async function steps(r) {
       assert.deepEqual(report.calls.map(({ name, args }) => [name, args.at(-1)]), [['gh', '1'], ['claude', '--version'], ['git', 'origin'], ['git', 'alias']]);
       assert.equal(report.uncovered.length, 2); assert.match(text, /not covered: the workspace's own setting up.*; a start by the service\nall as expected/);
     }),
-    fails('a step that ends otherwise, also when the steps go on', 'export default (r) => { try { r.asHuman([\'workspace\', \'set\', \'--speed\', \'no-speed\']); } catch { /* goes on */ } }', /ended otherwise than expected.*no-speed/),
+    fails('a step that ends otherwise, also when the steps go on', 'export default (r) => { try { r.asHuman([\'workspace\', \'set\', \'--speed\', \'no-speed\']); } catch { /* goes on */ } }', /no-speed/),
+    fails('words that are missing and a check that fails, both caught', 'export default (r) => { for (const act of [() => r.agent(\'lead\', [\'roles\'], { wants: [/no such words/] }), () => r.check(\'caught\', () => { throw new Error(\'not so\'); })]) try { act(); } catch { /* goes on */ } r.check(\'fine\', () => 1); }', /did not hold, and the steps went on:.*no such words.*not so/s),
     fails('a record that does not say rehearsal', 'export default (r) => { r.agent(\'lead\', [\'add\', \'A task\', \'--body\', \'Real words\']); }', /--body must say that this is a rehearsal/),
-    fails('a promise nobody waits for', 'export default (r) => { r.check(\'fine\', () => 1); (async () => { throw new Error(\'nobody waited\'); })(); }', /nobody waited/),
+    fails('a promise nobody waits for', 'export default (r) => { r.check(\'fine\', () => 1); new Promise((done, failed) => setTimeout(() => failed(new Error(\'nobody waited\')), 1500)); }', /nobody waited/),
     fails('a check that is false', 'export default (r) => { r.check(\'false\', () => false); }', /"false" does not hold/),
     fails('no step at all', 'export default () => {};', /the steps ran nothing/),
+    fails('a wait for nothing', 'export default (r) => { r.check(\'fine\', () => 1); return new Promise(() => {}); }', /something that never comes/),
+    fails('calls that are a folder', 'import { mkdirSync } from \'node:fs\'; export default (r) => { r.check(\'fine\', () => 1); mkdirSync(\'/rehearsal/out/calls.jsonl\'); }', /calls cannot be read/),
     fails('calls that cannot be read', 'import { writeFileSync } from \'node:fs\'; export default (r) => { r.check(\'fine\', () => 1); writeFileSync(\'/rehearsal/out/calls.jsonl\', \'{"name"\'); }', /calls cannot be read/),
     t.test('a candidate whose guard is gone', async (t) => {
       const open = repository(t, [['src/cli.ts', 'if(!s.actor||own===s.actor) return;', 'if(!s.actor||own===s.actor||Number(1)) return;']]), { report } = await rehearse(t, open, given, 'export default () => {};');

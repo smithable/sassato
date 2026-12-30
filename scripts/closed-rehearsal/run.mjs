@@ -2,10 +2,10 @@
 //   node scripts/closed-rehearsal/run.mjs --commit SHA --steps FILE --out NEW_FOLDER [--seconds N]
 //   node scripts/closed-rehearsal/run.mjs --commit SHA --check          makes the copy, says whether it is closed, runs nothing
 // It is a tool for rehearsals and no part of the installed program. It changes nothing on the machine but NEW_FOLDER, and
-// gives no other program a way in: what the copy is made of is this folder, as it is on main.
+// gives no other program a way in: what the copy is made of is this folder as it is committed, and for steps as it is on main.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,11 +19,13 @@ const UNSHARE = ['--user', '--map-root-user', '--mount', '--pid', '--net', '--ip
 const PLACES = [homedir(), repository, process.env.SASSATO_DB, join(homedir(), '.local/share/sassato/sassato.db'), `/run/user/${process.getuid?.()}`, '/run/docker.sock', '/var/run/docker.sock',
   '/home', '/root', '/mnt', '/old', '/sys', '/var', '/run', '/etc/ssl', '/etc/ssh'].filter(Boolean);
 const stop = (message) => { throw new Error(message); }, sha = (data) => createHash('sha256').update(data).digest('hex');
-const git = (...args) => execFileSync('git', ['-C', repository, ...args], { maxBuffer: 256 * 1024 * 1024 }), line = (...args) => git(...args).toString().trim();
+/** Git on this checkout and on what a hash really names: no other repository from the environment, no replaced object. */
+const GIT = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_NO_REPLACE_OBJECTS: '1' };
+const git = (...args) => execFileSync('git', ['-C', repository, ...args], { env: GIT, maxBuffer: 256 * 1024 * 1024 }), line = (...args) => git(...args).toString().trim();
 const tar = (...args) => execFileSync('tar', ['-cf', '-', ...args], { maxBuffer: 256 * 1024 * 1024 });
 
-/** What the copy is made of, in memory: nothing of it is ever a file of the machine. A look alone needs no source. */
-function parts(plan, steps) {
+/** What the copy is made of, in memory: nothing of it is ever a file of the machine. `tool` is the hash of this folder's tree, so what was looked at is what runs. A look alone needs no source. */
+function parts(tool, plan, steps) {
   const modules = join(repository, 'node_modules'), mine = join(modules, '.package-lock.json');
   if (line('ls-tree', plan.commit, 'node_modules')) stop('the commit holds a node_modules of its own');
   const lock = JSON.parse(git('show', `${plan.commit}:package-lock.json`)).packages, installed = existsSync(mine) ? JSON.parse(readFileSync(mine, 'utf8')).packages : {};
@@ -32,14 +34,14 @@ function parts(plan, steps) {
     if (!lock[key]?.integrity || lock[key].integrity !== installed[key]?.integrity) stop(`${name} in ${modules} is not the one the commit locks: run npm ci --ignore-scripts there at that commit`);
   }
   return [git('archive', '--format=tar', plan.commit, ...(plan.check ? ['package.json'] : [])), tar('-C', modules, ...(plan.check ? TOOLS.slice(-1) : TOOLS)),
-    tar('-C', here, ...readdirSync(here).filter((name) => !['run.mjs', 'enter.sh'].includes(name))), JSON.stringify(plan), steps];
+    git('archive', '--format=tar', tool), JSON.stringify(plan), steps];
 }
 /** Makes one closed copy and gives what it wrote down. */
-async function closedCopy({ commit, settings, steps = '', seconds, check = false }) {
+async function closedCopy({ tool, commit, settings, steps = '', seconds, check = false }) {
   const mark = `rehearsal-${randomUUID()}`, plan = { commit, tree: line('rev-parse', `${commit}^{tree}`), mark, seconds, check, settings, places: PLACES,
     namespaces: Object.fromEntries(NAMESPACES.map((name) => [name, readlinkSync(`/proc/self/ns/${name}`)])), devices: Object.fromEntries(['/proc', '/dev/pts'].map((path) => [path, statSync(path).dev])) };
-  const inputs = parts(plan, steps), node = openSync(realpathSync(process.execPath), 'r');
-  const child = spawn('/usr/bin/unshare', [...UNSHARE, '/usr/bin/bash', '--noprofile', '--norc', '-c', readFileSync(join(here, 'enter.sh'), 'utf8')],
+  const inputs = parts(tool, plan, steps), node = openSync(realpathSync(process.execPath), 'r');
+  const child = spawn('/usr/bin/unshare', [...UNSHARE, '/usr/bin/bash', '--noprofile', '--norc', '-c', git('cat-file', 'blob', `${tool}:enter.sh`).toString()],
     { detached: true, cwd: '/', env: { MARK: mark, SIZE: '1500m' }, stdio: ['pipe', 'pipe', 'pipe', ...inputs.map(() => 'pipe'), node] });
   closeSync(node);
   // A copy that ends early closes its inputs; why it ended is in its log.
@@ -61,20 +63,20 @@ async function main() {
   const seconds = Number(values.seconds), { commit, check } = values;
   if (!/^[0-9a-f]{40}$/.test(commit ?? '') || line('cat-file', '-t', commit) !== 'commit') stop('--commit takes the whole hash of a commit');
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) stop('--seconds takes 1 to 3600');
+  const folder = 'scripts/closed-rehearsal', tool = line('rev-parse', '--verify', `HEAD:${folder}`);
   if (check) {
-    const { report, log } = await closedCopy({ commit, seconds, check });
+    const { report, log } = await closedCopy({ tool, commit, seconds, check });
     console.log(report.failed ? `FAILED: ${report.failed}\n${log}` : `closed:\n- ${report.closed.join('\n- ')}`); process.exitCode = report.failed ? 1 : 0; return;
   }
   if (!values.steps || !values.out) stop('--steps FILE and --out NEW_FOLDER, or --check');
-  const out = resolve(values.out), steps = readFileSync(values.steps), folder = 'scripts/closed-rehearsal';
+  const out = resolve(values.out), steps = readFileSync(values.steps);
   if (existsSync(out)) stop(`${out} is there already: a rehearsal never writes over an earlier one`);
   if (steps.length > 256 * 1024 || steps.includes(0)) stop('the steps are one text file of at most 256 kB');
   // The human's steps run only in the copy that was read: this folder as main has it, with no change of its own.
-  const tool = line('rev-parse', `HEAD:${folder}`);
   if (line('status', '--porcelain', '--ignored', '--', folder) || tool !== line('rev-parse', '--verify', `origin/main:${folder}`)) stop(`${folder} here is not the one on origin/main: a rehearsal runs only with the tool that was read and merged`);
-  const settings = readSettings(), live = settings.configurationFingerprint, { exit, report, log } = await closedCopy({ commit, settings, steps, seconds });
+  const settings = readSettings(), live = settings.configurationFingerprint, { exit, report, log } = await closedCopy({ tool, commit, settings, steps, seconds });
   Object.assign(report, { liveFingerprint: live, stepsSha256: sha(steps), tool, exit });
-  try { if (readSettings().configurationFingerprint !== live) report.failed ??= 'the workspace\'s settings changed during the rehearsal: run it again'; } catch (error) { report.failed ??= `the workspace's settings could not be read again: ${error.message}`; }
+  try { if (JSON.stringify(readSettings()) !== JSON.stringify(settings)) report.failed ??= 'the workspace\'s settings changed during the rehearsal: run it again'; } catch (error) { report.failed ??= `the workspace's settings could not be read again: ${error.message}`; }
   mkdirSync(out, { recursive: true });
   for (const [name, data] of [['rehearsal.json', `${JSON.stringify(report, null, 1)}\n`], ['rehearsal.log', log], ['steps.mjs', steps]]) writeFileSync(join(out, name), data, { flag: 'wx' });
   console.log([`commit ${report.commit} tree ${report.tree} build ${report.build}`, `settings ${live}, in the copy ${report.configurationFingerprint}`,
