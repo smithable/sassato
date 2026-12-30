@@ -514,18 +514,21 @@ function workerKinds(s: Store, task: Row): Who[] {
   return [...seen.values()];
 }
 
+/** T4554: what a take of the row by the role finds. A take is refused for more than the placement rules, by the same questions here as there; it asks them again when it writes. */
+export function takeFindings(s: Store, row: Row, role: string): Finding[] {
+  const claim: Finding[] = [];
+  let taken = row;
+  try { taken = { ...row, ...assertTakes(s, row, role).patch }; }
+  catch (error) { if (!(error instanceof AppError)) throw error; claim.push({ level: 'refuse', rule: 'claim', text: error.message }); }
+  return [...claim, ...placementCheck(s, { act: 'take', role, task: taken })];
+}
+
 /** `placement check T1 ROLE [--act]`: the findings for a role on a task as it is now (a read act counts the role's own work). Writes nothing. */
 export function checkCommand(s: Store, task: string, role: string, act: string = 'route'): Row {
   check((ACTS as readonly string[]).includes(act), `--act takes ${ACTS.join(', ')}`, 2);
   return s.snapshot(() => {
-    let row = s.task(task); s.role(role);
-    // T4554: a take is refused for more than the placement rules, by the same questions here as there; the take asks them again when it writes.
-    const claim: Finding[] = [];
-    if (act === 'take') {
-      try { row = { ...row, ...assertTakes(s, row, role).patch }; }
-      catch (error) { if (!(error instanceof AppError)) throw error; claim.push({ level: 'refuse', rule: 'claim', text: error.message }); }
-    }
-    const findings = [...claim, ...placementCheck(s, { act: act as Act, role, task: row })];
+    const row = s.task(task); s.role(role);
+    const findings = act === 'take' ? takeFindings(s, row, role) : placementCheck(s, { act: act as Act, role, task: row });
     return { task, role, act, refused: findings.some(f => f.level === 'refuse'), findings };
   });
 }
