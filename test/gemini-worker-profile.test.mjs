@@ -1136,15 +1136,33 @@ test('what a killed launcher left is settled by the next launch, once its worker
   assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/, 'so does a worker that outlived its launcher');
   assert.equal(f.s.task(task).status, 'doing');
   process.kill(pid, 'SIGKILL'); await closed; await gone(pid);
+  // Somebody edits the task, and the grant ends before anything is launched again: a new grant finds what the old one left.
+  updateTask(f.s, task, { version: f.s.task(task).version, body: 'More words' }); revokeStandingGrant(f.s, f.grant);
+  const by = previewStandingGrant(f.s, f.spec()).grant; issueStandingGrant(f.s, by);
   // This launch settles it. It starts nothing yet: a launch lock left in the same boot is a human's to clear, as ever; a restart clears it.
-  assert.match(f.start(task).stderr, /a human clears it with launch-unlock/);
+  assert.match(f.start(task, {}, { by }).stderr, /a human clears it with launch-unlock/);
   assert.deepEqual(f.uses(), ['failed']); assert.equal(f.s.task(task).status, 'open'); assert.equal(f.s.task(task).owner, null); assert.equal(f.s.task(task).for_role, f.role);
   assert.deepEqual(f.onTask(task).map(use => [use.outcome, use.interrupted]), [['started', undefined], ['failed', true]]);
   assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
   assert.equal(f.s.get('SELECT count(*) n FROM sessions WHERE ended_at IS NULL').n, 0);
   assert.deepEqual(unlockLaunch(f.s, [f.role]).unlocked, [f.role]);
-  const again = f.start(task, {}, { run: spawn }), ended = once(again, 'close');
-  await f.started(task); revokeStandingGrant(f.s, f.grant); await ended; assert.deepEqual(f.uses(), ['failed', 'failed']);
+  const again = f.start(task, {}, { run: spawn, by }), ended = once(again, 'close');
+  await f.started(task); revokeStandingGrant(f.s, by); await ended; assert.deepEqual(showStandingGrant(f.s, by).uses.map(use => use.outcome), ['failed']);
+});
+
+test('what an interrupted job left is told from a later one of the same task (T7055)', linux, async t => {
+  const f = standingBuild(t, 'setInterval(() => {}, 1000);'), task = f.job(), child = f.start(task, {}, { run: spawn }), closed = once(child, 'close');
+  await f.started(task);
+  const pid = f.s.get('SELECT pid FROM sessions WHERE role=?', f.role).pid; child.kill('SIGKILL'); process.kill(pid, 'SIGKILL'); await closed;
+  for (let n = 0; processIdentity(pid) || processIdentity(child.pid); n++) { assert.ok(n < 100); await delay(50); }
+  // The first binding was settled by hand and the task taken again, with a binding of its own.
+  const first = f.s.get('SELECT * FROM checkout_bindings WHERE released_at IS NULL');
+  f.s.run('UPDATE checkout_bindings SET released_at=? WHERE id=?', new Date().toISOString(), first.id);
+  f.s.run('INSERT INTO checkout_bindings SELECT ?,workspace_id,task_id,role,checkout_id,working_dir,cwd_device,cwd_inode,session_row_id,provider,provider_session_id,mode,created_at,NULL FROM checkout_bindings WHERE id=?', 'later', first.id);
+  f.s.event('task', task, 'taken', { after: { owner: f.role, status: 'doing' } });
+  assert.notEqual(f.start(f.job()).status, 0);
+  assert.deepEqual(f.uses(), ['failed']); assert.equal(f.s.task(task).status, 'doing');
+  assert.equal(f.s.get("SELECT released_at FROM checkout_bindings WHERE id='later'").released_at, null);
 });
 
 test('a standing grant covers no other setup, guard, lifetime or caller (T7055)', linux, async t => {
@@ -1178,6 +1196,8 @@ test('no standing grant covers building sassato or a repository without a name o
     f.git('remote', 'set-url', 'origin', url);
     assert.throws(() => previewStandingGrant(f.s, f.spec()), message); assert.match(f.start(task).stderr, message);
   }
+  f.git('remote', 'set-url', 'origin', 'https://github.com/example/another.git');
+  assert.match(f.start(task).stderr, /origin is no longer example\/fixture/);
   f.git('remote', 'set-url', 'origin', 'https://github.com/example/fixture.git');
   writeFileSync(join(f.worktree, 'package.json'), '{"name":"sassato"}'); f.git('add', 'package.json');
   f.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Named');
@@ -1246,6 +1266,7 @@ test('a running building job ends when its grant, its relay or its task no longe
     stop(f, task);
     const [exit] = await closed; assert.equal(exit, 4);
     assert.deepEqual(f.uses(), ['failed']); assert.deepEqual(f.onTask(task).map(use => use.outcome), ['started', 'failed']);
+    assert.equal(f.s.task(task).status, 'open', 'an edit meanwhile does not keep the task claimed'); assert.equal(f.s.task(task).owner, null);
     assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
   });
 });

@@ -441,29 +441,38 @@ export function reconcileStandingUse(s: Store, value: string, useRef: string, ou
 }
 
 /**
- * What a building job left when its launcher and its worker are both certainly gone, as after a restart of the machine: its folder
- * is released, its task given back and the use closed as failed, on the grant and on that task. It pushed nothing (T7055).
+ * What this role's building jobs left when launcher and worker are both certainly gone, as after a restart of the machine: the folder
+ * is released, the task given back and the use closed as failed, on its grant and on that task. They pushed nothing. A use of an
+ * older grant counts too, since that one may have ended meanwhile (T7055).
  */
-function settleInterruptedBuild(s: Store, row: Row): void {
-  const use = s.get('SELECT id,action_index,request_digest,pid,process_identity FROM standing_grant_uses WHERE grant_id=? AND finished_at IS NULL', row.id);
-  const action = use && (JSON.parse(row.scope) as Scope).actions[use.action_index];
-  if (!use || action?.kind !== 'gemini-build' || !positivelyGone(use.pid, use.process_identity) || !sessionsGone(s, action.role)) return;
-  const consumed = s.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='gemini-worker' AND entity_id=? AND action='consumed'`, s.ws, use.request_digest);
-  if (consumed) {
-    const { task, claim_version } = JSON.parse(consumed.detail) as { task: string; claim_version: number }, actor = s.actor;
-    const binding = s.get('SELECT session_row_id FROM checkout_bindings WHERE workspace_id=? AND role=? AND task_id=? AND released_at IS NULL', s.ws, action.role, id(task, 'T'));
-    if (binding) {
-      s.actor = action.role;
-      try {
-        const session = currentBinding(s, task).provider_session_id;
-        if (!s.get('SELECT ended_at FROM sessions WHERE id=?', binding.session_row_id)?.ended_at) endSession(s, session);
-        releaseCheckout(s);
-      } finally { s.actor = actor; }
+function settleInterruptedBuilds(s: Store, role: string): void {
+  if (!sessionsGone(s, role)) return;
+  for (const use of s.all(`SELECT u.id,u.grant_id,u.action_index,u.request_digest,u.pid,u.process_identity,g.scope FROM standing_grant_uses u
+    JOIN standing_grants g ON g.id=u.grant_id WHERE g.workspace_id=? AND u.finished_at IS NULL ORDER BY u.id`, s.ws)) {
+    const action = (JSON.parse(use.scope) as Scope).actions[use.action_index];
+    if (action?.kind !== 'gemini-build' || action.role !== role || !positivelyGone(use.pid, use.process_identity)) continue;
+    // Both are written by the launch itself under its profile's digest, which is used once: they are this use's and no later one's.
+    const written = (what: string) => s.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='gemini-worker' AND entity_id=? AND action=?`, s.ws, use.request_digest, what)?.detail;
+    const consumed = written('consumed'), bound = written('bound');
+    if (consumed) {
+      const { task, claim_version } = JSON.parse(consumed) as { task: string; claim_version: number };
+      if (bound) releaseInterruptedBinding(s, role, task, JSON.parse(bound).binding);
+      releaseInterruptedClaim(s, task, role, claim_version);
+      s.event('task', task, 'gemini-build', { grant: `G${use.grant_id}`, use: `GU${use.id}`, profile_digest: use.request_digest, outcome: 'failed', interrupted: true });
     }
-    releaseInterruptedClaim(s, task, action.role, claim_version);
-    s.event('task', task, 'gemini-build', { grant: `G${row.id}`, use: `GU${use.id}`, profile_digest: use.request_digest, outcome: 'failed', interrupted: true });
+    finish(s, grantRow(s, `G${use.grant_id}`), use.id, 'failed', true);
   }
-  finish(s, row, use.id, 'failed', true);
+}
+function releaseInterruptedBinding(s: Store, role: string, task: string, binding: string): void {
+  if (!s.get('SELECT 1 FROM checkout_bindings WHERE id=? AND released_at IS NULL', binding)) return;
+  const actor = s.actor;
+  s.actor = role;
+  try {
+    const current = currentBinding(s, task);
+    check(current.id === binding, 'The interrupted job no longer holds its folder', 4);
+    if (!s.get('SELECT ended_at FROM sessions WHERE id=?', current.session_row_id)?.ended_at) endSession(s, current.provider_session_id);
+    releaseCheckout(s);
+  } finally { s.actor = actor; }
 }
 
 export interface BuildUse { begin(): void; check(): void; end(outcome: 'succeeded' | 'failed'): void; begun(): boolean }
@@ -476,10 +485,10 @@ export function admitBuild(s: Store, grant: string, profile: Readonly<WorkerProf
   let use: number | undefined;
   // The record decides: a start or an end whose transaction was taken back did not happen.
   const open = () => use !== undefined && !!s.get('SELECT 1 FROM standing_grant_uses WHERE id=? AND request_digest=? AND finished_at IS NULL', use, digest);
-  const { row } = s.snapshot(() => admit(s, grant, action));
-  buildOrigin(s, profile);
+  const { row, index } = s.snapshot(() => admit(s, grant, action)), approved = (JSON.parse(row.scope) as Scope).actions[index] as BuildAction;
+  check(buildOrigin(s, profile) === approved.origin, `The repository's origin is no longer ${approved.origin}, which the grant names`, 4);
   s.relayApproval = { workspace: s.ws, human: row.human, relay: row.relay, entry: row.source_entry, words: '' };
-  s.tx(() => { admit(s, grant, action); settleInterruptedBuild(s, row); });
+  s.tx(() => { admit(s, grant, action); settleInterruptedBuilds(s, profile.role); });
   s.snapshot(() => checkStandingGrant(s, grant, action));
   const onTask = (outcome: string) => s.event('task', profile.task, 'gemini-build', { grant, use: `GU${use}`, profile_digest: digest, model: profile.model, outcome });
   return {

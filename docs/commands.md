@@ -1181,8 +1181,8 @@ end date:
   profile's commit.
 - One job runs at a time. Each is written on its task (`gemini-build`: grant, use, profile, model, outcome) and on the grant. A
   failed job gives the task back, and the next try needs a new profile and no new word. When launcher and worker are both
-  certainly gone, as after a restart of the machine, the next launch releases the folder, gives that task back and closes the use
-  as failed. If it is for the same task it then stops, since the task has a new version: make its profile again. A launcher that
+  certainly gone, as after a restart of the machine, the next launch of that role on a grant, this one or a newer, releases the
+  folder, gives that task back and closes the use as failed. If it is for the same task it then stops, since the task has a new version: make its profile again. A launcher that
   died without a restart also leaves its launch lock, which is a human's to clear (`launch-unlock`).
 - A STOP of the human, the relay or the worker, revoking the grant or its end date ends a running job. `expiresAt` is required.
 
