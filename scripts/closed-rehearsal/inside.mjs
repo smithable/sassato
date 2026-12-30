@@ -3,17 +3,16 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setImmediate, setTimeout as wait } from 'node:timers/promises';
 import { inspect } from 'node:util';
-import { endOthers, ENVIRONMENT, mustBeClosed } from './closed.mjs';
+import { endOthers, ENVIRONMENT, mustBeClosed, others } from './closed.mjs';
 import { Rehearsal, words } from './kit.mjs';
 
 const plan = JSON.parse(readFileSync('/opt/plan.json', 'utf8')), candidate = '/rehearsal/candidate';
 const report = { rehearsal: true, commit: plan.commit, tree: plan.tree, closed: [], build: null, configurationFingerprint: null, guard: [], steps: [], failures: [], calls: [], uncovered: [], failed: 'the run was cut off before its end' };
 const OUT = '/rehearsal/out', CALLS = `${OUT}/calls.jsonl`, fail = (error, what = '') => { why ??= `${what}${words(error)}`.slice(0, 8000) || 'a failure without a word'; };
 // The report says failed from its first word on; only the last lines of finish() make it passed, when nothing was found against it.
-let ended = false, ending = false, why = null, before, limit;
-/** The worker threads that run: a thread is no process, so no look at the processes shows it and no signal ends it. */
+let ended = false, behind = false, why = null, before;
+/** The worker threads the steps left: a thread is no process, so no look at the processes shows it and no signal ends it. */
 const workers = new Set();
 process.on('worker', (worker) => { workers.add(worker); worker.once('exit', () => workers.delete(worker)); });
 /** Puts the report in place whole, whatever the steps left there. It is kept after every step, so a run that is cut off still shows how far it came. */
@@ -31,38 +30,37 @@ function calls() {
     raw = readFileSync(CALLS, 'utf8'); report.calls = raw.split('\n').filter(Boolean).map((line) => JSON.parse(line));
   } catch (error) { report.calls = [{ unread: raw.slice(0, 100_000) }]; fail(error, 'the stand-ins\' calls cannot be read: '); }
 }
-/** What runs beside this process now. One that has ended counts until its parent, this process or the first, has cleared it away: closed.mjs counts it too. */
-const others = () => [...readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && !['1', String(process.pid)].includes(pid))
-  .flatMap((pid) => { try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return [stat.slice(0, stat.lastIndexOf(')') + 1)]; } catch { return []; } }), ...[...workers].map((worker) => `worker thread ${worker.threadId}`)];
-/** What still runs after ten seconds to end. One look can miss a process that starts another and ends, so only two empty ones in a row count. */
-async function running() {
+/** What still runs beside this process, after a moment to end. One look can miss a process that starts another and ends, so only two empty ones in a row count. */
+function running() {
   for (let turn = 0, empty = 0; ; turn++) {
     const left = others(); empty = left.length ? 0 : empty + 1;
-    if (empty === 2 || (left.length && turn >= 100)) return left;
-    await wait(100);
+    if (empty === 2 || (left.length && turn >= 50)) return left;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
 }
-/** The end, once: who is left running is named; when nobody is, all others are ended and the candidate is compared; then what was found is read and written. */
-async function finish(error) {
+/**
+ * The end, once, and in one go: nothing of the steps may run between what is found here and the report, so it waits for nothing
+ * that would give them a turn. Who is left running is named; when nobody is, all others are ended and the candidate is compared.
+ */
+function finish(error) {
   if (error !== undefined) fail(error);
-  if (ending) return;
-  ending = true; clearTimeout(limit);
-  const left = await running(); if (left.length) fail(`the steps left something running: ${left.join(', ')}`);
+  // What the steps wait to do as the process exits is done now, before anything is looked at, and not after the report.
+  try { process.emit('exit', Number(process.exitCode ?? 0)); } catch (error) { fail(error); }
+  process.removeAllListeners('exit');
+  if (Number(process.exitCode ?? 0) !== 0) fail(`the steps set the exit code ${process.exitCode}`);
+  const left = [...running(), ...[...workers].map(() => 'a worker thread')]; if (left.length) fail(`the steps left something running: ${left.join(', ')}`);
   else if (before) try {
     // What the candidate wrote in the copy's own home (a cache) is no longer needed; the copy must be as it began.
     for (const name of readdirSync(ENVIRONMENT.HOME)) rmSync(join(ENVIRONMENT.HOME, name), { recursive: true, force: true });
     endOthers(plan, before, () => process.kill(-1, 'SIGKILL'));
-    const still = await running(); if (still.length) fail(`what the steps left running cannot be ended: ${still.join(', ')}`);
+    const still = running(); if (still.length) fail(`what the steps left running cannot be ended: ${still.join(', ')}`);
     if (files(candidate).digest('hex') !== before) fail('the steps changed the candidate itself');
   } catch (error) { fail(error, 'the candidate could not be compared at the end: '); }
-  if (Number(process.exitCode ?? 0) !== 0) fail(`the steps set the exit code ${process.exitCode}`);
   calls();
   if (report.failures.length) fail(`did not hold, and the steps went on: ${report.failures.map((each) => `${each.did}: ${each.why}`).join('; ')}`);
   report.failed = why; write(report);
   process.exit(why === null ? 0 : 1);
 }
-/** The end, begun from anywhere. When the end itself fails, the report still says what it said before: not passed. */
-const finishes = (error) => { finish(error).catch((error) => { console.error(error); process.exit(1); }); };
 /** Every file of a tree is there as Git has it. */
 function whole(folder, entries) {
   for (const { path, mode, type, hash } of entries) {
@@ -71,13 +69,13 @@ function whole(folder, entries) {
     if (!data || createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex') !== hash) throw new Error(`${path} in the copy is not the one Git has`);
   }
 }
-process.on('unhandledRejection', (error) => finishes(error ?? new Error('a promise of the steps failed')));
-process.on('uncaughtException', (error) => finishes(error ?? new Error('the steps failed')));
+process.on('unhandledRejection', (error) => finish(error ?? new Error('a promise of the steps failed')));
+process.on('uncaughtException', (error) => finish(error ?? new Error('the steps failed')));
 // The run is over when nothing is left to wait for, so a promise nobody waited for has its say first, and so has a listener of
-// the steps' own: this one goes behind it and waits for one more turn.
+// the steps' own: this one goes behind it, once, and waits for one more turn.
 const over = () => {
-  if (process.listeners('beforeExit').at(-1) === over) return finishes(ended ? undefined : new Error('the steps wait for something that never comes'));
-  process.off('beforeExit', over); process.on('beforeExit', over); setImmediate();
+  if (behind || process.listeners('beforeExit').at(-1) === over) return finish(ended ? undefined : new Error('the steps wait for something that never comes'));
+  behind = true; process.off('beforeExit', over); process.on('beforeExit', over); setImmediate(() => {});
 };
 process.on('beforeExit', over);
 /** One hash over every file of the candidate, so that steps which change it are seen. */
@@ -109,5 +107,5 @@ try {
     if (report.steps.length === own) throw new Error('the steps ran nothing');
   }
   ended = true;
-  limit = setTimeout(() => finishes(new Error('the steps still wait for something after 30 seconds')), 30_000).unref();
-} catch (error) { finishes(error ?? new Error('the steps failed without a word')); }
+  setTimeout(() => finish(new Error('the steps still wait for something after 30 seconds')), 30_000).unref();
+} catch (error) { finish(error ?? new Error('the steps failed without a word')); }

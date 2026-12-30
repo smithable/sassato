@@ -29,6 +29,10 @@ export function strange({ root, at, type, source, readonly }, mark) {
   return readonly ? undefined : `${at} can be written`;
 }
 const processes = () => readdirSync('/proc').filter((name) => /^\d+$/.test(name));
+/** It has ended, to its last thread, and only waits for its parent to clear it away: it does nothing any more. */
+const dead = (pid) => { try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2)[0] === 'Z' && readdirSync(`/proc/${pid}/task`).length < 2; } catch { return !existsSync(`/proc/${pid}`); } };
+/** What runs beside the first process and this one, each with its name. */
+export const others = () => processes().filter((pid) => !['1', String(process.pid)].includes(pid) && !dead(pid)).map((pid) => `${pid} (${text(`/proc/${pid}/comm`).trim()})`);
 /** A session's marks in the environment of any process that can be read, whoever started it. */
 const marks = () => processes().flatMap((pid) => text(`/proc/${pid}/environ`).split('\0')
   .filter((entry) => /^(?:SASSATO_|CLAUDE|CODEX_|ANTHROPIC_|OPENAI_|GEMINI_)/.test(entry)).map((entry) => `${pid}: ${entry.split('=')[0]}`));
@@ -55,7 +59,7 @@ export function conditions(plan) {
       .concat(readdirSync('/dev/pts').filter((name) => name !== 'ptmx').map((name) => `/dev/pts/${name}`))],
     ['nothing else runs in it', [
       ...(init === 'python3\0-I\0/opt/init.py\0' ? [] : [`process 1 is ${init.replaceAll('\0', ' ')}`]),
-      ...processes().filter((pid) => !['1', String(process.pid)].includes(pid)).map((pid) => `process ${pid} (${text(`/proc/${pid}/comm`).trim()})`)]],
+      ...others().map((each) => `process ${each}`)]],
     ['only the system\'s programs are mounted, read-only', own.map((mount) => strange(mount, plan.mark)).filter(Boolean)],
     ['the throwaway folders are its own', ['/rehearsal', '/tmp'].filter((at) => own.filter((mount) => mount.at === at).map((mount) => mount.type + mount.source).join() !== `tmpfs${plan.mark}`)],
     ['no real place of the machine is seen', plan.places.filter(existsSync)],
