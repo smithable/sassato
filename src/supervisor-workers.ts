@@ -16,12 +16,13 @@ import { allBound, allOnOffer, lastRetired, noRoomNow, once, readOnce, startAske
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, tellReaders } from './supervisor-reads.js';
 import { blockedRole } from './supervisor-successor.js';
+import { idleBlocker } from './supervisor-idle.js';
 import { askStart, START, type Asked } from './supervisor-start.js';
 import { startEffort } from './task-effort.js';
 import { taskLevels } from './task-levels.js';
 import { allHandedOff, change } from './tasks.js';
 import { countOf, label, nameFits, placesOf, same, unfit, wouldDecide, type Model, type Would } from './workers.js';
-import { MAX_WORKERS, workspaceSettings } from './workspace-settings.js';
+import { MAX_WORKERS, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: number; /** the supervisor has blocked the role, or has it in recovery */ blocked: (role: string) => boolean }
 
@@ -102,6 +103,20 @@ function start(s: Store, x: Would): Row {
   return { task: x.id, role, model: label(x.start!), request };
 }
 
+/** Why each name was kept when this log last said it, by its generation. */
+const keptBy = new WeakMap<object, Map<string, string>>();
+/** T6822: why a running worker under the setting is not asked to finish, said when the reason changes and not each round. */
+function sayKept(s: Store, log: WorkersIo['log']): void {
+  const before = keptBy.get(log), now = new Map<string, string>();
+  for (const w of s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running' ORDER BY role", s.ws)) {
+    const reason = underWorkers(s, w.role) ? idleBlocker(s, w) : undefined, key = `${w.id}/${w.generation}`;
+    if (!reason) continue;
+    now.set(key, reason);
+    if (before?.get(key) !== reason) log({ event: 'workers', acted: false, kept: w.role, generation: w.generation, reason });
+  }
+  keptBy.set(log, now);
+}
+
 /** One round of the setting, the reads asked for first and then the ready tasks: each start is decided and asked for in one transaction, so a place is never given twice. */
 export function workersRound(s: Store, io: WorkersIo): Row[] {
   const asked: Row[] = [], now = io.now ?? Date.now();
@@ -133,6 +148,7 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
       io.log({ event: 'workers', step: 'stand-down', task: at, reason: String((error as Error).message ?? error).slice(0, 500) });
     }
   }
+  sayKept(s, io.log);
   return asked;
 }
 

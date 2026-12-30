@@ -704,7 +704,9 @@ stand before the setting as they do before the lists.
   the setting takes a task that names no role, the setting is asked again: above its number, on an entry for reviews only,
   or started for a read, it is refused; work that names it goes on. A worker is never asked while it holds work. A **parked task does not keep
   its generation**: the task stays the name's, and `ready`, the replacement's read and the check before the signal let it pass
-  for this finish only. A hand-over to a new generation, and every name outside the setting, keep the rule of T3664 and T3779.
+  for this finish only. The same holds for an **open task that cannot be started yet** (T6822): a task it depends on is not done, or its
+  not-before is still to come. A fresh worker is started for the name when it is ready, and not before. Why a running name is kept is in the
+  supervisor's log (`"event":"workers","kept":"opus-1"`), once each time the reason changes. A hand-over to a new generation, and every name outside the setting, keep the rule of T3664 and T3779.
 - **A requested read** comes before any task to do. It is a task in review at its latest submission with no verdict, asked of a
   name under the setting or of a kind that has one. The first entry in order that fits the name or the kind, that the review
   rules let read that author, and that has a free place starts it, entries for reviews only included.

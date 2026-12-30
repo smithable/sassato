@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -249,6 +250,11 @@ def separate_job(row, known):
         return False
 
 
+# An open task that cannot be started yet: WAITING_TASK_SQL of src/task-readiness.ts, with the time of now as its parameter (T6822).
+WAITING = """(tasks.status='open' AND (coalesce(tasks.not_before,'')>? OR EXISTS (SELECT 1 FROM dependencies d
+  JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=tasks.workspace_id AND d.task_id=tasks.id AND p.status!='done')))"""
+
+
 def signal_guards(fd):
     guards = json.loads(os.environ['SASSATO_ATTENDED_SIGNAL_GUARDS'])
     busy = subprocess.run([guards['node'], guards['busy_helper']], env={**os.environ, 'SASSATO_ATTENDED_BUSY_CHECKS': json.dumps(guards['busy_checks'])}, capture_output=True, text=True, check=False)
@@ -267,20 +273,22 @@ def signal_guards(fd):
         # and nothing the successor takes over (T3159, as the replacement read since T3136). A task held must still be
         # doing or in review and not human-only.
         held = lambda rows: [{'id': r['id'], 'status': r['status'], 'owner': r['owner']} for r in rows]
-        rows = [dict(zip(('id', 'status', 'owner', 'human_only'), row)) for row in connection.execute("SELECT id,status,owner,human_only FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", (guards['workspace'], guards['roles'][0]))]
-        # T4727: a finish asked of a name a human moved under the workers setting leaves its parked tasks to the name.
+        now = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        rows = [dict(zip(('id', 'status', 'owner', 'human_only', 'waiting'), row)) for row in connection.execute(f"SELECT id,status,owner,human_only,{WAITING} FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", (now, guards['workspace'], guards['roles'][0]))]
+        # T4727: a finish asked of a name a human moved under the workers setting leaves its parked tasks to the name, and
+        # those that cannot be started yet (T6822).
         role = guards['roles'][0]
         settings = connection.execute("SELECT detail FROM events WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated') ORDER BY id DESC LIMIT 1", (guards['workspace'],)).fetchone()
         lists = json.loads(settings[0]).get('settings', {}) if settings else {}
         moved = bool(guards.get('idle_shutdown')) and role in lists.get('workers_names', [])
         parked = 'blocked' if moved else ''
-        working = [r for r in rows if r['status'] != parked]
+        working = [r for r in rows if r['status'] != parked and not (moved and r['waiting'])]
         if held(rows) != held(guards['task_versions']) or any(r['status'] not in ('doing', 'review') or r['human_only'] for r in working):
             raise RuntimeError('Task ownership/status changed before signal')
         if guards.get('idle_shutdown'):
             if not moved and role not in lists.get('finish_roles', []):
                 raise RuntimeError('Idle shutdown permission removed before signal')
-            targeted = connection.execute("SELECT 1 FROM tasks WHERE workspace_id=? AND owner IS NULL AND for_role=? AND status NOT IN ('done','dropped',?) LIMIT 1", (guards['workspace'], role, parked)).fetchone()
+            targeted = connection.execute(f"SELECT 1 FROM tasks WHERE workspace_id=? AND owner IS NULL AND for_role=? AND status NOT IN ('done','dropped',?) AND NOT (? AND {WAITING}) LIMIT 1", (guards['workspace'], role, parked, moved, now)).fetchone()
             # T6609: mail sent after ready waits for the next generation; without a ready event all of it counts.
             mail = connection.execute("SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1", (guards['workspace'], role, guards.get('ready_event'))).fetchone()
             if working or targeted or mail or read_asked(connection, guards['workspace'], role, guards['reads']):
