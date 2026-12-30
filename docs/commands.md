@@ -163,9 +163,11 @@ Controller recovery uses the same proof before checking for jobs across workspac
 Its refusal identifies the job when a running job or unresolved leftover blocks recovery.
 
 `supervise ping ROLE` records a generation-bound nonce, at most once per 60 seconds
-for that role and generation, with a 120-second acknowledgment deadline. The
-outstanding nonce remains active until answered; later cadence requests cannot
-replace it and mask an overdue response. The
+for that role and generation. The two minutes to answer it in start when a
+`wake` (or `wake --pending`) has given it to the session, and that wake shows the
+deadline; until then it waits 15 minutes from the asking (T5985). A nonce whose
+deadline still runs is kept; past it, the next request makes a new one. An
+answer to an earlier nonce of the same generation answers the later ones too. The
 role's `wait` returns `supervisor-ping`, including its nonce and generation. After
 reading current state, the worker uses
 `supervise ack NONCE --generation N --as ROLE`. Acknowledgment does not consume mail

@@ -188,6 +188,7 @@ test('a turn longer than the deadline keeps the one queued wake: one alert, rece
 });
 // T3509. Replay the three observed deadline-to-ack intervals. A turn is
 // still working on wake A while the launcher queues the ping as wake B.
+// T5985: the session is given B five seconds before it answers, so all three are in time.
 for (const [scenario, lateBy] of [
   ['T3501', 10_000], ['T3659', 109_225], ['T3711', 264_935],
   ['qualifying write', 10_000], ['silence', null],
@@ -230,7 +231,7 @@ for (const [scenario, lateBy] of [
       assert.equal(round(start).verdict, 'nudge');
       const ping = monitor().ping;
       assert.equal(Date.parse(ping.requested_at), start);
-      assert.equal(Date.parse(ping.deadline), start + 120_000);
+      assert.equal(Date.parse(ping.deadline), start + pace, 'nobody has seen it');
       const event = worker.get("SELECT created_at FROM events WHERE entity='supervisor-ping' AND action='requested'");
       assert.equal(Date.parse(event.created_at), start + 9000);
       at(10_000);
@@ -245,7 +246,7 @@ for (const [scenario, lateBy] of [
       // Let the launcher observe the outstanding delivery while the prior
       // turn is busy. Poll scheduling uses real timers, elapsed time does not.
       await until(() => observed === Date.now());
-      assert.equal(monitor().state, 'overdue');
+      assert.equal(monitor().state, 'pending');
       assert.equal(look().ping, wrote ? 'none' : 'pending');
       assert.equal(round().verdict, wrote ? 'ok' : 'pending');
       assert.equal(monitor().ping.acknowledged_at, null);
@@ -282,8 +283,10 @@ for (const [scenario, lateBy] of [
         assert.equal(monitor().ping.acknowledged_at, null);
         at(120_000 + lateBy);
         const ack = acknowledgeSupervisorPing(worker, wake.result.nonce, wake.result.generation);
-        assert.equal(Date.parse(ack.acknowledged_at) - Date.parse(ping.deadline), lateBy);
-        assert.equal(monitor().state, 'late');
+        assert.equal(Date.parse(ack.acknowledged_at) - start, 120_000 + lateBy);
+        assert.equal(Date.parse(ack.deadline), start + 120_000 + lateBy - 5000 + 120_000);
+        assert.equal(wake.result.ping_deadline, ack.deadline);
+        assert.equal(monitor().state, 'acknowledged');
         assert.equal(look().ping, wrote ? 'none' : 'acknowledged');
         assert.equal(round().verdict, 'ok');
         assert.deepEqual(getNotificationProgress(worker), after);

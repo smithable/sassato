@@ -2,7 +2,7 @@ import { retryBusy } from './sqlite-busy.js';
 export { retryBusy } from './sqlite-busy.js';
 import { claimsFor, unclaimedNotice, kindMailGate } from './kind-mail.js';
 import { claimOffers } from './pending-wake.js';
-import { noticeBody } from './supervisor-notices.js';
+import { deliverPing, noticeBody, showPing } from './supervisor-notices.js';
 // sas wake (T977): one call per wake. It acknowledges the mail a role handled since the last wake, waits
 // like `wait`, then prints what the role needs to act without a second read (STOP, each digest entry with
 // its full text, mail still waiting for an acknowledgement), saves the notification cursor with the
@@ -231,7 +231,8 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
     throw error;
   }
   dropBeat(s, actor);
-  await retryBusy(() => s.tx(() => s.event('waiter', actor, 'ended', { reason: result.reason, cursor: result.cursor })));
+  const given = Date.now(); showPing(s, result, given);
+  await retryBusy(() => s.tx(() => { s.event('waiter', actor, 'ended', { reason: result.reason, cursor: result.cursor }); deliverPing(s, result, given); }));
   return formatWake(s,options,since,result,acknowledged,before.version,mergedWork(s,result));
 }
 

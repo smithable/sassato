@@ -1,5 +1,5 @@
 import { installWait } from './install-hold.js';
-import { currentPing } from './supervisor-notices.js';
+import { currentPing, pingOvertaken, PING_DEADLINE_MS, PING_UNSEEN_MS } from './supervisor-notices.js';
 import { randomUUID } from 'node:crypto';
 import type { Store,Row } from './storage.js';
 import { check,integer,name,now,text } from './errors.js';
@@ -10,7 +10,8 @@ import { roleWakePolicy, workspaceSettings } from './workspace-settings.js';
 import { effectiveWakePolicy } from './wake-policy.js';
 import { runningWaiter, waitingForBoot } from './waiter-beat.js';
 
-export const PING_INTERVAL_MS=60_000,PING_DEADLINE_MS=120_000;
+export { PING_DEADLINE_MS, PING_UNSEEN_MS };
+export const PING_INTERVAL_MS=60_000;
 function generation(s:Store,role:string):number {
   return Number(s.get('SELECT generation FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,role)?.generation??0);
 }
@@ -29,14 +30,14 @@ export function requestSupervisorPing(s:Store,target:string,clock=Date.now()):Ro
     const worker=s.get('SELECT generation,state,ping_epoch FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,role),gen=worker?.generation??0,epoch=worker?.ping_epoch??0;
     const prior=s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? AND generation=? AND ping_epoch=? ORDER BY rowid DESC LIMIT 1',s.ws,role,gen,epoch);
     if(!acting(worker))return {role,generation:gen,state:'suspended',lifecycle_state:worker!.state,prior_ping:prior??null};
-    // A fresh cadence must never hide an older unanswered deadline. Keep the
-    // epoch's outstanding obligation until answered, even when already overdue.
+    // A fresh cadence must never hide an unanswered deadline that still runs. One that has passed was judged (missedPings
+    // counts it), and asking again gives the session a new ping, not one that is hours old (T5985).
     const settings=workspaceSettings(s);
     const policy=settings.wake_mode==='scored'?effectiveWakePolicy(settings.speed,roleWakePolicy(settings,role)):null;
     const interval=policy?policy.ping_minutes*60_000:PING_INTERVAL_MS;
-    if(prior && currentPing(s,role)?.id===prior.id && (!prior.acknowledged_at || clock-Date.parse(prior.requested_at)<interval))return prior;
+    if(prior && currentPing(s,role)?.id===prior.id && (prior.acknowledged_at?clock-Date.parse(prior.requested_at)<interval:clock<=Date.parse(prior.deadline)))return prior;
     const checkpoint_requested=policy?checkpointDue(s,role,clock,policy.checkpoint_minutes):false;
-    const ping={id:randomUUID(),workspace_id:s.ws,role,generation:gen,ping_epoch:epoch,nonce:randomUUID(),requested_at:new Date(clock).toISOString(),deadline:new Date(clock+PING_DEADLINE_MS).toISOString(),acknowledged_at:null};
+    const ping={id:randomUUID(),workspace_id:s.ws,role,generation:gen,ping_epoch:epoch,nonce:randomUUID(),requested_at:new Date(clock).toISOString(),deadline:new Date(clock+PING_UNSEEN_MS).toISOString(),acknowledged_at:null};
     s.run('INSERT INTO supervisor_pings(id,workspace_id,role,generation,nonce,requested_at,deadline,acknowledged_at,ping_epoch) VALUES(?,?,?,?,?,?,?,?,?)',ping.id,s.ws,role,gen,ping.nonce,ping.requested_at,ping.deadline,null,epoch);
     s.event('supervisor-ping',role,'requested',{nonce:ping.nonce,generation:gen,deadline:ping.deadline,...(checkpoint_requested?{checkpoint_requested:true}:{})});
     return checkpoint_requested?{...ping,checkpoint_requested:true}:ping;
@@ -50,8 +51,11 @@ export function acknowledgeSupervisorPing(s:Store,nonce:string,expectedGeneratio
     const worker=s.get('SELECT state,ping_epoch FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,actor);
     check(acting(worker) && ping.generation===expectedGeneration && generation(s,actor)===expectedGeneration && ping.ping_epoch===(worker?.ping_epoch??0),'Ping belongs to a superseded generation or lifecycle epoch',4);
     if(ping.acknowledged_at)return ping;
-    check(currentPing(s,actor)?.id===ping.id,'Ping superseded by a later observation',4);
-    const at=new Date(clock).toISOString();s.run('UPDATE supervisor_pings SET acknowledged_at=? WHERE id=? AND acknowledged_at IS NULL',at,ping.id);
+    // An answer to an earlier ping, given when a later one was already asked, is an answer to both. One overtaken by a sleep
+    // stays unanswered in the records.
+    check(currentPing(s,actor) && !pingOvertaken(s,ping),'Ping superseded by a later observation',4);
+    const at=new Date(clock).toISOString();s.run(`UPDATE supervisor_pings SET acknowledged_at=? WHERE workspace_id=? AND role=? AND generation=? AND ping_epoch=? AND acknowledged_at IS NULL
+      AND id NOT IN (SELECT entity_id FROM events WHERE workspace_id=? AND entity='supervisor-ping' AND action='overtaken')`,at,s.ws,actor,ping.generation,ping.ping_epoch,s.ws);
     s.event('supervisor-ping',actor,'acknowledged',{id:ping.id,generation:expectedGeneration,late:clock>Date.parse(ping.deadline)});
     return {...ping,acknowledged_at:at};
   });

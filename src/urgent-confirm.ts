@@ -69,6 +69,13 @@ export function armedSettle(s: Store, role: string): number | undefined {
   try { const v = JSON.parse(String(last.detail))?.settle; return typeof v === 'number' && v >= 0 ? v : undefined; } catch { return undefined; }
 }
 
+/** T5985: minutes a Codex worker's staged wake has waited for its turn to end, while its launcher still watches; the mail comes with that wake or the next. */
+function inTurn(s: Store, role: string): number | undefined {
+  const last = (entity: string) => s.get('SELECT action,created_at FROM events WHERE workspace_id=? AND entity=? AND entity_id=? ORDER BY id DESC LIMIT 1', s.ws, entity, role);
+  const wake = last('wake-delivery');
+  return wake?.action === 'pending' && last('wake-enrollment')?.action === 'opened' ? Math.max(0, Math.floor((Date.now() - Date.parse(wake.created_at)) / 60_000)) : undefined;
+}
+
 export interface Confirmed { received: boolean; waited: number; waiting: string[]; busy?: { role: string; minutes: number }[]; stale_build?: string[]; issue?: string; escalated_to?: string; escalation?: string; cut?: boolean; }
 
 const LATE_RECEIPTS = "FROM events_all WHERE workspace_id=? AND entity='urgent-receipt' AND entity_id=? AND action='late'";
@@ -141,7 +148,7 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
     waiting = waiting.filter(r => !received(s, mail.id as string, r, sentEvent));
     waited = Math.round((Date.now() - began) / 1000);
     const now = Date.now(), pending = waiting.filter(r => !handled.has(r)), late = pending.filter(r => now >= deadline(r));
-    const alarm = late.filter(r => { const b = busyOf(s, r, cap); if (b?.state === 'busy' && !b.stale) { busy.push({ role: r, minutes: b.minutes }); handled.add(r); options.onBusy?.(r, b.minutes); return false; } return true; });
+    const alarm = late.filter(r => { const b = busyOf(s, r, cap); if (b?.state === 'busy' && !b.stale) { busy.push({ role: r, minutes: b.minutes }); handled.add(r); options.onBusy?.(r, b.minutes); return false; } const turn = inTurn(s, r); if (turn !== undefined && turn < cap) { busy.push({ role: r, minutes: turn }); handled.add(r); options.onBusy?.(r, turn); return false; } return true; });
     if (alarm.length) raise(alarm, now);
     const open = pending.filter(r => !late.includes(r));
     if (!open.length) break;

@@ -43,21 +43,21 @@ test('generation-bound nonce wakes the right waiter without consuming notificati
 });
 test('overdue and late responses are observations and never enable management',t=>{
   const {controller,worker}=fixture(t),clock=Date.now(),ping=requestSupervisorPing(controller,'builder',clock);
-  let status=supervisorStatus(controller,clock+120001);assert.equal(status.workers.find(w=>w.role==='builder').responsiveness.state,'overdue');
+  let status=supervisorStatus(controller,clock+900001);assert.equal(status.workers.find(w=>w.role==='builder').responsiveness.state,'overdue');
   assert.equal(status.management_enabled,false);
-  acknowledgeSupervisorPing(worker,ping.nonce,0,clock+120002);status=supervisorStatus(controller,clock+120003);
+  acknowledgeSupervisorPing(worker,ping.nonce,0,clock+900002);status=supervisorStatus(controller,clock+900003);
   assert.equal(status.workers.find(w=>w.role==='builder').responsiveness.state,'late');assert.equal(status.management_enabled,false);
   assert.equal(controller.get('SELECT count(*) n FROM managed_transitions').n,0);
 });
-test('regular ping cadence cannot mask an older unanswered deadline',t=>{
+test('regular ping cadence cannot mask an unanswered deadline that still runs',t=>{
   const {controller,worker}=fixture(t,true),clock=Date.now(),first=requestSupervisorPing(controller,'builder',clock);
   for(const elapsed of [60000,120000,180000,240000])assert.equal(requestSupervisorPing(controller,'builder',clock+elapsed).nonce,first.nonce);
   assert.equal(controller.get('SELECT count(*) n FROM supervisor_pings').n,1);
-  assert.equal(supervisorStatus(controller,clock+240001).workers.find(row=>row.role==='builder').responsiveness.state,'overdue');
-  acknowledgeSupervisorPing(worker,first.nonce,1,clock+240002);
-  assert.equal(supervisorStatus(controller,clock+240002).workers.find(row=>row.role==='builder').responsiveness.state,'late');
-  const next=requestSupervisorPing(controller,'builder',clock+240003);assert.notEqual(next.nonce,first.nonce);assert.equal(Date.parse(next.deadline),clock+360003);
-  assert.equal(supervisorStatus(controller,clock+240004).workers.find(row=>row.role==='builder').responsiveness.state,'pending');
+  assert.equal(supervisorStatus(controller,clock+900001).workers.find(row=>row.role==='builder').responsiveness.state,'overdue');
+  acknowledgeSupervisorPing(worker,first.nonce,1,clock+900002);
+  assert.equal(supervisorStatus(controller,clock+900002).workers.find(row=>row.role==='builder').responsiveness.state,'late');
+  const next=requestSupervisorPing(controller,'builder',clock+900003);assert.notEqual(next.nonce,first.nonce);assert.equal(Date.parse(next.deadline),clock+1800003);
+  assert.equal(supervisorStatus(controller,clock+900004).workers.find(row=>row.role==='builder').responsiveness.state,'pending');
 });
 test('frozen lifecycle suspends ping obligations; thaw creates a fresh epoch and deadline',async t=>{
   const {controller,worker}=fixture(t,true),clock=Date.now(),before=controller.get('SELECT max(id) n FROM events').n,old=requestSupervisorPing(controller,'builder',clock);
@@ -68,7 +68,7 @@ test('frozen lifecycle suspends ping obligations; thaw creates a fresh epoch and
   assert.equal(controller.get('SELECT count(*) n FROM supervisor_pings').n,1);
   controller.run("UPDATE managed_workers SET state='running' WHERE id='worker'");
   assert.equal(supervisorStatus(controller,clock+1000).workers.find(row=>row.role==='builder').responsiveness.state,'unconfirmed');
-  const fresh=requestSupervisorPing(controller,'builder',clock+1000);assert.notEqual(fresh.nonce,old.nonce);assert.equal(Date.parse(fresh.deadline),clock+121000);
+  const fresh=requestSupervisorPing(controller,'builder',clock+1000);assert.notEqual(fresh.nonce,old.nonce);assert.equal(Date.parse(fresh.deadline),clock+901000);
   const replay=await waitForWork(worker,{since:before,timeout:1});assert.equal(replay.nonce,fresh.nonce,'A pre-freeze ping must not create a thawed obligation');
   assert.throws(()=>acknowledgeSupervisorPing(worker,old.nonce,1),/superseded/);
   assert.ok(acknowledgeSupervisorPing(worker,fresh.nonce,1,clock+2000).acknowledged_at);

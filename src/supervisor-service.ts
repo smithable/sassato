@@ -1,5 +1,5 @@
 import { publishRelease, releaseWait } from './supervisor-release.js';
-import { currentPing } from './supervisor-notices.js';
+import { currentPing, missedPings, pingDelivered } from './supervisor-notices.js';
 import { ownBuildInfo } from './install-hold.js';
 // The observer keeps no lifecycle state. An acting service publishes its loaded release for separate readers.
 // every round rebuilds its picture from sassato and process information, decides, acts through sassato's own writes
@@ -41,6 +41,8 @@ export interface Look extends StalledWork {
   last_write: string | null; checkpoint_minutes: number | null;
   tasks: number; unread: number; ready: number; jobs: number;
   ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
+  /** T5985: pings the session was given and let pass since its last write; and whether no wake has given it the current one yet. */
+  missed?: number; unseen?: boolean;
   nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
   /** T4192: the role's record was retired on purpose and nothing of it has started since. Absent means not retired. */
   retired?: boolean;
@@ -64,8 +66,8 @@ export function decide(look: Look, nudgeMinutes: number): Decision {
 
 function decideSession(look: Look): Decision {
   // Unassigned picks and ordinary mail must not trigger the wrong kind of intervention.
-  const ready = look.session === 'running' ? look.ready : look.tasks + look.unread;
-  if (look.dropped_dependency && look.session === 'running' && !look.jobs && !look.quiet && look.ping !== 'overdue') {
+  const ready = look.session === 'running' ? look.ready : look.tasks + look.unread, mute = look.ping === 'overdue' || !!look.missed;
+  if (look.dropped_dependency && look.session === 'running' && !look.jobs && !look.quiet && !mute) {
     const { task, prerequisite } = look.dropped_dependency;
     return { verdict: 'stalled', reason: `${task} still blocked by dropped prerequisite ${prerequisite}, reconcile before proceeding`, acts: ['report'] };
   }
@@ -73,7 +75,7 @@ function decideSession(look: Look): Decision {
   if (look.session === 'stale')
     return { verdict: 'dead', reason: `the recorded process is gone (session ${look.session}) with ${ready} waiting item(s)`, acts: ['report'] };
   if (look.quiet) return { verdict: 'ok', reason: 'quiet hours', acts: [] };
-  if (look.stalled_task && look.session === 'running' && !look.jobs && look.ping !== 'overdue')
+  if (look.stalled_task && look.session === 'running' && !look.jobs && !mute)
     return { verdict: 'stalled', reason: `responsive but no task progress for 30 minutes, next ${look.stalled_task}`, acts: look.ping === 'none' ? ['ping', 'report'] : ['report'] };
   if (!look.silent_enough) return { verdict: 'ok', reason: 'wrote within the nudge time', acts: [] };
   if (look.session === 'ended' || look.session === 'none')
@@ -84,7 +86,12 @@ function decideSession(look: Look): Decision {
   switch (look.ping) {
     case 'none': return { verdict: 'nudge', reason: `${ready} ready item(s), silent for the nudge time`, acts: stale ? ['ping', 'ask-checkpoint'] : ['ping'] };
     case 'pending': return { verdict: 'pending', reason: 'a ping waits for its deadline', acts: [] };
-    case 'overdue': return { verdict: 'unanswered', reason: 'the ping passed its deadline unanswered; the process is alive, so this is not proof of death', acts: ['report'] };
+    case 'overdue': {
+      const alive = 'the process is alive, so this is not proof of death', missed = look.missed ?? 0;
+      if (look.unseen) return { verdict: 'unanswered', reason: `no wake has given the session its ping yet (a long turn, or no waiter); ${alive}`, acts: ['report'] };
+      // One can be passed over by a session at work: a second is asked, never a third (T5985).
+      return { verdict: 'unanswered', reason: `${missed > 1 ? `${missed} pings passed their deadlines` : 'the ping passed its deadline'} unanswered; ${alive}`, acts: missed === 1 ? ['report', 'ping'] : ['report'] };
+    }
     default: return { verdict: 'ok', reason: look.ping === 'late' ? 'answered the ping late' : 'answered the ping', acts: stale ? ['ask-checkpoint'] : [] };
   }
 }
@@ -116,7 +123,9 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
   const written = write ? Date.parse(write.created_at) : 0;
   const pace = nudgePace(settings).minutes * MINUTE, started = row ? Date.parse(row.started_at) : 0;
   const answered = ping?.acknowledged_at && now - Date.parse(ping.acknowledged_at) >= pace;
-  const pinged = ping && Date.parse(ping.requested_at) >= Math.max(written, started) && !answered ? ping : undefined;
+  const since = Math.max(written, started), pinged = ping && Date.parse(ping.requested_at) >= since && !answered ? ping : undefined;
+  // A ping is past its time at its deadline, and not before the pace has gone since it was asked.
+  const until = (p: Row): number => Math.max(Date.parse(p.deadline), Date.parse(p.requested_at) + pace);
   return {
     role, at: new Date(now).toISOString(),
     session: row ? sessionState(row) : 'none', pid: row?.pid ? Number(row.pid) : null,
@@ -128,7 +137,8 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     unread: Number(mail.total),
     ready: (nudgeWork(s, role)?.tasks.length ?? 0) + Number(mail.actionable),
     jobs: countBusyJobs(s, role),
-    ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= Date.parse(pinged.requested_at) + pace ? 'acknowledged' : 'late') : now > Math.max(Date.parse(pinged.deadline), Date.parse(pinged.requested_at) + pace) ? 'overdue' : 'pending',
+    ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= until(pinged) ? 'acknowledged' : 'late') : now > until(pinged) ? 'overdue' : 'pending',
+    ...(pinged && !pinged.acknowledged_at ? { missed: missedPings(s, pinged, since, (p) => now > until(p)), unseen: !pingDelivered(s, pinged) } : {}),
     nudged: roleNudged(settings, role), stop: activeStop(s, [role]), quiet: quiet(now),
     silent_enough: pace > 0 && lasted(written, now, pace, quiet),
     locks,
@@ -183,7 +193,8 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
           deferred.set(role, ping.id);
           continue;
         }
-        if (Date.parse(ping.deadline) > now) continue;
+        // One that no wake has given yet had no time to be answered in, whatever is left of its deadline.
+        if (Date.parse(ping.deadline) > now && pingDelivered(s, ping)) continue;
         s.event('supervisor-ping', ping.id, 'overtaken', { role, generation: ping.generation, previous: clock.previous, now });
         overtaken.push(role);
       }
