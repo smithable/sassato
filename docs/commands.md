@@ -1154,6 +1154,35 @@ needed and without a new question. Each action names one step:
 - A named relay may start, retire and unblock without any approval. Revoking the grant does not take that away.
 - A relay that is refused one of these steps for want of approval is told which grant covers it, or that one could.
 
+**Gemini building jobs (T7055).** A grant can let hassist start one Gemini worker on ordinary tasks, job after job, until its
+end date:
+
+```json
+{ "human": "alice", "relay": "hassist", "expiresAt": "2027-02-12T00:00:00Z", "exclusions": [], "actions": [
+  { "kind": "gemini-build", "profile": "/private/worker-template.json", "models": ["gemini-helium"], "maxProfileMinutes": 60 }
+] }
+```
+
+    sassato launch gemini-1 --gemini-worker-profile JOB.json --profile-digest SHA256 --approved-by-human G1 --as alice
+
+- The template is a builder profile with `claimOpen`, `vertex`, `assignment` and a pinned `cli`. The grant keeps its role, its
+  repository, its guards (by digest), its Vertex project and account, its CLI and its way to run. A new CLI version is another
+  grant. Task, version, commit, assignment and lifetime are each job's own.
+- A job carries every guard of the grant. It may add its own: all guards must allow a file, so one more only narrows.
+- The task must be made ordinary by somebody, since nobody is asked for each job. It has a category that a person or a session
+  set (one filled in from its words does not count; `--category` with the same name sets it), and a MUST of tier-3. Tier-2 needs
+  the note "Gemini may build this" from the workspace's orchestrator or a human, newer than the last change of the task's title,
+  body or level. A critical or human-only task, work on sassato and a higher level of the category are refused.
+- What a task does not say about its files, sassato does not know. Keeping sensitive paths out is the guards' work, and a check
+  of the finished diff before it is pushed.
+- All jobs use the role's one folder, with a new branch for each: another folder is a change of the role, which is the human's.
+  Only on a grant may a folder go from one task to the next, and only after that role's own released jobs, clean at the
+  profile's commit.
+- One job runs at a time. Each is written on its task (`gemini-build`: grant, use, profile, model, outcome) and on the grant. A
+  failed job gives the task back, and the next try needs a new profile and no new word. A use whose launcher is certainly gone,
+  as after a restart of the machine, is closed as failed by the next launch.
+- STOP, revoking the grant or its end date ends a running job. `expiresAt` is required.
+
 A message with standing words ("you have standing approval for this") is no grant: it approves one action, like any other.
 When it is recorded with `--said` or `said link`, a warning says so.
 

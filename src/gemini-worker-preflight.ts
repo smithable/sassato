@@ -199,7 +199,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
 
   function reserveWorker(process: WorkerProcess) {
     return workerTransaction(() => {
-      checkGeminiWorkerAssignment(store, profile.role, profile, vertex);
+      checkGeminiWorkerAssignment(store, profile.role, profile, vertex, standing !== undefined);
       const current = observeProvider?.();
       check(current?.pid === process.pid && current.start === process.start, 'Gemini worker process changed before registration', 4);
       const session = randomUUID();
@@ -251,7 +251,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
     ] : argv;
     const result = await new Promise<WorkerOutput | null>(resolve => {
       const claim = store.tx(() => {
-        checkGeminiWorkerAssignment(store, profile.role, profile, vertex);
+        checkGeminiWorkerAssignment(store, profile.role, profile, vertex, standing !== undefined);
         check(!abort.signal.aborted, 'Gemini worker preflight was interrupted before launch', 4);
         let claim: ReturnType<typeof claimGeminiWorkerTask>;
         if (launchDigest !== undefined) {
