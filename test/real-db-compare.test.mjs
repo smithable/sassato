@@ -84,6 +84,7 @@ test('a lock of a second on the live file is waited out, when it is opened and w
     const other = spawn(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite'), d = new DatabaseSync(process.argv[1]);
       d.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO x VALUES(1)'); process.send('held');
       process.once('message', () => setTimeout(() => { d.exec('COMMIT'); d.close(); process.disconnect(); }, 1000));`, db], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    t.after(() => other.kill('SIGKILL')); // a check that fails ends the test, not the whole run waiting for a lock nobody lets go
     const ended = once(other, 'exit'); assert.deepEqual(await Promise.race([once(other, 'message'), ended]).then(([said]) => said), 'held');
     return { ended, inASecond: () => new Promise((sent) => other.send('go', sent)) };
   };
@@ -92,7 +93,8 @@ test('a lock of a second on the live file is waited out, when it is opened and w
   assert.throws(() => count(reader), /database is locked/, 'without a wait it fails'); reader.close();
   await lock.inASecond(); reader = liveFile(db); assert.equal(count(reader), 2, 'read after the other was done'); reader.close();
   assert.deepEqual(await lock.ended, [0, null]);
-  lock = await held(); reader = plain(); await assert.rejects(backup(reader, join(dir, 'refused.db'), { rate: 100_000 }), 'without a wait the copy fails'); reader.close();
+  // Without a wait Node 24 refuses the copy and Node 26.15 tries until the lock is gone, so only the read is asked that way.
+  lock = await held(); reader = plain(); assert.throws(() => count(reader), /database is locked/, 'locked again'); reader.close();
   await lock.inASecond(); reader = liveFile(db); await backup(reader, join(dir, 'copy.db'), { rate: 100_000 }); reader.close();
   assert.deepEqual(await lock.ended, [0, null]);
   const copy = new DatabaseSync(join(dir, 'copy.db')); assert.equal(count(copy), 3); copy.close();
