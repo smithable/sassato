@@ -52,6 +52,7 @@ among them: the server does not pass on the generation and token that prove whic
 
 *Needed:* a design in which a worker proves its generation to the server and the supervisor's own steps go through it, or
 one in which the supervisor and its workers stay local and there is no server.
+The second is proposed in [Answering on the page with one database](answers-on-one-computer.md).
 
 ### `old-copy-writable`
 

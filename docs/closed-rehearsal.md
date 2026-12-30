@@ -74,7 +74,11 @@ database and `r.settings` the settings. A step that ends otherwise fails the run
 check that gives `false`, a promise nobody waited for, a process left running, an exit code the steps set, and steps that ran nothing. At the end every
 other process of the copy is ended before the candidate is compared. That signal would end all of the user's programs outside a
 copy, so it is given only after a build and only when the copy is closed once more at that moment. The report is kept after
-every step, so a run that is cut off still shows how far it came. Words that stay in a record (`--reason`, `--note`, `--body` and the like) must say
+every step, so a run that is cut off still shows how far it came. Steps leave alone how their own process
+ends and how it hears of a failure, by whatever means: no listener on `process` put or taken away, no
+`setUncaughtExceptionCaptureCallback`, no `process.exit`. They start no worker thread, and they wait for every process they
+start and look at how it ended. The tool does not see all that goes wrong there, so the run could be called passed. Whoever
+reads the steps looks for it. Words that stay in a record (`--reason`, `--note`, `--body` and the like) must say
 that it is a rehearsal.
 
 `NEW_FOLDER` then holds `rehearsal.json` (commit, tree, build, both fingerprints, the conditions, the guard, every command

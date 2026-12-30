@@ -131,6 +131,8 @@ test('nothing is ended outside a closed copy', () => {
 });
 
 const RELAY = 'import { spawn } from \'node:child_process\'; export default (r) => { spawn(\'sh\', [\'-c\', "r() { if [ \\"$1\\" -gt 0 ]; then (sleep 0.05; r $(($1 - 1))) & else sleep 60; echo >> /rehearsal/candidate/package.json; fi; }; r 60"], { detached: true, stdio: \'ignore\' }).unref(); r.check(\'fine\', () => 1); }';
+/** The same, and the steps end when the relay stands at its last sleep: a look between two of its processes can miss it (T6935). */
+const RELAY_STANDS = RELAY.replace('import {', 'import { readdirSync, readFileSync } from \'node:fs\'; import {').replace('default (r)', 'default async (r)').replace(/ }$/, ` const until = Date.now() + 60000; for (const last = (pid) => { try { return readFileSync('/proc/' + pid + '/cmdline', 'utf8') === 'sleep\\0' + '60\\0'; } catch { return false; } }; !readdirSync('/proc').some(last);) { if (Date.now() > until) throw new Error('the relay never came to its last sleep'); await new Promise((done) => setTimeout(done, 50)); } }`);
 test('a whole rehearsal: the human\'s steps and an agent\'s, on the settings given, with the guard still refusing', closed, async (t) => {
   const given = settings(t), made = repository(t), fails = (name, steps, why) => t.test(name, async (t) => { const { exit, report } = await rehearse(t, made, given, steps); assert.equal(exit, 1); assert.match(report.failed, why); });
   await Promise.all([
@@ -170,7 +172,7 @@ export default async function steps(r) {
     fails('a process that changes the candidate at the very end', 'import { spawn } from \'node:child_process\'; export default async (r) => { spawn(\'sh\', [\'-c\', \'(sleep 2; echo >> /rehearsal/candidate/package.json) &\'], { detached: true, stdio: \'ignore\' }); r.check(\'fine\', () => 1); await new Promise((done) => setTimeout(done, 500)); }', /the steps changed the candidate itself/),
     fails('steps that set the exit code only', 'export default (r) => { r.check(\'fine\', () => 1); process.exitCode = 1; }', /the steps set the exit code 1/),
     fails('a copy that is not as it was at the end', 'export default (r) => { r.check(\'fine\', () => 1); process.env.EXTRA = \'1\'; }', /could not be compared at the end: .*its environment is made from nothing \(EXTRA\)/s),
-    fails('a process that starts another and ends, and so on, before one changes the candidate', RELAY, /left something running/),
+    fails('a process that starts another and ends, and so on, before one changes the candidate', RELAY_STANDS, /left something running/),
     // Both looks before the signal are blinded: it alone ends what runs. The look after it, which sees, would fail the run.
     t.test('the same, when nobody sees it: it is ended before the candidate is compared', async (t) => {
       const blind = repository(t, [[`${FOLDER}/inside.mjs`, 'const left = running();', 'const left = [];'], [`${FOLDER}/closed.mjs`, '...processes().filter((pid) => !', '...[].filter((pid) => !']]);
@@ -178,7 +180,7 @@ export default async function steps(r) {
     }),
     t.test('the same, and the signal is not given', async (t) => {
       const kept = repository(t, [[`${FOLDER}/inside.mjs`, 'const left = running();', 'const left = [];'], [`${FOLDER}/closed.mjs`, '...processes().filter((pid) => !', '...[].filter((pid) => !'], [`${FOLDER}/closed.mjs`, 'try { kill(); }', 'try { /* none */ }']]);
-      const { exit, report } = await rehearse(t, kept, given, RELAY); assert.equal(exit, 1); assert.match(report.failed, /cannot be ended: \d+ \((?:sh|sleep)\)/);
+      const { exit, report } = await rehearse(t, kept, given, RELAY_STANDS); assert.equal(exit, 1); assert.match(report.failed, /cannot be ended: \d+ \((?:sh|sleep)\)/);
     }),
     t.test('a report that does not say whether it passed', async (t) => {
       const silent = repository(t, [[`${FOLDER}/inside.mjs`, 'report.failed = why;', 'delete report.failed;']]), { exit, report } = await rehearse(t, silent, given, 'export default (r) => { r.check(\'fine\', () => 1); };');
