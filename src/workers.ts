@@ -13,6 +13,7 @@ import { modelKey } from './merges.js';
 import { isModelTier, isOpus56, providerOfFamily } from './model-needs.js';
 import { classesFor, doesTask, familyOf, isPreferredBy, placementCheck, waitingTierOne } from './placement.js';
 import { levelText, mustOf, taskLevels } from './task-levels.js';
+import { withLevel } from './category-levels.js';
 import { readyRows } from './pick.js';
 import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
 import { areasClosedLast, releasedAt, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
@@ -305,7 +306,8 @@ export function finishBySetting(s: Store, w: Row, io: Io = {}): Would | undefine
 
 /** Why this model may not do the task: its class or kind (`rule` false: another kind of work), or a placement rule. Work
  * named for a role keeps an older class or a kind that does not fit: whoever named it chose so. A tier always holds. */
-export function unfit(s: Store, row: Row, m: Model, named = false, role = 'new worker'): { rule: boolean; text: string } | undefined {
+export function unfit(s: Store, task: Row, m: Model, named = false, role = 'new worker'): { rule: boolean; text: string } | undefined {
+  const row = withLevel(s, task);
   const family = familyOf(m.model), advisor_family = familyOf(m.advisor), provider = providerOfFamily(family) ?? null, needs = String(row.needs ?? 'opus');
   const { effort } = effortForTask(row, { provider, model: m.model, advisor: m.advisor }), must = mustOf(row);
   if ((!named || isModelTier(needs)) && !doesTask(row, { provider, model: m.model, advisor: m.advisor, effort })) return { rule: false, text: `does not do ${must ? levelText(must) : needs}` };

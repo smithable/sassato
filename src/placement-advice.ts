@@ -6,6 +6,7 @@ import { familyOf, newWorkerKinds, placementCheck, roleClasses } from './placeme
 import { recommend } from './model-recommendation.js';
 import { providerOfFamily } from './model-needs.js';
 import { mustOf } from './task-levels.js';
+import { withLevel } from './category-levels.js';
 import type { Row, Store } from './storage.js';
 import { liveWorker, startAskedFor } from './supervisor-placement.js';
 import { EFFORTS, pendingHandoff } from './tasks.js';
@@ -28,7 +29,8 @@ export function providersAvailable(usage: Usage, provider: string, advisor: stri
   return available(provider) && !!advisorProvider && available(advisorProvider);
 }
 
-function eligible(s: Store, task: Row, role: Row, now: number): boolean {
+function eligible(s: Store, row: Row, role: Row, now: number): boolean {
+  const task = withLevel(s, row);
   return (!!mustOf(task) || roleClasses(s, role.name).includes(task.needs ?? 'opus')) &&
     (!task.effort || !!mustOf(task) || (EFFORTS.includes(role.reasoning_effort) && EFFORTS.indexOf(role.reasoning_effort) >= EFFORTS.indexOf(task.effort))) &&
     !activeStop(s, [role.name]) &&

@@ -1,6 +1,7 @@
 import { activeStop } from './control.js';
 import { isFableScope, isUiSpecialistWork, MODEL_TIERS, modelTier, providerOfFamily } from './model-needs.js';
 import { authorsOf, doesTask, familyOf, isCritical, placementCheck, startSubject } from './placement.js';
+import { withLevel } from './category-levels.js';
 import type { Usage } from './placement-advice.js';
 import type { Row, Store } from './storage.js';
 import { EFFORTS } from './tasks.js';
@@ -38,7 +39,8 @@ export interface Recommendation {
 }
 
 /** Advice for new work only. Never feed this back into pick, a role offer or the supervisor. */
-export function recommend(s: Store, task: Row, roles: Row[], settings: WorkspaceSettings, usage: Usage, now: number): Recommendation | undefined {
+export function recommend(s: Store, given: Row, roles: Row[], settings: WorkspaceSettings, usage: Usage, now: number): Recommendation | undefined {
+  const task = withLevel(s, given);
   if (!task.category || !task.size) return;
   // A final look is work of its own, not the read of a change (T6615).
   const ui = isUiSpecialistWork(task.ui, task.work_type), review = !ui && (task.category === 'review' || task.work_type === 'review');

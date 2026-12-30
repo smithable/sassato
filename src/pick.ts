@@ -9,6 +9,7 @@ import type { Row, Store } from './storage.js';
 import { classesFor, roleClasses, roleRuns, newWorkerKinds, placementCheck, type Finding } from './placement.js';
 import { isFableScope, isModelTier, isUiSpecialistWork, MODEL_TIERS } from './model-needs.js';
 import { mustOf } from './task-levels.js';
+import { withLevel } from './category-levels.js';
 import { settingRefusal, wouldDecide } from './workers.js';
 import { delayText, type TaskDelay } from './task-readiness.js';
 import { now } from './errors.js';
@@ -165,7 +166,7 @@ export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: bo
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
     ORDER BY t.priority DESC,t.id`, s.ws, ...barred, ...barred);
   const at = now(), ready: Row[] = [], deferred: Row[] = [];
-  for (const row of rows) (row.not_before && row.not_before > at ? deferred : ready).push(row);
+  for (const row of rows) (row.not_before && row.not_before > at ? deferred : ready).push(withLevel(s, row));
   return { rows: ready, barred, deferred };
 }
 
