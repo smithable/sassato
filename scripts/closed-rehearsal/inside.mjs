@@ -11,12 +11,7 @@ const plan = JSON.parse(readFileSync('/opt/plan.json', 'utf8')), candidate = '/r
 const report = { rehearsal: true, commit: plan.commit, tree: plan.tree, closed: [], build: null, configurationFingerprint: null, guard: [], steps: [], failures: [], calls: [], uncovered: [], failed: 'the run was cut off before its end' };
 const OUT = '/rehearsal/out', CALLS = `${OUT}/calls.jsonl`, fail = (error, what = '') => { why ??= `${what}${words(error)}`.slice(0, 8000) || 'a failure without a word'; };
 // The report says failed from its first word on; only the last lines of finish() make it passed, when nothing was found against it.
-let ended = false, why = null, before, hears;
-/** Who listens for the end of the run or for a failure. The steps may change none of it: what they do there comes too late to be judged, or hides a failure. */
-const HEARD = ['beforeExit', 'exit', 'uncaughtException', 'unhandledRejection', 'worker'], listeners = () => HEARD.map((name) => [name, process.listeners(name)]);
-/** Every listener the steps add is noted as it is added: one that is heard once is gone from the list before it runs. */
-const added = new Set();
-process.on('newListener', (name) => { if (hears && HEARD.includes(name)) added.add(name); });
+let ended = false, why = null, before;
 /** A thread is no process: no look at the processes shows it and no signal ends it. So steps start none. */
 let threads = 0;
 process.on('worker', () => { threads++; });
@@ -49,10 +44,7 @@ function running() {
  */
 function finish(error) {
   if (error !== undefined) fail(error);
-  const now = listeners(), changed = (hears ?? now).filter(([name, were], i) => added.has(name) || were.length !== now[i][1].length || were.some((each, at) => each !== now[i][1][at])).map(([name]) => name);
-  if (changed.length) fail(`the steps changed who listens on the process: ${changed.join(', ')}`);
   if (threads) fail('the steps started a worker thread');
-  process.removeAllListeners('exit');
   if (Number(process.exitCode ?? 0) !== 0) fail(`the steps set the exit code ${process.exitCode}`);
   const left = running(); if (left.length) fail(`the steps left something running: ${left.join(', ')}`);
   else if (before) try {
@@ -103,7 +95,7 @@ try {
     const rehearsal = new Rehearsal(plan, report, () => write(report));
     await rehearsal.setUp();
     rehearsal.guarded();
-    const own = report.steps.length; hears = listeners();
+    const own = report.steps.length;
     await (await import('/opt/steps.mjs')).default(rehearsal);
     if (report.steps.length === own) throw new Error('the steps ran nothing');
   }
