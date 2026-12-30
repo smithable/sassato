@@ -24,11 +24,13 @@ const GIT = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) =
 const git = (...args) => execFileSync('git', ['-C', repository, ...args], { env: GIT, maxBuffer: 256 * 1024 * 1024 }), line = (...args) => git(...args).toString().trim();
 const tar = (...args) => execFileSync('tar', ['-cf', '-', ...args], { maxBuffer: 256 * 1024 * 1024 });
 
+/** Each file of a tree with its hash: the copy compares them, since what git archive gives also follows rules of this checkout. */
+const filesOf = (tree) => git('ls-tree', '-r', '-z', '--full-tree', tree).toString().split('\0').filter(Boolean).map((entry) => { const [about, path] = entry.split('\t'), [mode, type, hash] = about.split(' '); return { path, mode, type, hash }; });
 /** What the copy is made of, in memory: nothing of it is ever a file of the machine. `tool` is the hash of this folder's tree, so what was looked at is what runs. A look alone needs no source. */
 function parts(tool, plan, steps) {
   const modules = join(repository, 'node_modules'), mine = join(modules, '.package-lock.json');
   if (line('ls-tree', plan.commit, 'node_modules')) stop('the commit holds a node_modules of its own');
-  const lock = JSON.parse(git('show', `${plan.commit}:package-lock.json`)).packages, installed = existsSync(mine) ? JSON.parse(readFileSync(mine, 'utf8')).packages : {};
+  const lock = JSON.parse(git('cat-file', 'blob', `${plan.commit}:package-lock.json`)).packages, installed = existsSync(mine) ? JSON.parse(readFileSync(mine, 'utf8')).packages : {};
   for (const name of TOOLS) {
     const key = `node_modules/${name}`;
     if (!lock[key]?.integrity || lock[key].integrity !== installed[key]?.integrity) stop(`${name} in ${modules} is not the one the commit locks: run npm ci --ignore-scripts there at that commit`);
@@ -38,7 +40,7 @@ function parts(tool, plan, steps) {
 }
 /** Makes one closed copy and gives what it wrote down. */
 async function closedCopy({ tool, commit, settings, steps = '', seconds, check = false }) {
-  const mark = `rehearsal-${randomUUID()}`, plan = { commit, tree: line('rev-parse', `${commit}^{tree}`), mark, seconds, check, settings, places: PLACES,
+  const mark = `rehearsal-${randomUUID()}`, plan = { commit, tree: line('rev-parse', `${commit}^{tree}`), mark, seconds, check, settings, places: PLACES, toolFiles: filesOf(tool), files: check ? [] : filesOf(commit),
     namespaces: Object.fromEntries(NAMESPACES.map((name) => [name, readlinkSync(`/proc/self/ns/${name}`)])), devices: Object.fromEntries(['/proc', '/dev/pts'].map((path) => [path, statSync(path).dev])) };
   const inputs = parts(tool, plan, steps), node = openSync(realpathSync(process.execPath), 'r');
   const child = spawn('/usr/bin/unshare', [...UNSHARE, '/usr/bin/bash', '--noprofile', '--norc', '-c', git('cat-file', 'blob', `${tool}:enter.sh`).toString()],
@@ -73,7 +75,7 @@ async function main() {
   if (existsSync(out)) stop(`${out} is there already: a rehearsal never writes over an earlier one`);
   if (steps.length > 256 * 1024 || steps.includes(0)) stop('the steps are one text file of at most 256 kB');
   // The human's steps run only in the copy that was read: this folder as main has it, with no change of its own.
-  if (line('status', '--porcelain', '--ignored', '--', folder) || tool !== line('rev-parse', '--verify', `origin/main:${folder}`)) stop(`${folder} here is not the one on origin/main: a rehearsal runs only with the tool that was read and merged`);
+  if (line('status', '--porcelain', '--ignored', '--', folder) || tool !== line('rev-parse', '--verify', `refs/remotes/origin/main:${folder}`)) stop(`${folder} here is not the one on origin/main: a rehearsal runs only with the tool that was read and merged`);
   const settings = readSettings(), live = settings.configurationFingerprint, { exit, report, log } = await closedCopy({ tool, commit, settings, steps, seconds });
   Object.assign(report, { liveFingerprint: live, stepsSha256: sha(steps), tool, exit });
   try { if (JSON.stringify(readSettings()) !== JSON.stringify(settings)) report.failed ??= 'the workspace\'s settings changed during the rehearsal: run it again'; } catch (error) { report.failed ??= `the workspace's settings could not be read again: ${error.message}`; }

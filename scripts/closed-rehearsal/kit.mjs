@@ -10,8 +10,8 @@ const quote = (arg) => `'${arg.replaceAll("'", "'\"'\"'")}'`, typed = (words) =>
 const WORDS = ['--reason', '--note', '--body', '--text', '--context', '--evidence'];
 
 export class Rehearsal {
-  constructor(plan, report) {
-    this.report = report; this.dir = '/rehearsal'; this.db = '/rehearsal/rehearsal.db';
+  constructor(plan, report, keep) {
+    this.report = report; this.keep = keep; this.dir = '/rehearsal'; this.db = '/rehearsal/rehearsal.db';
     this.settings = plan.settings; this.workspace = plan.settings.workspace; this.human = plan.settings.config.default_human;
     this.env = { ...ENVIRONMENT, SASSATO_DB: this.db, SASSATO_WORKSPACE: this.workspace };
   }
@@ -20,8 +20,9 @@ export class Rehearsal {
     return { exit: done.status, answer: (done.stdout + done.stderr).replaceAll('\r\n', '\n') };
   }
   /** What does not hold stays in the report, so that steps which catch it do not pass. */
-  #holds(look) { try { return look(); } catch (error) { this.report.failures.push(String(error?.message ?? error).slice(0, 3000) || 'without a word'); throw error; } }
-  #step(as, argv, options) { return this.#holds(() => this.#command(as, argv, options)); }
+  #holds(look) {
+    try { return look(); } catch (error) { this.report.failures.push(String(error?.message ?? error).slice(0, 3000) || 'without a word'); throw error; } finally { this.keep(); }
+  }
   #command(as, argv, { exit = 0, wants = [], cwd } = {}) {
     for (const [at, arg] of argv.entries()) if (WORDS.includes(arg)) assert.match(argv[at + 1] ?? '', /rehearsal/i, `${arg} must say that this is a rehearsal`);
     const command = ['sassato', ...argv, '--as', as], human = as === this.human;
@@ -32,30 +33,32 @@ export class Rehearsal {
     return done.answer;
   }
   /** A command of an agent's session. */
-  agent(role, argv, options) { assert.notEqual(role, this.human); return this.#step(role, argv, options); }
+  agent(role, argv, options) { return this.#holds(() => { assert.notEqual(role, this.human, 'agent() takes no human'); return this.#command(role, argv, options); }); }
   /** A command of the human, typed in a terminal of their own. */
-  asHuman(argv, options) { return this.#step(this.human, argv, options); }
+  asHuman(argv, options) { return this.#holds(() => this.#command(this.human, argv, options)); }
   /** Something looked at between two commands: it throws or gives false when it does not hold, and is waited for by the steps, not here. */
   check(name, look) {
     return this.#holds(() => {
       const seen = look();
       assert.ok(typeof seen?.then !== 'function', `"${name}" gave a promise: await it first, then check`); assert.notEqual(seen, false, `"${name}" does not hold`);
-      this.report.steps.push({ check: name, seen: seen ?? 'holds' }); return seen;
+      this.report.steps.push({ check: String(name), seen: seen === undefined ? 'holds' : JSON.parse(JSON.stringify(seen) ?? '"holds"') }); return seen;
     });
   }
   /** What these steps leave out, for the reader. */
-  uncovered(text) { this.report.uncovered.push(text); }
+  uncovered(text) { this.report.uncovered.push(String(text)); this.keep(); }
   /** The stand-in `name` answers a call that `starts` so with `out`, `err` and `exit`. */
   answer(name, rules) { writeFileSync(`/rehearsal/answers/${name}.json`, JSON.stringify(rules)); }
   /** A module of the candidate's build. */
   module(name) { return import(`/rehearsal/candidate/dist/${name}.js`); }
   /** A worktree of one invented repository, as the workers' folders are. */
   folder(name) {
-    const git = (...args) => { const done = this.#spawn(['git', ['-c', 'user.name=Rehearsal', '-c', 'user.email=rehearsal@example.test', ...args]], this.env); assert.equal(done.exit, 0, done.answer); };
-    const base = '/rehearsal/repository', path = `/rehearsal/folders/${name}`;
-    if (!this.based) { git('init', '-q', '-b', 'main', base); git('-C', base, 'commit', '-q', '--allow-empty', '-m', 'Rehearsal'); this.based = true; }
-    git('-C', base, 'worktree', 'add', '-q', '--detach', path);
-    return path;
+    return this.#holds(() => {
+      const git = (...args) => { const done = this.#spawn(['git', ['-c', 'user.name=Rehearsal', '-c', 'user.email=rehearsal@example.test', ...args]], this.env); assert.equal(done.exit, 0, done.answer); };
+      const base = '/rehearsal/repository', path = `/rehearsal/folders/${name}`;
+      if (!this.based) { git('init', '-q', '-b', 'main', base); git('-C', base, 'commit', '-q', '--allow-empty', '-m', 'Rehearsal'); this.based = true; }
+      git('-C', base, 'worktree', 'add', '-q', '--detach', path);
+      return path;
+    });
   }
 
   /** The workspace's settings on an empty database, with the fingerprint the live one has. `init` takes a part of them only, so they are written by the function it calls. */

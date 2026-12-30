@@ -71,7 +71,8 @@ export default async function steps(r) {
 
 `r.folder(name)` gives a worktree of an invented repository, `r.module(name)` a module of the candidate's build, `r.db` the
 database and `r.settings` the settings. A step that ends otherwise fails the run also when the steps catch it, and so do a
-check that gives `false`, a promise nobody waited for, something left running, and steps that ran nothing. Words that stay in a record (`--reason`, `--note`, `--body` and the like) must say
+check that gives `false`, a promise nobody waited for, a process left running, and steps that ran nothing. The report is kept after
+every step, so a run that is cut off still shows how far it came. Words that stay in a record (`--reason`, `--note`, `--body` and the like) must say
 that it is a rehearsal.
 
 `NEW_FOLDER` then holds `rehearsal.json` (commit, tree, build, both fingerprints, the conditions, the guard, every command

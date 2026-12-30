@@ -1,24 +1,56 @@
 // Runs in the closed copy, as the child of init.py: is it closed? build; closed still? the settings, the guard, the steps.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { mustBeClosed } from './closed.mjs';
 import { Rehearsal } from './kit.mjs';
 
 const plan = JSON.parse(readFileSync('/opt/plan.json', 'utf8')), candidate = '/rehearsal/candidate';
 const report = { rehearsal: true, commit: plan.commit, tree: plan.tree, closed: [], build: null, configurationFingerprint: null, guard: [], steps: [], failures: [], calls: [], uncovered: [], failed: null };
-const CALLS = '/rehearsal/out/calls.jsonl', fail = (error, what = '') => { report.failed ??= (what + String(error?.stack ?? error)).slice(0, 8000) || 'a failure without a word'; };
+const OUT = '/rehearsal/out', CALLS = `${OUT}/calls.jsonl`, fail = (error, what = '') => { report.failed ??= (what + String(error?.stack ?? error)).slice(0, 8000) || 'a failure without a word'; };
 let ended = false, before;
+/** Puts the report in place whole, whatever the steps left there. It is kept after every step, so a run that is cut off still shows how far it came. */
+function write(now) {
+  let text; try { text = JSON.stringify(now); } catch (error) { text = JSON.stringify({ ...now, steps: now.steps.map((step) => inspect(step)), failed: now.failed ?? `the report held what cannot be written: ${error}` }); }
+  for (const name of ['next', 'report.json']) if (name === 'next' || !lstatSync(`${OUT}/${name}`, { throwIfNoEntry: false })?.isFile()) rmSync(`${OUT}/${name}`, { recursive: true, force: true });
+  writeFileSync(`${OUT}/next`, text, { flag: 'wx' }); renameSync(`${OUT}/next`, `${OUT}/report.json`);
+}
+const keep = () => write({ ...report, failed: 'the run was cut off before its end' });
+/** The stand-ins' calls; what is no plain file is no record. */
+function calls() {
+  const found = lstatSync(CALLS, { throwIfNoEntry: false }); if (!found) return;
+  let raw = '';
+  try {
+    if (!found.isFile()) throw new Error('the record is no file any more');
+    raw = readFileSync(CALLS, 'utf8'); report.calls = raw.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  } catch (error) { report.calls = [{ unread: raw.slice(0, 100_000) }]; fail(error, 'the stand-ins\' calls cannot be read: '); }
+}
+/** What still runs beside this process, after a moment to end. */
+function running() {
+  for (let turn = 0; ; turn++) {
+    const left = readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && !['1', String(process.pid)].includes(pid)).flatMap((pid) => { try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return / Z /.test(stat.slice(stat.lastIndexOf(')'))) ? [] : [stat.slice(0, stat.lastIndexOf(')') + 1)]; } catch { return []; } });
+    if (!left.length || turn === 50) return left;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+}
 /** Writes the report, once, with all that is known by then. */
 function finish(error) {
   if (error !== undefined) fail(error);
-  if (before) try { if (files(candidate).digest('hex') !== before) fail('the steps changed the candidate itself'); } catch (gone) { fail(gone, 'the candidate cannot be read any more: '); }
   if (report.failures.length) fail(`did not hold, and the steps went on: ${report.failures.join('; ')}`);
-  let raw = '';
-  if (existsSync(CALLS)) try { raw = readFileSync(CALLS, 'utf8'); report.calls = raw.split('\n').filter(Boolean).map((line) => JSON.parse(line)); } catch (unread) { report.calls = [{ unread: raw.slice(0, 100_000) }]; fail(unread, 'the stand-ins\' calls cannot be read: '); }
-  writeFileSync('/rehearsal/out/report.json', JSON.stringify(report));
+  if (before) try { if (files(candidate).digest('hex') !== before) fail('the steps changed the candidate itself'); } catch (gone) { fail(gone, 'the candidate cannot be read any more: '); }
+  if (!report.failed) { const left = running(); if (left.length) fail(`the steps left something running: ${left.join(', ')}`); }
+  calls(); write(report);
   process.exit(report.failed ? 1 : 0);
+}
+/** Every file of a tree is there as Git has it. */
+function whole(folder, entries) {
+  for (const { path, mode, type, hash } of entries) {
+    if (type !== 'blob') throw new Error(`${path} is no file of the commit`);
+    const at = join(folder, path), found = lstatSync(at, { throwIfNoEntry: false }), data = !found ? undefined : mode === '120000' ? found.isSymbolicLink() && readlinkSync(at, 'buffer') : found.isFile() && readFileSync(at);
+    if (!data || createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex') !== hash) throw new Error(`${path} in the copy is not the one Git has`);
+  }
 }
 process.on('unhandledRejection', (error) => finish(error ?? new Error('a promise of the steps failed')));
 process.on('uncaughtException', (error) => finish(error ?? new Error('the steps failed')));
@@ -40,11 +72,12 @@ function build() {
 }
 try {
   report.closed = mustBeClosed(plan);
+  whole('/opt', plan.toolFiles); whole(candidate, plan.files);
   if (!plan.check) {
     report.build = build();
     before = files(candidate).digest('hex');
     mustBeClosed(plan);
-    const rehearsal = new Rehearsal(plan, report);
+    const rehearsal = new Rehearsal(plan, report, keep);
     await rehearsal.setUp();
     rehearsal.guarded();
     const own = report.steps.length;
@@ -52,5 +85,5 @@ try {
     if (report.steps.length === own) throw new Error('the steps ran nothing');
   }
   ended = true;
-  setTimeout(() => finish(new Error('the steps left something running for 30 seconds')), 30_000).unref();
+  setTimeout(() => finish(new Error('the steps still wait for something after 30 seconds')), 30_000).unref();
 } catch (error) { finish(error ?? new Error('the steps failed without a word')); }

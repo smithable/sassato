@@ -116,7 +116,7 @@ test('the tool runs steps only as main has it', closed, async (t) => {
   const made = repository(t), given = settings(t), steps = 'export default () => {};';
   writeFileSync(join(made.dir, ENTER), `${readFileSync(join(made.dir, ENTER), 'utf8')}# changed\n`);
   const changed = await rehearse(t, made, given, steps); assert.equal(changed.exit, 2); assert.match(changed.text, /not the one on origin\/main/);
-  made.git('add', FOLDER); made.git('commit', '-q', '-m', 'A tool nobody read');
+  made.git('add', FOLDER); made.git('commit', '-q', '-m', 'A tool nobody read'); made.git('branch', 'origin/main');
   const unread = await rehearse(t, made, given, steps); assert.equal(unread.exit, 2); assert.match(unread.text, /not the one on origin\/main/); assert.equal(unread.report, null);
 });
 
@@ -152,9 +152,17 @@ export default async function steps(r) {
     fails('a record that does not say rehearsal', 'export default (r) => { r.agent(\'lead\', [\'add\', \'A task\', \'--body\', \'Real words\']); }', /--body must say that this is a rehearsal/),
     fails('a promise nobody waits for', 'export default (r) => { r.check(\'fine\', () => 1); new Promise((done, failed) => setTimeout(() => failed(new Error(\'nobody waited\')), 1500)); }', /nobody waited/),
     fails('a check that is false', 'export default (r) => { r.check(\'false\', () => false); }', /"false" does not hold/),
+    fails('the human as an agent, caught', 'export default (r) => { try { r.agent(r.human, [\'roles\']); } catch { /* goes on */ } r.check(\'fine\', () => 1); }', /agent\(\) takes no human/),
+    fails('a process left behind', 'import { spawn } from \'node:child_process\'; export default (r) => { spawn(\'sleep\', [\'600\'], { detached: true, stdio: \'ignore\' }).unref(); r.check(\'fine\', () => 1); }', /left something running: \d+ \(sleep\)/),
+    fails('a check that gives what no report can hold, caught', 'export default (r) => { try { r.check(\'big\', () => 1n); } catch { /* goes on */ } r.check(\'fine\', () => 1); }', /BigInt/),
+    fails('steps that end the run themselves', 'export default (r) => { r.check(\'fine\', () => 1); process.exit(0); }', /cut off before its end/),
+    t.test('a commit of which Git gives a part only', async (t) => {
+      const part = repository(t); writeFileSync(join(part.dir, '.git/info/attributes'), 'src/cli.ts export-ignore\n');
+      const { report } = await rehearse(t, part, given, 'export default () => {};'); assert.match(report.failed, /src\/cli\.ts in the copy is not the one Git has/);
+    }),
     fails('no step at all', 'export default () => {};', /the steps ran nothing/),
     fails('a wait for nothing', 'export default (r) => { r.check(\'fine\', () => 1); return new Promise(() => {}); }', /something that never comes/),
-    fails('calls that are a folder', 'import { mkdirSync } from \'node:fs\'; export default (r) => { r.check(\'fine\', () => 1); mkdirSync(\'/rehearsal/out/calls.jsonl\'); }', /calls cannot be read/),
+    fails('calls that are a pipe', 'import { spawnSync } from \'node:child_process\'; export default (r) => { r.check(\'fine\', () => 1); spawnSync(\'mkfifo\', [\'/rehearsal/out/calls.jsonl\']); }', /calls cannot be read/),
     fails('calls that cannot be read', 'import { writeFileSync } from \'node:fs\'; export default (r) => { r.check(\'fine\', () => 1); writeFileSync(\'/rehearsal/out/calls.jsonl\', \'{"name"\'); }', /calls cannot be read/),
     t.test('a candidate whose guard is gone', async (t) => {
       const open = repository(t, [['src/cli.ts', 'if(!s.actor||own===s.actor) return;', 'if(!s.actor||own===s.actor||Number(1)) return;']]), { report } = await rehearse(t, open, given, 'export default () => {};');
