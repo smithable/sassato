@@ -14,6 +14,8 @@ import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { idleRequest } from './supervisor-idle.js';
 import { underWorkers } from './workspace-settings.js';
+import { WAITING_TASK_SQL } from './task-readiness.js';
+import { now } from './errors.js';
 import type { Look } from './supervisor-service.js';
 
 export type Unreadable = 'unreadable';
@@ -129,13 +131,14 @@ export function sameHeld(now: Row[], recorded: unknown): boolean {
  * T3664: the held tasks the guard just before the signal refuses on (bin/attended-process.py), each with its state: every
  * task the role holds must be doing or in review and not human-only. Read at ready and at the replacement read, so that a
  * worker is told while it can still act, and the role is not blocked at the signal. T4727: a finish that was asked of a name
- * under the workers setting leaves its parked tasks to the name; no successor takes them over.
+ * under the workers setting leaves its parked tasks to the name, and those that cannot be started yet (T6822); no successor
+ * takes them over.
  */
 export function unfitHeld(s: Store, role: string): string[] {
   const w = underWorkers(s, role) ? s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role) : undefined;
-  const parked = w && idleRequest(s, w) ? 'blocked' : '';
+  const ends = !!w && !!idleRequest(s, w);
   return s.all(`SELECT id,status,human_only FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('open','doing','review','blocked')
-    AND status!=? AND (status NOT IN ('doing','review') OR human_only!=0) ORDER BY +id`, s.ws, role, parked)
+    AND status!=? AND (status NOT IN ('doing','review') OR human_only!=0)${ends ? ` AND NOT ${WAITING_TASK_SQL}` : ''} ORDER BY +id`, s.ws, role, ends ? 'blocked' : '', ...(ends ? [now()] : []))
     .map((t: Row) => `T${t.id} is ${t.status}${t.human_only ? ', human-only' : ''}`);
 }
 

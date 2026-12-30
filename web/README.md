@@ -5,10 +5,10 @@ sassato role set web-viewer --viewer --workspace my-project --as alice
 sassato web --workspace my-project
 ```
 
-The first line, once and by a human, makes the read-only role the page reads as. The second starts the page at
-<http://localhost:8300/>, or on another port with `--port N`; without `--workspace` it takes the one this folder is
-attached to. It runs until Ctrl+C. The Questions page is for the workspace's default human, or its only one;
-`SASSATO_WEB_HUMAN` names another.
+`sassato setup` makes the role too, and asks what the page may show. By hand: the first line, once and by a human,
+makes the read-only role the page reads as. The second starts the page at <http://localhost:8300/>, or on another port
+with `--port N`; without `--workspace` it takes the one this folder is attached to. It runs until Ctrl+C. The
+Questions page is for the workspace's default human, or its only one; `SASSATO_WEB_HUMAN` names another.
 
 <http://localhost:8300/> opens on Now, one list in three parts: what waits for you (the open questions, each with the
 command that answers it, and the tasks only a human can do), what is stuck (a worker that does not answer, a task that

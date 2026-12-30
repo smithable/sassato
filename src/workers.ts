@@ -23,8 +23,9 @@ import { sessionsGone } from './supervisor-sessions.js';
 import { openStart, placesTaken, rolesAsked } from './supervisor-start.js';
 import { providerHold } from './usage-readings.js';
 import { freeName, onOffer, taskHeld } from './supervisor-workers.js';
+import { currentProposal, renderProposal } from './worker-proposal.js';
 import { effortForTask } from './task-effort.js';
-import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry } from './workspace-settings.js';
+import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry, type WorkerLimits } from './workspace-settings.js';
 
 export type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
 export const label = ({ model, advisor }: Model): string => advisor ? `${model}+${advisor}` : model;
@@ -62,6 +63,15 @@ export function parseWorkers(value: string): WorkerEntry[] {
 }
 
 export const same = (a: Model, b: Model): boolean => a.model === b.model && a.advisor === b.advisor;
+
+/** MODEL[+ADVISOR]=LEAST-MOST,…: what may be proposed for a model (T6237), as a human sets it. */
+export function parseLimits(value: string): WorkerLimits[] {
+  return value.split(',').map((part) => {
+    const [, model, min, max] = /^([^=]+)=(\d+)-(\d+)$/.exec(part.trim()) ?? [];
+    check(model, `${part.trim() || 'An empty entry'} is not MODEL[+ADVISOR]=LEAST-MOST`);
+    return { ...parseModel(model), min: parseNumber(min), max: parseNumber(max) };
+  });
+}
 
 /** One number, by a human or a role in workers_setters. A model not listed yet goes last. Nothing that runs changes. */
 export function setWorkers(s: Store, value: string, number: string): Row {
@@ -369,7 +379,7 @@ const failed = (log: Log, error: unknown): void => log({ event: 'workers', step:
 /** `sassato workers`: each entry with its number and the sessions on it, and what the setting would decide beside today. */
 export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
   return s.snapshot(() => inLook(s, () => {
-    const { workers, workers_setters = [], workers_names = [] } = workspaceSettings(s), places = placesOf(s), entries = workers ?? [];
+    const { workers, workers_setters = [], workers_names = [], workers_limits = [] } = workspaceSettings(s), places = placesOf(s), entries = workers ?? [];
     const on = (m: Model) => places.filter((p) => same(p, m)).map(({ role, state }) => ({ role, state }));
     const others = [...new Map(places.filter((p) => !entries.some((e) => same(e, p))).map((p) => [label(p), p])).values()];
     const would = wouldDecide(s, io), lines = (would ?? []).slice(0, limit).map((x) => ({ ...(x.kind === 'finished' ? { finished: x.id } : x.kind === 'read' ? { read: x.id } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: today(s, x).text }));
@@ -379,6 +389,7 @@ export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
       not_listed: others.map((m) => ({ model: label(m), number: 0, taken: on(m).length, on: on(m) })),
       sum, maximum_workers: maximum, workers_setters,
       acts: workers_names.length > 0, workers_names,
+      ...(entries.length ? { limits: workers_limits.map((l) => ({ model: label(l), least: l.min, most: l.max })), proposal: currentProposal(s, io.now) } : {}),
       ...(would ? { decisions: lines, omitted: would.length - lines.length } : { decisions: [], none: !entries.length ? 'no number is set' : 'a STOP or an install hold stands: nothing starts or ends' }),
     };
   }));
@@ -393,6 +404,7 @@ export function renderWorkers(r: Row): string {
     ...(r.workers.length ? r.workers.map(line) : ['  no number is set']),
     ...(r.not_listed.length ? ['Not listed, so the number is 0:', ...r.not_listed.map(line)] : []),
     ...(r.maximum_workers !== null ? [`The numbers add up to ${r.sum}; the policy allows ${r.maximum_workers} workers.`] : []),
+    ...(r.proposal ? renderProposal(r.proposal) : []),
     ...(r.none && r.workers.length ? [`No decision to show: ${r.none}.`] : []),
     ...(r.decisions.length ? ['What the setting would decide, and what is decided today:', ...r.decisions.map((d: Row) => `  ${d.finished ? `${d.finished} finished` : d.read ? `${d.read} to read` : d.ready}: ${d.setting} (${d.reason}). Today: ${d.today}`)] : []),
     ...(r.omitted ? [`  and ${r.omitted} more (--limit)`] : []),

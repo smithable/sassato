@@ -46,6 +46,7 @@
     "CHANGELOG.md",
     "examples/team.config.json",
     "examples/AGENTS.md.example",
+    "examples/project-instructions.md",
     "examples/CLAUDE.md.example",
     "examples/claude-hook.mjs",
     "examples/claude-settings.example.json",

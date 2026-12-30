@@ -119,6 +119,10 @@ afresh on the next task `pick` gives, once per finish (docs/supervisor.md, "The 
 T4227: `workspace set --placement-roles a,b` (human only, a subset of `real_roles`, empty by default) lets the supervisor's
 placement step give or queue ready work for a live generation of those roles; `--placement-start-roles a` (a subset of
 `placement_roles`) also lets it start one afresh for a ready task (docs/supervisor.md, "Placing ready work").
+T6227: `workspace set --effort-roles a,b` (human only, a subset of `real_roles`, empty by default) lets the supervisor change the
+effort of a live session of those roles between two tasks, its conversation kept: `take` then answers that the task is not taken
+yet, and a mail says when to take it again. `--effort-saving claude,codex` (human only, empty by default) lets it lower idle ones while
+usage runs out before its reset. `roles` shows `running_effort` (docs/supervisor.md, "Another effort between two tasks").
 T4315: placement also honours what `pick` bars (`barredRoles`): humans, coordinators and, once `open_work_roles` is a list,
 every role outside it (an empty list bars every worker outside the workers setting). The names under that setting count as in
 it by themselves (T6207; [workers-per-model.md](workers-per-model.md)): set their model's number to 0 to give them nothing new. A `placement_roles` list that `pick` bars entirely places nothing;
@@ -200,6 +204,7 @@ advances handled notification progress or permits work in the frozen generation.
 | Command | Behavior |
 | --- | --- |
 | `init [--workspace NAME] [--humans NAME,NAME \| --config FILE] [--machine NAME] [--dry-run] [--launch builder,reviewer --new-window --as alice]` | Bare terminal init asks for workspace, human and machine names; parameters stay noninteractive. `--machine laptop` puts the name first in those of the agent roles it makes: `laptop-builder`. Optionally launch selected roles. Dry-run previews all steps without changing coordination data |
+| `setup` | The first run in a project's folder, by questions in a terminal (T5043): the project's name and yours, a short text for `CLAUDE.md` or `AGENTS.md` ([this one](../examples/project-instructions.md)), and the web page with what it may show. Enter means no to everything but the names. Nothing is written before the last answer, and Ctrl+C or the end of the input leaves everything as it was. The text is shown first and only ever added at the end of a file; settings, hooks and sign-ins are never touched. The workers `builder` and `reviewer` get the programs found on PATH. In a folder or project that exists already it keeps what is there and offers what is missing. Scripts use `init` |
 | `workspace attach PATH --as alice` | Attach a canonical directory; refuse another workspace's existing exact attachment |
 | `roles` | Role configuration and usage |
 | `role set NAME --viewer --as HUMAN` | A viewer role (T2496): a human makes it, as a new role with no provider, model or directory, and it cannot be changed or made from an existing role. It runs `supervise status`, `checkpoint show ROLE` and `tasks`, with `--json`, `said page` when a human named it with `workspace set --said-viewers`, `pending-questions --for HUMAN` when a human named it for that person with `workspace set --question-viewers`, `changes-page` when a human named it with `workspace set --changes-viewers`, `stats-page` with `workspace set --stats-viewers`, `waits-page` with `workspace set --waits-viewers`, and nothing else: every other command, init, restore, machine, migrate and index included, is refused for it before anything opens, and the three run on a read-only database. Work and mail cannot be given to a viewer: add and update `--for`/`--owner`, handoff and send refuse it, and `send all` leaves it out (T2502). Make one: `sassato role set viewer --viewer --as HUMAN --workspace NAME`; check it: `sassato tasks --json --as viewer --workspace NAME` answers, `sassato inbox --as viewer --workspace NAME` is refused ("A viewer role may only run …"). It needs a database made by this build (`sassato migrate`). |
@@ -224,6 +229,7 @@ advances handled notification progress or permits work in the frozen generation.
 | `show M<id>` of archived mail | Prints it with `archived: true`; a task's own history (`show T`, the last note beside a mail) reads live and archived rows together |
 | `search TEXT --archived` | Search the archive tables; the result says it is archived |
 | `machine` | Host load, CPU, memory and uptime; no per-job ownership attribution |
+| `version [--latest]` | The installed version and build, like `--version`. With `--latest` it also asks GitHub for the newest release (T5043): one request that names nothing of yours, made only when you run this. `--json` gives `installed`, `latest` (`null` while none is published) and `newer` |
 | `web [--port N]` | Starts the read-only page (T5039) at `http://localhost:8300/`, or on port N, for this computer only, until Ctrl+C. It reads through the viewer role `web-viewer`, which a human makes once with `role set web-viewer --viewer --as HUMAN`, and runs no scripts. `--json` prints the address and workspace. What each page needs is in [the page's guide](../web/README.md) |
 
 Use `init --config ./sassato.config.json` for a workspace and its team. See
@@ -752,6 +758,10 @@ still right, repeat it with `--seen-closed`, alone or with the numbers shown (`-
 needed). Mail to a human or a relay, to yourself, or to the task's owner is not held, nor is a `send --re T` by T's
 owner or by the session that closed it (T2819).
 
+A `send` from an agent session to one agent that asks it to take an open, unowned task is not sent while that agent's take would be
+refused: a task that wants a fresh session, another tier, a session for reviews only (T6525; [placement.md](placement.md)). It says why, and how the task is placed by
+name; `--seen-placement` sends the mail all the same.
+
 Other closed tasks and merged or closed pull requests that the mail names, or the pull requests that T's own text names when the mail names no open
 one, hold nothing (T3756): the mail is sent, and the receipt prints `Note: T… is closed (done)`, `Note: T… is closing (done, not yet confirmed)` or `Note: PR … is
 merged` for each. `--seen-pr 12,13` is still taken, and needed only by `ask-human`; given more than once, every number counts.
@@ -843,7 +853,7 @@ on the task or on a new one owned by and for the relaying role. `--relayed-by` i
 | `workspace set --handover-askers ROLE,ROLE\|none --as HUMAN` | Choose the agent senders allowed alongside humans and the controller. Replaces the default first nudge role. Existing launch prompts stay unchanged. |
 | `send ROLE --handover TEXT` | A request to a supervised generation to hand over (T3154): urgent, marked on the mail, with the fixed first line `Hand-over request (sassato send --handover).` Only such a mail is a request, for the generation and for the half-done report ([supervisor.md](supervisor.md)); any other text that starts with that line is refused. A text naming a task's hand-off or holder is refused unless `--seen-session` is given (T3259) |
 | `supervise withdraw ROLE --reason TEXT` | Withdraws a request to hand over sent by mistake (T3259): the asker's open requests to the role's current generation (a human's: anyone's) are marked withdrawn and the worker is told in one urgent mail; refused once the generation wrote ready or was replaced ([supervisor.md](supervisor.md)) |
-| `send ROLE[,ROLE]\|all TEXT [--re T1] [--urgent \| --now] [--needs-reply] [--no-confirm] [--ledger-read]` | Append message, snapshot recipients, optional task link; `all` is every agent role but the sender (a human role is reached only by name); `--needs-reply` asks each recipient for a reply or review. With `--re`, one line on stderr gives the sender the task's status and the first 200 characters of its last note, so a done or overtaken job shows. An agent's `--urgent`, `--now` or `--needs-reply` mail to another agent that asks for the review of a pull request or a head is not sent while its task is open, doing or blocked (T3803): the verdict would be refused after the read. The task is the one the asking sentence names, else `--re`, else the only one the mail opens with. The refusal names the step (`submit T1 "summary" --reviewer ROLE`, or take it first) and quotes the sentence. Mail without those flags, a verdict, a design read, a list of pull requests and a read before an install pass. `--ledger-read` is for work from outside that no session here submits (another computer, a person's own pull request): the mail ends with how to record that read, and it is refused for a task in review and for one a role here holds, blocked or not |
+| `send ROLE[,ROLE]\|all TEXT [--re T1] [--urgent \| --now] [--needs-reply] [--no-confirm] [--ledger-read] [--seen-placement]` | Append message, snapshot recipients, optional task link; `all` is every agent role but the sender (a human role is reached only by name); `--needs-reply` asks each recipient for a reply or review. With `--re`, one line on stderr gives the sender the task's status and the first 200 characters of its last note, so a done or overtaken job shows. An agent's `--urgent`, `--now` or `--needs-reply` mail to another agent that asks for the review of a pull request or a head is not sent while its task is open, doing or blocked (T3803): the verdict would be refused after the read. The task is the one the asking sentence names, else `--re`, else the only one the mail opens with. The refusal names the step (`submit T1 "summary" --reviewer ROLE`, or take it first) and quotes the sentence. Mail without those flags, a verdict, a design read, a list of pull requests and a read before an install pass. `--ledger-read` is for work from outside that no session here submits (another computer, a person's own pull request): the mail ends with how to record that read, and it is refused for a task in review and for one a role here holds, blocked or not |
 | `inbox [--peek] [--state unread\|read\|done] [--limit N]` | Unread first; marks only returned unread messages read unless --peek |
 | `sent [--limit N] [--claims]` (alias `outbox`) | Sent messages with unread/read/acked status per recipient; JSON retains receipt timestamps. Mail to a kind also lists its claims; `--claims` lists only such mail ([kinds.md](kinds.md)) |
 | `send ROLE,KIND-* TEXT` | Mail to a kind (T4245): one kind beside named roles; one eligible slot of it claims the mail ([kinds.md](kinds.md)) |
@@ -1296,7 +1306,10 @@ A job that has already started remains registered as busy and retains the existi
   its parent then (pid and program name, never arguments), since the sender itself cannot be read; the
   signal is passed on before the report, which never delays it. A sampler fault or a failure of a job run through the gate
   stops the scope or process group. Processes left after a normal end are named. Bookings with
-  leftover processes hold admission until cleanup is verified. A job whose `job run` process
+  leftover processes hold admission until cleanup is verified. A job without a scope records before
+  its launch that what it starts cannot all be followed (`pid` 0, `unlisted`, and its first process).
+  Its own runner clears that when it sees the job to its end. If the runner is lost, the released job
+  keeps it, and holds admission and its checkout until a restart of the machine (T6686). A job whose `job run` process
   is gone is released by its role's active wake loop (checked every five seconds) or
   the next job admission check. Both checks use the PID and cgroup namespaces recorded when
   the job queued. A missing or reused PID proves the runner is gone only in those same namespaces.
@@ -2360,13 +2373,17 @@ sas workspace pace high --as lead
 ```sh
 sas workspace set --workers claude-opus-5-6=4,claude-sonnet-5-6+claude-opus-5-6=2 --workers-setters lead --as HUMAN
 sas workers set claude-opus-5-5 0 --as lead   # one number, by a human or a role in --workers-setters
+sas workspace set --workers-limits claude-opus-5-6=1-6 --as HUMAN   # what `workers` may propose for a model; changes no number
 sas workers                                   # places taken per model, and what the numbers decide
-sas workers move opus-1,opus-2 --dry-run --as lead   # what moving them would change; writes nothing
+sas workers move opus-1,opus-2 --dry-run --as lead   # what moving them would change and what is missing; writes nothing
 sas workers move opus-1,opus-2 --as HUMAN     # puts the names under the numbers; --back takes them out
+sas workers move opus-6 --checkout ~/wt/opus-6 --as HUMAN   # a name that has never run, with its own registered folder
 ```
 
 The numbers decide only for names a human has moved under the setting (`workers_names`, none by default). `workers move` says for
-each name what may be done with it before and after, and cancels a change stored or a start asked for. For every other name they are a report ([supervisor.md](supervisor.md), "Workers per model"). An entry written
+each name what may be done with it before and after, and cancels a change stored or a start asked for. It also gives the name all
+that a start needs (the supervisor's lists, a place in its policy, a folder), so the supervisor starts it like any other; when something
+is missing that it cannot give, it moves nothing and names it all, as `--dry-run` does before a human is asked. For every other name they are a report ([supervisor.md](supervisor.md), "Workers per model"). An entry written
 `MODEL=N:reviews-only` is started for requested reads and never for a task to do.
 `workers` lists each model with its number and the sessions on it, then each finished worker and ready task with what the
 setting would decide and what is decided today (`--limit`, 50 by default). `--workers none` clears the list.

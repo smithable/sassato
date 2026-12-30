@@ -5,7 +5,7 @@ import { cli, fixture, moved, NEW, OLD, PAIR, ROOM, SOL } from './fixtures/worke
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { barredRoles, offeredTask, pick } from '../dist/pick.js';
 import { pickWithAdvice } from '../dist/placement-advice.js';
@@ -13,7 +13,7 @@ import { keepUsageSample } from '../dist/usage-advisory.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, setRole } from '../dist/coordination.js';
-import { reviewTask, submitTask, takeTask, answerQuestion } from '../dist/tasks.js';
+import { addDependency, reviewTask, submitTask, takeTask, answerQuestion } from '../dist/tasks.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { drainReported } from '../dist/placement.js';
 import { proposeRule } from '../dist/rules.js';
@@ -23,7 +23,7 @@ import { startable } from '../dist/supervisor-start.js';
 import { requestStop, resumeWork } from '../dist/control.js';
 import { setHold } from '../dist/install-hold.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
-import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { addSupervisorRoles, getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { assertRunsOn, noPlace, openStart, placesTaken, requestStart } from '../dist/supervisor-start.js';
 import { startAll } from '../dist/supervisor-startall.js';
 import { startNext } from '../dist/supervisor-next.js';
@@ -34,7 +34,8 @@ import { assertFinishStart, reportLong, returnPicked } from '../dist/supervisor-
 import { nextSettings, storeNext } from '../dist/role-next.js';
 import { moveNames } from '../dist/workers-names.js';
 import { inLook, once as askOnce, readOnce } from '../dist/look.js';
-import { placementRoles } from '../dist/supervisor-placement.js';
+import { placementRoles, startCheckout } from '../dist/supervisor-placement.js';
+import { registerCheckout } from '../dist/checkouts.js';
 import { finishBySetting, parseWorkers, placesOf, setWorkers, settingRefusal, workersReport } from '../dist/workers.js';
 
 const HOURS = 3_600_000;
@@ -386,6 +387,45 @@ test('a parked task keeps the generation of every name but one under the setting
     f.s.run("UPDATE tasks SET status=? WHERE owner='opus-1' AND status!='done'", status);
     assert.match(idleBlocker(f.s, worker(f, 'opus-1')), new RegExp(`holds T\\d+ \\(${status}\\)`));
   }
+});
+
+const FUTURE = () => new Date(Date.now() + HOURS).toISOString(), PAST = () => new Date(Date.now() - HOURS).toISOString();
+const set = (f, id, patch) => { for (const [key, value] of Object.entries(patch)) f.s.run(`UPDATE tasks SET ${key}=? WHERE id=?`, value, Number(id.slice(1))); };
+
+test('an open task that cannot be started yet keeps only a name outside the setting; in progress it keeps every name (T6822)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=2` });
+  setWorkspaceSettings(f.s, { workers_names: ['opus-1'] });
+  const first = f.task('Comes first'); set(f, first, { status: 'blocked' });
+  const held = (role) => idleBlocker(f.s, worker(f, role));
+  // Named for it and owned by it alike.
+  for (const [role, named] of [['opus-1', { forRole: 'opus-1' }], ['opus-2', { owner: 'opus-2' }]]) { f.live(role, { model: NEW }); addDependency(f.s, f.task(`Waits, for ${role}`, named), first); }
+  const [mine, other] = ['opus-1', 'opus-2'].map((role) => `T${f.s.get('SELECT id FROM tasks WHERE title=?', `Waits, for ${role}`).id}`), holds = new RegExp(`^holds ${mine} \\(open\\)$`);
+  assert.equal(held('opus-1'), undefined, 'waits on a task not done'); assert.equal(held('opus-2'), `holds ${other} (open)`, 'the rule of today for the other name');
+  set(f, mine, { owner: 'opus-1' }); assert.equal(held('opus-1'), undefined, 'owned, it waits as well');
+  set(f, mine, { status: 'doing' }); assert.equal(held('opus-1'), `holds ${mine} (doing)`, 'in progress it holds, whatever it waits on');
+  set(f, mine, { status: 'open' }); set(f, first, { status: 'done' }); assert.match(held('opus-1'), holds, 'ready');
+  set(f, mine, { not_before: FUTURE() }); assert.equal(held('opus-1'), undefined, 'its time is still to come');
+  set(f, mine, { not_before: PAST() }); assert.match(held('opus-1'), holds, 'its time has come');
+  // One that waits hides no other that is ready.
+  set(f, mine, { not_before: FUTURE() }); const ready = f.task('Ready', { forRole: 'opus-1' }); assert.equal(held('opus-1'), `holds ${ready} (open)`);
+});
+
+test('a name let go with a waiting task is started for it when it is ready, and not before (T6822)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), first = f.task('Comes first'); set(f, first, { status: 'blocked' });
+  const waits = f.task('Waits', { forRole: 'opus-1' }), later = f.task('Later', { forRole: 'opus-1' }); addDependency(f.s, waits, first); set(f, later, { not_before: FUTURE() });
+  f.live('opus-1', { model: NEW }); assert.equal(finish(f, 'opus-1'), 'retire');
+  f.s.run("DELETE FROM managed_transitions WHERE worker_id='w-opus-1'"); f.s.run("DELETE FROM managed_workers WHERE role='opus-1'");
+  assert.deepEqual([f.round(), f.round()].map((r) => [...r]), [[], []], 'nothing to start yet');
+  set(f, first, { status: 'done' });
+  assert.deepEqual([...f.round()], [`${waits} opus-1 ${NEW}`]);
+});
+
+test('the log says why a name under the setting is kept, once for each time the reason changes (T6822)', (t) => {
+  const f = moved(t, `${NEW}=2`, ['opus-1']), log = [], io = { log: (e) => log.push(e) }, kept = () => log.splice(0).filter((e) => e.kept).map((e) => `${e.kept} ${e.reason}`);
+  const id = f.task('Work', { owner: 'opus-1' }); f.live('opus-1', { model: NEW }); f.live('opus-2', { model: NEW });
+  f.round(io); f.round(io); assert.deepEqual(kept(), [`opus-1 holds ${id} (open)`], 'once, and not for a name outside the setting');
+  set(f, id, { status: 'doing' }); f.round(io); f.round(io); assert.deepEqual(kept(), [`opus-1 holds ${id} (doing)`]);
+  set(f, id, { status: 'done' }); f.round(io); assert.deepEqual(kept(), [], 'nothing keeps it');
 });
 
 test('a name under the setting is in none of the lists it replaces, and a name that is not keeps them (T4727)', async (t) => {
@@ -814,7 +854,7 @@ test('a slot that becomes free is told of the kind\'s read once, stays its reade
   f.round(); assert.deepEqual(told(), [], 'nobody is free');
   f.s.run("UPDATE tasks SET status='done' WHERE id=?", busy[1]);
   requestStop(f.s, ['lead']); f.round(); assert.deepEqual(told(), []); resumeWork(f.s, ['lead']);
-  assert.deepEqual(f.round().log.map((e) => [e.step, e.task, e.role]), [['read-given', id, 'opus-2']]);
+  assert.deepEqual(f.round().log.filter((e) => !e.kept).map((e) => [e.step, e.task, e.role]), [['read-given', id, 'opus-2']]);
   // The other one is free too now, and comes first by name: the read stays where it was given.
   f.s.run("UPDATE tasks SET status='done' WHERE id=?", busy[0]); f.round();
   assert.deepEqual(told(), ['opus-2']); assert.equal(readHeld(f.s, 'opus-2'), id); assert.equal(readHeld(f.s, 'opus-1'), undefined);
@@ -913,7 +953,7 @@ test('two reads of one round go to two free slots, a third waits for a free name
 });
 
 test('a human moves names under the setting and back; a dry run says the same and writes nothing (T4728)', (t) => {
-  const f = fixture(t, { workers: `${NEW}=1`, placement: ['opus-2'] });
+  const f = fixture(t, { workers: `${NEW}=1`, placement: ['opus-2'], homes: true });
   const events = () => f.s.get('SELECT max(id) id FROM events').id, names = () => workspaceSettings(f.s).workers_names ?? [], lists = () => { const { workers_names, ...rest } = workspaceSettings(f.s); return rest; };
   f.live('opus-1', { model: OLD });
   const before = lists(), at = events(), dry = f.as('lead', () => moveNames(f.s, 'opus-1, opus-2,sol-1', { dryRun: true }));
@@ -928,11 +968,11 @@ test('a human moves names under the setting and back; a dry run says the same an
   const back = moveNames(f.s, 'opus-2', { back: true });
   assert.deepEqual([names(), back.moved], [['opus-1', 'sol-1'], 'back']); assert.match(text(back.names[0].then), /--placement-roles[^]*keeps claude-opus-5-6/);
   setWorkspaceSettings(f.s, { real_roles: ['opus-1'], finish_roles: [], placement_roles: [] });
-  assert.match(text(moveNames(f.s, 'opus-3').names[0].then), /not started or replaced by the supervisor at all: not in --real-roles/);
+  assert.match(text(f.as('lead', () => moveNames(f.s, 'opus-3', { dryRun: true })).names[0].today), /not started or replaced by the supervisor at all: not in --real-roles/);
 });
 
 test('names that cannot be moved are refused, and then none is (T4728)', (t) => {
-  const f = fixture(t, { workers: `${NEW}=1` }); moveNames(f.s, 'opus-1');
+  const f = fixture(t, { workers: `${NEW}=1`, homes: true }); moveNames(f.s, 'opus-1');
   setWorkspaceSettings(f.s, { orchestrator: 'sol-1', named_roles: ['sol-2'] });
   for (const [given, back, why] of [['opus-2,opus-1', false, /opus-1 is under the workers setting already/], ['opus-1,opus-2', true, /opus-2 is not under/], ['opus-2,opus-2', false, /once/], ['opus-2,nobody', false, /nobody/],
     ['opus-2,sol-1', false, /only workers; sol-1/], ['opus-2,sol-2', false, /only workers; sol-2/], ['opus-2,human', false, /only workers; human/]]) {
@@ -943,7 +983,7 @@ test('names that cannot be moved are refused, and then none is (T4728)', (t) => 
 
 const outcomes = (f, role) => f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-start' AND entity_id=? ORDER BY id", role).map((e) => ({ action: e.action, ...JSON.parse(e.detail) }));
 test('moving a name under the setting cancels what was stored or asked for it, and leaves a restart alone (T4728)', (t) => {
-  const f = fixture(t, { workers: `${NEW}=2` }), free = f.task('Free'), named = f.task('Named', { forRole: 'opus-3' }), started = f.task('Started', { needs: 'tier-3' }); f.as('sonnet-opus-1', () => takeTask(f.s, started));
+  const f = fixture(t, { workers: `${NEW}=2`, homes: true }), free = f.task('Free'), named = f.task('Named', { forRole: 'opus-3' }), started = f.task('Started', { needs: 'tier-3' }); f.as('sonnet-opus-1', () => takeTask(f.s, started));
   f.live('opus-1', { model: NEW }); storeNext(f.s, 'opus-1', { model: OLD });
   // What today's finish asks for: a free task given to the name, with the request that picked it.
   f.s.run("UPDATE tasks SET owner='opus-2',for_role='opus-2' WHERE id=?", Number(free.slice(1))); f.asked('opus-2', { task: free, by: 'finish', picked: true });
@@ -958,7 +998,7 @@ test('moving a name under the setting cancels what was stored or asked for it, a
 
 test('a start after a death or at the service\'s start is left alone for work in progress and cancelled for a task only assigned, both ways (T4728)', (t) => {
   for (const back of [false, true]) for (const by of ['restart', 'service-start']) for (const status of ['open', 'doing', 'review']) {
-    const f = fixture(t, { workers: `${NEW}=0` }), id = f.task('Its own', { forRole: 'opus-1' }), what = `${by} ${status} ${back ? 'back' : 'under'}`;
+    const f = fixture(t, { workers: `${NEW}=0`, homes: true }), id = f.task('Its own', { forRole: 'opus-1' }), what = `${by} ${status} ${back ? 'back' : 'under'}`;
     f.s.run("UPDATE tasks SET owner='opus-1',status=? WHERE id=?", status, Number(id.slice(1)));
     if (back) moveNames(f.s, 'opus-1'); f.asked('opus-1', { task: id, by });
     const [row] = moveNames(f.s, 'opus-1', { back }).names, row2 = f.s.task(id);
@@ -967,7 +1007,7 @@ test('a start after a death or at the service\'s start is left alone for work in
 });
 
 test('moving a name back cancels the start the setting asked for, frees its task and place, and starts nothing on it again (T4728)', (t) => {
-  const f = moved(t, `${NEW}=1`, ['opus-1']), id = f.task('A'); f.round(); assert.equal(f.s.task(id).owner, 'opus-1');
+  const f = moved(t, `${NEW}=1`, ['opus-1'], { homes: true }), id = f.task('A'); f.round(); assert.equal(f.s.task(id).owner, 'opus-1');
   const asked = openStart(f.s, 'opus-1'), [row] = moveNames(f.s, 'opus-1', { back: true }).names;
   assert.match(row.cancelled[0], new RegExp(id)); assert.equal(f.s.task(id).owner, null); assert.equal(placesTaken(f.s).size, 0);
   // The supervisor that had read the request before says nothing twice, and frees nothing of a later holder.
@@ -1005,11 +1045,94 @@ test('the orchestrator is never ended at a task boundary, takes no place and wai
 });
 
 test('the command that moves names: its text, JSON, the dry run for any role, and refusals (T4728)', (t) => {
-  const f = fixture(t, { workers: `${NEW}=1` }), ok = (r) => { assert.equal(r.status, 0, r.stderr); return r.stdout; };
+  const f = fixture(t, { workers: `${NEW}=1`, homes: true }), ok = (r) => { assert.equal(r.status, 0, r.stderr); return r.stdout; };
   assert.match(ok(f.run(['workers', 'move', 'opus-1', '--dry-run'], 'lead')), /^Nothing is changed\. Moving under the workers setting would mean:\nopus-1 \(claude-opus-5-6, no session\)\n  today\n/);
   assert.equal(JSON.parse(ok(f.run(['workers', '--json']))).acts, false);
   const refused = f.run(['workers', 'move', 'opus-1'], 'lead'); assert.notEqual(refused.status, 0); assert.match(refused.stderr, /human/i);
   assert.match(ok(f.run(['workers', 'move', 'opus-1,opus-2'])), /^Moved under the workers setting:[^]*Under the setting: opus-1, opus-2\n$/);
   assert.deepEqual(JSON.parse(ok(f.run(['workers', 'move', 'opus-1', '--back', '--json']))).workers_names, ['opus-2']);
   assert.notEqual(f.run(['workers', 'move']).status, 0);
+});
+
+/** A name made and never used: in no list, not in the policy, with no folder. */
+function fresh(t, workers = `${NEW}=1`, more = {}) {
+  const f = fixture(t, { workers, homes: true, ...more });
+  setRole(f.s, 'opus-7', { kind: 'agent', provider: 'claude', model: OLD, permission_mode: 'auto' });
+  f.dry = (names = 'opus-7', options = {}) => f.as('lead', () => moveNames(f.s, names, { dryRun: true, ...options }));
+  f.round = () => f.as('lead', () => workersRound(f.s, { log() {}, room: ROOM, blocked: () => false })).map((x) => `${x.task} ${x.role} ${x.model}`);
+  f.starts = (role = 'opus-7') => f.as('lead', () => startCheckout(f.s, role));
+  return f;
+}
+const LISTS = ['supervised_roles', 'replace_roles', 'actuate_roles', 'real_roles'];
+
+test('a fresh name with no history is started by the supervisor after one command of a human (T6717)', (t) => {
+  const f = fresh(t), id = f.task('Ready'), limit = getSupervisorPolicy(f.s).maximum_workers, others = workspaceSettings(f.s).supervised_roles;
+  assert.deepEqual(f.round(), []);
+  const made = f.run(['workers', 'move', 'opus-7', '--checkout', f.home.spare.path]); assert.equal(made.status, 0, made.stderr);
+  assert.match(made.stdout, /also done\n {4}- put in --supervised, --replace-roles, --actuate-roles, --real-roles[^]*worker roles; its limit stays 6[^]*given its folder[^]*home-spare/);
+  const settings = workspaceSettings(f.s), policy = getSupervisorPolicy(f.s);
+  for (const list of LISTS) assert.deepEqual(settings[list], [...others, 'opus-7'], list);
+  assert.deepEqual([settings.workers_names, settings.finish_roles, policy.worker_roles.at(-1), policy.maximum_workers], [['opus-7'], others, 'opus-7', limit]);
+  assert.equal(f.s.role('opus-7').working_dir, f.home.spare.path);
+  assert.deepEqual(f.round(), [`${id} opus-7 ${NEW}`]);
+  const asked = openStart(f.s, 'opus-7'); assert.deepEqual([asked.checkout, asked.by], [f.home.spare.checkout, 'workers']);
+  // What the claim of the start asks of the records.
+  f.as('lead', () => { startable(f.s, 'opus-7', id, asked.checkout, true, undefined, asked); assertFinishStart(f.s, 'opus-7', asked); assertBySetting(f.s, 'opus-7', asked); });
+  // Once it has run, it goes back to where it ran.
+  f.s.event('supervisor-replace', 'opus-7', 'retired', { worker_id: 'old', generation: 1, checkout_id: f.home['opus-3'].checkout });
+  assert.equal(f.starts(), f.home['opus-3'].checkout);
+});
+
+test('work named for a fresh name starts it, and a name that is only configured is never started by itself (T6717)', (t) => {
+  const f = fresh(t), id = f.task('Named', { forRole: 'opus-7' });
+  setRole(f.s, 'opus-7', { working_dir: f.home.spare.path });
+  setWorkspaceSettings(f.s, { ...Object.fromEntries(LISTS.map((list) => [list, ['opus-7']])), finish_roles: [], placement_roles: ['opus-7'], placement_start_roles: ['opus-7'] });
+  assert.equal(f.starts(), undefined, 'the lists alone are no word for a first start');
+  assert.match(f.dry().names[0].added.join(), /its folder is where it starts first/);
+  moveNames(f.s, 'opus-7'); assert.deepEqual(f.round(), [`${id} opus-7 ${NEW}`]);
+  moveNames(f.s, 'opus-7', { back: true });
+  assert.equal(f.starts(), undefined, 'nor is a folder left by a move that was taken back');
+});
+
+test('a dry run names all that is missing at once, for any role, and the move is refused as a whole until it is there (T6717)', (t) => {
+  const f = fresh(t), at = () => f.s.get('SELECT max(id) id FROM events').id;
+  setRole(f.s, 'sol-7', { kind: 'agent', provider: 'codex', model: SOL, working_dir: f.home['sol-1'].path });
+  const before = at(), [opus, sol] = f.dry('opus-7,sol-7').names;
+  assert.match(opus.missing.join('\n'), /^a folder of its own: name a registered checkout with --checkout DIR/);
+  assert.match(sol.missing.join('\n'), /home-sol-1 is also that of sol-1/);
+  assert.throws(() => moveNames(f.s, 'opus-1,opus-7'), /Nothing is moved[^]*opus-7: a folder of its own/);
+  assert.equal(at(), before, 'neither wrote anything'); assert.equal(workspaceSettings(f.s).workers_names, undefined);
+  const said = f.run(['workers', 'move', 'opus-7', '--dry-run'], 'lead'); assert.equal(said.status, 0, said.stderr);
+  assert.match(said.stdout, /missing, and the move is refused until it is there\n {4}- a folder of its own/);
+  const missing = (role, checkout) => f.dry(role, { checkout }).names[0].missing.join('\n');
+  assert.equal(missing('opus-7', f.home.spare.checkout), '', 'an ID does as well as a folder');
+  assert.match(missing('opus-7', '/nowhere'), /no registered checkout is \/nowhere/);
+  assert.match(missing('sol-7', f.home.spare.path), /Codex sandbox mode is missing[^]*Codex approval policy is missing/);
+  const other = join(f.dir, 'other'); spawnSync('git', ['init', '-q', other]); registerCheckout(f.s, other);
+  assert.match(missing('opus-7', other), /policy does not include the checkout repository/);
+  f.s.event('wake-enrollment', 'opus-7', 'opened', {}); assert.match(missing('opus-7', f.home.spare.path), /open waiter enrollment/);
+  // Git and Codex are asked before the write begins, and what changed since then refuses it.
+  const tx = f.s.tx; f.s.tx = (fn) => { f.s.tx = tx; setRole(f.s, 'opus-2', { model: OLD }); return f.s.tx(fn); };
+  assert.throws(() => moveNames(f.s, 'opus-1'), /changed while the names were checked/);
+  assert.equal(workspaceSettings(f.s).workers_names, undefined);
+  assert.throws(() => f.dry('opus-1,opus-2', { checkout: f.home.spare.path }), /one name/);
+  assert.throws(() => moveNames(f.s, 'opus-1', { back: true, checkout: f.home.spare.path }), /one name/);
+});
+
+test('a name that has run goes back to its last folder and is given no other, and one with a session keeps its own (T6717)', (t) => {
+  const f = fresh(t); f.s.event('supervisor-replace', 'opus-1', 'retired', { worker_id: 'old', generation: 1, checkout_id: f.home['opus-1'].checkout }); f.live('opus-2', { model: NEW });
+  assert.match(f.dry('opus-1', { checkout: f.home.spare.path }).names[0].missing.join(), /goes back to its last folder, \S+home-opus-1/);
+  assert.match(f.dry('opus-2', { checkout: f.home.spare.path }).names[0].missing.join(), /has a session of the supervisor/);
+  assert.deepEqual(f.dry('opus-1,opus-2').names.map((n) => [n.added, n.missing]), [[[], []], [[], []]]);
+  moveNames(f.s, 'opus-1,opus-2');
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='workers-name'").n, 0);
+});
+
+test('the lists take as many names as the policy, and a policy that is full is said before a human is asked (T6717)', (t) => {
+  const f = fresh(t), more = Array.from({ length: 26 }, (_, i) => `worker-${i}`), six = workspaceSettings(f.s).supervised_roles;
+  for (const role of more) setRole(f.s, role, { kind: 'agent', provider: 'claude' });
+  setWorkspaceSettings(f.s, { supervised_roles: [...six, ...more] });
+  assert.throws(() => f.dry('opus-7', { checkout: f.home.spare.path }), /supervised_roles lists at most 32/);
+  setWorkspaceSettings(f.s, { supervised_roles: six }); addSupervisorRoles(f.s, more, 6);
+  assert.match(f.dry('opus-7', { checkout: f.home.spare.path }).names[0].missing.join(), /names 32 worker roles already/);
 });

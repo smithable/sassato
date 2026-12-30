@@ -395,6 +395,13 @@ in a fact grants no permission. Existing generations keep their original launch 
 
 A request to hand over is marked, never read from words (T3154): `sassato send ROLE --handover TEXT` sends it urgent, stores the mark on the mail and starts it with the fixed line `Hand-over request (sassato send --handover).`; any other mail that starts with that line, after blanks or in any letter case, is refused. The supervised first words tell a generation to hand over only for urgent mail from one who may ask whose first line is exactly that line; a mail that only mentions a hand-over is none. A generation started by an older build still reads the words of an urgent mail: until it is replaced, a sender keeps the words 'hand over' out of urgent mail to it unless the mail is a request (nothing enforces this). Mail sent before the install carries no mark, so a request still outstanding then is sent again with `--handover`, or the half-done report never says it.
 
+A worker that cannot meet a request tells whoever asked, by urgent mail. The controller is a program and never receives mail,
+so a request it sends by itself ends with the role to tell instead (T6254): the first of `replace_tells`, else of the nudge
+chain, that is not the worker, has a running session or waiter and is under no STOP; with none, the default human. It is
+looked up at each request, so a generation started earlier gets the present answer. A controller role that has a session of
+its own is answered directly, as a human or an agent is. The receipt check is unchanged: the mail counts as received only
+when that role has received it.
+
 A request sent by mistake is withdrawn (T3259): `sassato supervise withdraw ROLE --reason TEXT`, by its asker or a human, marks each open request from the actor (a human: from anyone) to the role's current generation withdrawn (a `handover-withdrawn` event on each mail) and sends the worker one urgent mail to write no ready for it. The generation is then as never asked: the half-done report leaves a withdrawn request out, a later request is one again, and `supervise ready` is refused while every request this generation got is withdrawn (read again inside its write), so a worker that read the request before the withdrawal cannot act on it. The mail names only the mail id, without the words an older generation reads as a request; the reason is kept in the event. The attended path's ready is not checked: attended sessions are run by a person. A request already acted on is refused with the reason: the generation is no longer running (it wrote ready), or the request went to an earlier generation, which a replacement followed. Since that mistake (Fable's M12994, meant only to change a task's holder), `send --handover` refuses a text that names a task's hand-off or holder (`handoff`, `hand-off`, `holder`, `holds T…`) unless `--seen-session` says the session's replacement is meant.
 A handover that is half done is said once, in one log line (`handover-late`) and one urgent mail to the first of the nudge chain that is neither the role nor the supervisor: a marked request to hand over (`send --handover`) from one who may ask, with no ready 15 minutes later, or a ready generation still not replaced 15 minutes later, with the reasons. Nothing is ended for it (H332).
 A start for a Codex role runs the same bootstrap as a Claude role, with three differences. Before the bootstrap registers, it seeds a conversation with one short model call (`codex exec`, a fixed one-line prompt that asks for no tool use), starts the app server on a socket in the generation's runtime directory, and starts a sidecar beside it; a seed that fails ends the generation before it registers. At release it becomes the Codex window attached to that conversation. The sidecar queues the real prompt once, and asks for the watch grant only when the generation registered that same conversation (`external_id`), so a grant is as strong as the generation's own token and no command line reaches it. Executable, version and settings are checked before any intent, so a refusal there blocks nothing; the seed, the sockets and the window have the bootstrap's 120 s deadline, which a worst-case seed (60 s) and socket wait (20 s) leave about 40 s of margin in. A Codex generation's sidecar that is killed outright (SIGKILL, low memory) is seen by nobody: the window stays up unwatched until the supervisor reads the unit itself (a later task). After a stop the watch returns `stopped` and the sidecar exits 0, leaving the window as it is. A process the worker leaves running, a helper of the provider's included,
@@ -519,6 +526,46 @@ checkpoint intact. It writes no ready transition or brief and requests no new wo
    Retirement requires both supervisor locks and proof that the generation is gone (see
    “Retiring a record”). Respect any refusal. This command starts nothing. A new start
    requires separate authorization and the usual launch checks.
+
+### Another effort between two tasks (T6227)
+
+A live session keeps its conversation while its effort changes, so a worker need not end because its next task asks for
+another level. `workspace set --effort-roles a,b` (human only, a subset of `real_roles`, empty by default) turns it on.
+
+1. The worker takes a task that asks for another level than it runs at (the task's own effort, else what its tier or kind
+   asks, else the role's: the same decision as for a start). `take` writes a request, answers that the task is **not taken
+   yet** (exit 4), and the worker ends its turn. The placement rules judge that take at the level it would run at.
+2. The supervisor's round changes the level when the session is at rest (below), and mails the worker to take the task again.
+3. The second `take` goes through. A request is answered once for a task and generation: when the level was not changed, the
+   take is judged at the level that runs, so a tier-1 task is refused to an Opus left at medium and goes to another worker.
+
+**At rest** means all of: the same generation and process, no task in `doing`, no STOP, install hold, protected lock or job of
+the role, and a turn that has ended. For Claude that is a turn-end mark at least ten seconds old with nothing written by the
+role since (a hook can hold a turn open after its mark), an armed waiter, and its own terminal, reached through its recorded
+holder, showing the prompt open, empty and not "esc to interrupt". A line somebody half wrote, an open question, a person
+attached to the terminal or a screen that cannot be followed each hold it. For Codex the app server says the conversation is
+idle. A request not carried out in ten minutes is refused. Nothing is changed in the middle of a task.
+Meanwhile the task is held for that worker: no other is started for it, and the worker is not asked to finish.
+
+**How** (`src/effort-adaptors.ts`). Claude Code: Shift+Up or Shift+Down at its prompt, one level a key, which it keeps for the
+session only; `/effort` is not used, since it saves the level as the user's default. It needs Claude Code 2.1.311, and a model
+that keeps its prompt cache over the change (Opus, Sonnet and Haiku from 5.5, Fable from 5.1); any other asks first and would
+read its whole conversation again at full price, so it is left alone. Codex: `thread/settings/update` with the effort alone, on
+the generation's own app server (an experimental method, seen on 0.177.3); what it does to the cache is not documented.
+
+**The record** is never above what runs: a lower level counts from the moment it is given, a higher one once the session shows
+it, for Claude in its next command (`CLAUDE_EFFORT`) or turn-end hook and for Codex in `thread/read`. A supervisor that stops
+half-way leaves a `sent` step which that proof settles. Placement, reviews and the author's record on a task all read this level.
+Events of `supervisor-effort` on the role: `requested`, `sent`, `changed` or `kept` (with `from`, `to`, `source`, `why` and the
+reason it was kept), `level` and `told`; the service log has an `effort` line for each. `roles` shows `running_effort` and
+where it comes from.
+
+**To save usage.** `workspace set --effort-saving claude,codex` (human only, empty by default) lets the round lower idle sessions
+of those providers in `effort_roles` to medium, one a round, without waking them, while the usage advice says that a window
+runs out before its reset (`usage-pace`, confirmed by a fresh reading), and put them back when that is over. An old or
+missing reading changes nothing. A Claude session is put back after its next turn, which first shows the level it had. Only a role's own default is lowered: never a task's own effort, tier-1, critical or UI work, never
+below medium, and never below what a task the worker still holds in review or parked must have. `taskEffort` in
+`src/effort-change.ts` is the one place that decides this.
 
 ### Another model at the next start (T4672)
 
@@ -669,6 +716,9 @@ the supervisor logs what it would decide beside what it decided, and `sassato wo
   first round and in every tenth after it (T5214), so what stood only between two of those is not in it; `sassato workers`
   shows the present at any time. With no number set, during
   a STOP of the supervisor or during an install hold there is none. A failure is logged as `skipped` and the round goes on.
+- **Proposed numbers** (T6237). Every ten minutes the round keeps an event `workers-proposal`: a number per model from the
+  usage, the machine and the work that waits, for a human or a role in `workers_setters` to weigh. It acts on nothing
+  ([workers-per-model.md](workers-per-model.md#proposed-numbers)).
 
 ### A start's place, and what it runs on (T4726)
 
@@ -701,7 +751,9 @@ stand before the setting as they do before the lists.
   the setting takes a task that names no role, the setting is asked again: above its number, on an entry for reviews only,
   or started for a read, it is refused; work that names it goes on. A worker is never asked while it holds work. A **parked task does not keep
   its generation**: the task stays the name's, and `ready`, the replacement's read and the check before the signal let it pass
-  for this finish only. A hand-over to a new generation, and every name outside the setting, keep the rule of T3664 and T3779.
+  for this finish only. The same holds for an **open task that cannot be started yet** (T6822): a task it depends on is not done, or its
+  not-before is still to come. A fresh worker is started for the name when it is ready, and not before. Why a running name is kept is in the
+  supervisor's log (`"event":"workers","kept":"opus-1"`), once each time the reason changes. A hand-over to a new generation, and every name outside the setting, keep the rule of T3664 and T3779.
 - **A requested read** comes before any task to do. It is a task in review at its latest submission with no verdict, asked of a
   name under the setting or of a kind that has one. The first entry in order that fits the name or the kind, that the review
   rules let read that author, and that has a free place starts it, entries for reviews only included.
@@ -735,12 +787,26 @@ stand before the setting as they do before the lists.
 
 The fourth step of [workers-per-model.md](workers-per-model.md). `sassato workers move ROLE[,ROLE] --as HUMAN` puts names
 under the setting and `--back` takes them out, all of them or none, in one transaction. `--dry-run` says the same, writes
-nothing and is open to every role. No list is changed, so a name moved back is run by its lists again.
+nothing and is open to every role. The lists the setting replaces are not changed, so a name moved back is run by them again.
+
+- **What it gives a start of the name** (T6717), so that one command puts a name to use: a place in `supervised_roles`,
+  `replace_roles`, `actuate_roles` and `real_roles`; a place in the policy's `worker_roles`, whose `maximum_workers` stays;
+  and, for a name that has never run, its folder. That is the registered checkout given with `--checkout DIR|ID` (one name at
+  a time), else the one the role is configured with. It must be the name's own: a folder another agent role is configured
+  with, or a checkout another role holds, is refused. The move sets it on the role and records it (event `workers-name`,
+  `folder`), and only that record lets the setting start a name with no retired generation; the lists and a configured
+  folder alone do not. On that record the first launch also seeds a missing notification cursor, as on a human's own start
+  request, for the setting's start in that folder only. A name that has run goes back to its last checkout and takes no `--checkout`. `--back` takes the
+  name out of none of this.
+- **What it cannot give** refuses the whole move, with everything that is missing named at once, and `--dry-run` names the
+  same before a human is asked: an unregistered or shared folder, a repository outside the policy, a Codex role's sandbox or
+  approval setting, an open waiter enrollment without a session, a missing notification cursor, a block. These are the
+  conditions of `supervise check` that are the name's own. What passes by, such as a STOP or a full house, is not among them.
+  `restart_roles` stays a switch of its own, and the answer says when the name is not in it.
 
 - **What it says**, for each name: its model and session, what the supervisor may do with it by the rules it leaves, what by
-  the rules it comes under with the numbers as they are now, what is cancelled and what goes on. A name outside
-  `supervised_roles`, `replace_roles`, `actuate_roles` or `real_roles` is said not to be started, with the list it lacks: the
-  move adds it to none.
+  the rules it comes under with the numbers as they are now, what the move also does, what is missing, what is cancelled and
+  what goes on.
 - **What it cancels.** A change stored for the name's next start (`role set --at-next-start`). A start asked for and not yet
   made, whoever asked: its outcome is `refused` with `cancelled: true`, a task the supervisor picked for it is free again, and
   a task a person gave the name stays the name's. With `--back`, the setting's request to finish, when the name is not in

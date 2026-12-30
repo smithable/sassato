@@ -3,6 +3,7 @@
 // fresh start of the first model in the setting's order that may do it and has a free place, on the lowest free name of that
 // model's family. It grants no new launch authority: the start is the existing start request, checked again at its claim and
 // in the transaction of its launch intent. What a finished worker does next is finishBySetting (workers.ts).
+import { awaited } from './effort-change.js';
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
@@ -12,16 +13,17 @@ import { providerOfFamily } from './model-needs.js';
 import { familyOf } from './placement.js';
 import { barredRoles } from './pick.js';
 import { WORKERS_BY } from './supervisor-next.js';
-import { allBound, allOnOffer, lastCheckout, lastRetired, noRoomNow, once, readOnce, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
+import { allBound, allOnOffer, lastRetired, noRoomNow, once, readOnce, startAskedFor, startBlock, startCheckout, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, tellReaders } from './supervisor-reads.js';
 import { blockedRole } from './supervisor-successor.js';
+import { idleBlocker } from './supervisor-idle.js';
 import { askStart, START, type Asked } from './supervisor-start.js';
 import { startEffort } from './task-effort.js';
 import { taskLevels } from './task-levels.js';
 import { allHandedOff, change } from './tasks.js';
 import { countOf, label, nameFits, placesOf, same, unfit, wouldDecide, type Model, type Would } from './workers.js';
-import { MAX_WORKERS, workspaceSettings } from './workspace-settings.js';
+import { MAX_WORKERS, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: number; /** the supervisor has blocked the role, or has it in recovery */ blocked: (role: string) => boolean }
 
@@ -74,12 +76,13 @@ function refusedTwice(s: Store, task: string, now: number): boolean {
 export const taskHeld = (s: Store, row: Row, now: number): string | undefined => {
   const id = `T${row.id}`;
   return startAskedFor(s, id) ? 'a start is asked for it' : allHandedOff(s).has(id) ? 'a hand-over of it is open' : allBound(s).has(row.id) ? 'a checkout is bound to it'
-    : onOffer(s, row, now) ? 'it is on offer to a worker that has not answered' : refusedTwice(s, id, now) ? 'its start was refused twice in a day' : undefined;
+    : onOffer(s, row, now) ? 'it is on offer to a worker that has not answered' : refusedTwice(s, id, now) ? 'its start was refused twice in a day'
+    : awaited(s, now).has(id) ? `${awaited(s, now).get(id)} takes it once its effort is changed` : undefined;
 };
 
 /** Asks for one start, in the transaction that decided it: the model on the name, the task given to it, the request. */
 function start(s: Store, x: Would): Row {
-  const role = x.role!, row = s.task(x.id), checkout = lastCheckout(s, role)!, named = !!(row.owner ?? row.for_role);
+  const role = x.role!, row = s.task(x.id), checkout = startCheckout(s, role)!, named = !!(row.owner ?? row.for_role);
   // First, so that the request says what the start runs on.
   writeChosen(s, role, { model: x.start!.model, advisor: x.start!.advisor });
   const note = `Given to ${role} by the supervisor for a fresh start on ${label(x.start!)}, by the workers setting`;
@@ -100,6 +103,20 @@ function start(s: Store, x: Would): Row {
   // T6781: usage or the places are short, so another model than the SHOULD's does it; never one below the MUST.
   if (x.left) s.event('task', x.id, 'should-left', { role, request, should: taskLevels(row).should, runs: { model: label(x.start!), effort: startEffort(s, role, x.id).effort }, reason: x.left });
   return { task: x.id, role, model: label(x.start!), request };
+}
+
+/** Why each name was kept when this log last said it, by its generation. */
+const keptBy = new WeakMap<object, Map<string, string>>();
+/** T6822: why a running worker under the setting is not asked to finish, said when the reason changes and not each round. */
+function sayKept(s: Store, log: WorkersIo['log']): void {
+  const before = keptBy.get(log), now = new Map<string, string>();
+  for (const w of s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running' ORDER BY role", s.ws)) {
+    const reason = underWorkers(s, w.role) ? idleBlocker(s, w) : undefined, key = `${w.id}/${w.generation}`;
+    if (!reason) continue;
+    now.set(key, reason);
+    if (before?.get(key) !== reason) log({ event: 'workers', acted: false, kept: w.role, generation: w.generation, reason });
+  }
+  keptBy.set(log, now);
 }
 
 /** One round of the setting, the reads asked for first and then the ready tasks: each start is decided and asked for in one transaction, so a place is never given twice. */
@@ -133,6 +150,7 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
       io.log({ event: 'workers', step: 'stand-down', task: at, reason: String((error as Error).message ?? error).slice(0, 500) });
     }
   }
+  sayKept(s, io.log);
   return asked;
 }
 

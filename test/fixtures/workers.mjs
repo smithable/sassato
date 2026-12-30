@@ -1,7 +1,7 @@
 // T4725, T4727: a workspace with workers per model, on made-up requests and generations. No provider runs.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixtureConfig } from './team.mjs';
@@ -19,7 +19,8 @@ export const NEW = 'claude-opus-5-6', OLD = 'claude-opus-5-5', PAIR = 'claude-so
 export const cli = new URL('../../bin/sassato.js', import.meta.url).pathname, ROOM = { load: 0, mem: 64_000 };
 const HOURS = 3_600_000;
 
-export function fixture(t, { workers, maximum = 6, placement = [] } = {}) {
+/** `homes`: each role has all a start of it needs of its own, a registered folder in the policy's repositories among it (T6717). */
+export function fixture(t, { workers, maximum = 6, placement = [], homes = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-workers-')), db = join(dir, 'state.db');
   const s = new Store(db, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
   t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -28,8 +29,15 @@ export function fixture(t, { workers, maximum = 6, placement = [] } = {}) {
   for (const role of roles) setRole(s, role, role.startsWith('sol') ? { kind: 'agent', provider: 'codex', model: SOL } : { kind: 'agent', provider: 'claude', model: role.startsWith('sonnet') ? 'claude-sonnet-5-6' : NEW });
   setWorkspaceSettings(s, { advisor: { 'sonnet-opus-1': NEW }, supervised_roles: roles, replace_roles: roles, actuate_roles: roles, real_roles: roles, finish_roles: roles, placement_roles: placement, ...(workers ? { workers: parseWorkers(workers) } : {}) });
   const repo = join(dir, 'repo'); spawnSync('git', ['init', '-q', repo]);
-  const checkout = registerCheckout(s, repo).checkout_id, controller = randomUUID();
-  setSupervisorPolicy(s, { version: 1, controller_id: controller, controller_role: 'lead', worker_roles: roles, repository_ids: [], controller_lock: join(dir, 'c.lock'), maintenance_lock: join(dir, 'm.lock'), maximum_workers: maximum });
+  const checkout = registerCheckout(s, repo).checkout_id, controller = randomUUID(), home = {}, repositories = [];
+  if (homes) {
+    for (const role of [...roles, 'spare']) {
+      const path = join(realpathSync(dir), `home-${role}`); spawnSync('git', ['init', '-q', path]);
+      const made = registerCheckout(s, path); repositories.push(made.repository_id); home[role] = { path, checkout: made.checkout_id };
+    }
+    for (const role of roles) setRole(s, role, { working_dir: home[role].path, ...(role.startsWith('sol') ? { sandbox_mode: 'workspace-write', approval_policy: 'never' } : { permission_mode: 'auto' }) });
+  }
+  setSupervisorPolicy(s, { version: 1, controller_id: controller, controller_role: 'lead', worker_roles: roles, repository_ids: repositories, controller_lock: join(dir, 'c.lock'), maintenance_lock: join(dir, 'm.lock'), maximum_workers: maximum });
   s.run('INSERT INTO managed_controllers VALUES(?,?,?,?,?,?,?)', controller, s.ws, 'lead', join(dir, 'c.lock'), null, null, new Date().toISOString());
   /** A managed record; its process is this test's own, so it counts as live. `model` is what its launch record says. */
   const live = (role, { state = 'running', model, advisor, generation = 1, age = HOURS, launch = 'T1' } = {}) => {
@@ -48,7 +56,7 @@ export function fixture(t, { workers, maximum = 6, placement = [] } = {}) {
   const run = (args, actor = 'human') => spawnSync(process.execPath, [cli, ...args, '--db', db, '--workspace', 'team', '--as', actor], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir } });
   // The launch task of every record, done, so that it is ready work in no test.
   done('opus-3', 'docs');
-  return { s, as, live, asked, task, done, would, says, run, checkout, dir };
+  return { s, as, live, asked, task, done, would, says, run, checkout, dir, home };
 }
 
 /** Names moved under the setting, each with a checkout its last generation left. */
@@ -57,8 +65,8 @@ export function moved(t, workers, names, more = {}) {
   setWorkspaceSettings(f.s, { finish_roles: [], workers_names: names });
   f.checkouts = {};
   for (const role of names) {
-    const repo = join(f.dir, `repo-${role}`); spawnSync('git', ['init', '-q', repo]);
-    f.checkouts[role] = registerCheckout(f.s, repo).checkout_id;
+    const repo = join(f.dir, `repo-${role}`); if (!more.homes) spawnSync('git', ['init', '-q', repo]);
+    f.checkouts[role] = f.home[role]?.checkout ?? registerCheckout(f.s, repo).checkout_id;
     f.s.event('supervisor-replace', role, 'retired', { reason: 'test', worker_id: `old-${role}`, generation: 1, checkout_id: f.checkouts[role] });
   }
   f.round = (io = {}) => { const log = []; const got = f.as('lead', () => workersRound(f.s, { log: (e) => log.push(e), room: ROOM, blocked: () => false, ...io })); return Object.assign(got.map((x) => `${x.task} ${x.role} ${x.model}`), { log }); };

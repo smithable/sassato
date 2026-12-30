@@ -4,7 +4,7 @@ import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart,placesTaken,requestStart } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,submitTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
+import { addDependency,addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,submitTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
 import { acknowledgeStop,requestStop,resumeWork,stopStatus } from '../dist/control.js';
 import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
@@ -1025,6 +1025,32 @@ test('a name under the workers setting is finished by it, in none of the lists o
   assert.deepEqual([f.s.task(parked).owner,f.s.task(parked).status,f.s.task(made).owner],['builder','blocked',null]);
 });
 
+test('a name under the workers setting is ended with tasks that cannot be started yet, its own and named for it, and not once one is ready (T6822)',async t=>{
+  for(const [name,meanwhile,ended] of [
+    ['they wait',()=>{},true],
+    ['the first is done after ready',(f,made)=>f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(made.first.slice(1))),false],
+  ])await t.test(name,async t=>{
+    const arrange=({f})=>{
+      asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+      const first=newTask(f,'Comes first',{owner:'second'}),own=newTask(f,'Its own',{owner:'builder'}),named=newTask(f,'Named for it',{forRole:'builder'}),later=newTask(f,'Later',{owner:'builder',notBefore:new Date(Date.now()+3_600_000).toISOString()});
+      asHuman(f,()=>{addDependency(f.s,own,first);addDependency(f.s,named,first);});
+      return {first,own,named,later};
+    };
+    const {f,made,log,retire}=await finished(t,arrange);meanwhile(f,made);await retire();
+    assert.equal(worker(f)===undefined,ended,JSON.stringify(log));
+    if(!ended)assert.deepEqual([worker(f).state,log.some(e=>e.step==='signal')],['ready',false],JSON.stringify(log));
+    assert.deepEqual([made.own,made.named,made.later].map(id=>[f.s.task(id).owner,f.s.task(id).status]),[['builder','open'],[null,'open'],['builder','open']],'they stay the name’s');
+    assert.deepEqual(starts(f),[]);
+  });
+});
+
+test('a hand-over under the workers setting still refuses a task that waits, whose next generation would take it over (T6822)',async t=>{
+  const run=await successor(t,'claude-opus-5-5'),{f}=run,{ready,endWaiter}=await handingOver(run,2);await endWaiter();
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const later=newTask(f,'Later',{owner:'builder',notBefore:new Date(Date.now()+3_600_000).toISOString()});
+  refused(await ready(),new RegExp(`Not ready: ${later} is open`));
+});
+
 test('a hand-over under the workers setting still refuses a parked task, and a parked launch task lets the finish go (T4727)',async t=>{
   const moved=f=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
   const run=await successor(t,'claude-opus-5-5'),{f,fake,io,log}=run,{ready,endWaiter}=await handingOver(run,2);await endWaiter();moved(f);
@@ -1501,6 +1527,27 @@ test('a first start brings up the role on an open task it owns',async t=>{
   assert.deepEqual(getNotificationProgress(f.s,'builder'),f.progress);
   json(await fake.ask(1,'take',f.task.id));
   assert.equal(f.s.task(f.task.id).status,'doing');
+});
+
+for(const reads of [false,true])test(`one command of a human brings a name that has never run from no list at all to a running generation, for ${reads?'a read':'a task'} (T6717)`,async t=>{
+  // opus-1 is the only name the policy knows; opus-2 is made, and nothing else is done for it.
+  const role='opus-2',kit=successorKit(role),f=fixture(t,false,{role:'opus-1'});
+  asHuman(f,()=>setRole(f.s,role,{kind:'agent',provider:'claude',model:'claude-opus-5-5',permission_mode:'auto'}));
+  f.s.run("UPDATE tasks SET status='done'");
+  const fake=kit.supervise(t,f),{log,units,io}=kit.service(t,f);io.room={load:0,mem:9000};
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),supervised_roles:[],replace_roles:[],actuate_roles:[],real_roles:[],workers:[{model:'claude-opus-5-6',advisor:null,number:1}]}));
+  const id=newTask(f,'Ready for any Opus'),as=(actor,act)=>{const was=f.s.actor;f.s.actor=actor;try{return act();}finally{f.s.actor=was;}};
+  if(reads){asHuman(f,()=>setRole(f.s,'first',{model:'claude-sonnet-5-5'}));as('first',()=>{takeTask(f.s,id);submitTask(f.s,id,'Ready to read',['opus-*']);});}
+  await successorRound(f.s,Date.now(),io);assert.equal(units.started.length,0);
+  json((()=>{const r=spawnSync(process.execPath,[resolve('bin/sassato.js'),'workers','move',role,'--as','human','--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};})());
+  assert.deepEqual([getSupervisorPolicy(f.s).worker_roles,getSupervisorPolicy(f.s).maximum_workers],[['opus-1',role],1]);
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(f.s.all("SELECT action FROM events WHERE entity='supervisor-start' AND entity_id=? ORDER BY id",role).map(e=>e.action),['requested','started'],JSON.stringify(log));
+  await until(()=>existsSync(fake.seen),'the provider started');
+  json(await fake.ask(1,'supervise','assignment'));
+  assert.equal(json(await fake.ask(1,'supervise','reconcile','--session-id','fresh-name-conversation')).task,id);
+  json(await fake.ask(1,...(reads?['review',id,'--approve','--expect',String(f.s.task(id).version),'--note','Read it']:['take',id])));
+  const row=f.s.task(id);assert.deepEqual([kit.worker(f).state,row.status,row.owner,row.reviewed_by,f.s.role(role).model],['running',...(reads?['review','first',role]:['doing',role,null]),'claude-opus-5-6']);
 });
 
 test('a human first start seeds the cursor just before its request: the first wake brings what came after, not all history (T6294)',async t=>{

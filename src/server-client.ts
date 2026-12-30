@@ -44,7 +44,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeo
 export function runsHere(argv: string[], env: NodeJS.ProcessEnv = process.env): boolean {
   if (!env.SASSATO_SERVER) return true;
   const [first] = commandWords(argv);
-  return first === undefined || ['index', 'machine', 'snapshot'].includes(first) || gives(argv, 'db') || argv.includes('--help') || argv.includes('-h') || argv.includes('--version');
+  return first === undefined || ['index', 'machine', 'snapshot', 'setup', 'version'].includes(first) || gives(argv, 'db') || argv.includes('--help') || argv.includes('-h') || argv.includes('--version');
 }
 
 export function serverAddress(value: string): URL {

@@ -5,8 +5,11 @@ import type { Row, Store } from './storage.js';
 import { coordinators, underWorkers, workspaceSettings } from './workspace-settings.js';
 import { terminal } from './tasks.js';
 import { send } from './coordination.js';
+import { awaitedBy } from './effort-change.js';
 import { openStart } from './supervisor-start.js';
 import { readHeld } from './supervisor-reads.js';
+import { WAITING_TASK_SQL } from './task-readiness.js';
+import { now } from './errors.js';
 
 /** After a request the worker withdrew, a new one waits this long (T4227). */
 export const IDLE_RETRY_MS = 3_600_000;
@@ -61,9 +64,10 @@ export function workBlocker(s: Store, w: Row, ready?: boolean): string | undefin
     if (!terminal(launch) && !transferred) return `its launch task ${context.task_id} is not finished`;
   }
   // T3779: parked work keeps the generation, as any other task of its own not done or dropped does. T4727: not for a name
-  // under the workers setting, whose task boundary is a task merged, parked or done; the task stays the name's.
-  const parked = underWorkers(s, w.role) ? 'blocked' : 'done';
-  const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status IN ('open','doing','review','blocked') AND status!=? ORDER BY +id LIMIT 1", s.ws,w.role,w.role,parked);
+  // under the workers setting, whose task boundary is a task merged, parked or done; the task stays the name's. T6822: nor
+  // does an open task that cannot be started yet.
+  const named = underWorkers(s, w.role), parked = named ? 'blocked' : 'done';
+  const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status IN ('open','doing','review','blocked') AND status!=?" + (named ? ` AND NOT ${WAITING_TASK_SQL}` : '') + ' ORDER BY +id LIMIT 1', s.ws,w.role,w.role,parked,...(named ? [now()] : []));
   if (held) return `holds T${held.id} (${held.status})`;
   const read = readHeld(s, w.role, ready);
   if (read) return `has the read of ${read} to give`;
@@ -72,6 +76,8 @@ export function workBlocker(s: Store, w: Row, ready?: boolean): string | undefin
     WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1`, s.ws,w.role,readyEvent(s,w))) return 'has mail not done';
   if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role)) return 'has a job waiting or running';
   if (placed(s, w.role) && openStart(s, w.role)) return 'has a start asked for';
+  const next = ready ? undefined : awaitedBy(s, w.role, Date.now());
+  if (next) return `waits for another effort to take ${next}`;
   return undefined;
 }
 
