@@ -1124,7 +1124,38 @@ current configuration. It runs the installer from the installed baseline with it
 approval and STOP immediately before the installer changes builds. The standard installer registers its own
 coordination database at install time. Standing grants apply only to that database for installations.
 
-`grant list` and `grant show G1` report status and use history. One use can be in flight for a grant at a time.
+**Upkeep steps (T6979).** A grant can let the relay take small steps that get a stopped worker going again, as often as
+needed and without a new question. Each action names one step:
+
+```json
+{ "human": "alice", "relay": "hassist", "expiresAt": null, "exclusions": [], "actions": [
+  { "kind": "upkeep", "step": "supervise start" },
+  { "kind": "upkeep", "step": "supervise retire" },
+  { "kind": "upkeep", "step": "supervise unblock" },
+  { "kind": "upkeep", "step": "supervise rebind-checkout" },
+  { "kind": "upkeep", "step": "brief cancel-handoff" }
+] }
+```
+
+    sassato supervise rebind-checkout builder --checkout ID --retirement E1 --fingerprint HEX --reason TEXT --task T1 --approved-by-human G1 --as alice
+    sassato brief cancel-handoff T2 E5 --reason TEXT --approved-by-human G1 --as alice
+
+- These five are all there are; the list is in the code. A preview refuses any other step, and a step added to a later build
+  is not in an older grant. An option the list does not give a step is refused too (`supervise retire --log`).
+- Each use is written on a task, with its exact command and outcome, and on the grant. `supervise start` and
+  `brief cancel-handoff` name their task; the others need `--task T1`, which goes only with a grant.
+- A STOP of the human, the relay, the supervisor's role or the worker, or the workspace's stop file, refuses the step. The
+  grant and STOP are checked again in the transaction that makes the change, so a grant revoked while a step waits for a lock
+  stops it. The use is written in the same transaction: a step that was cut off has changed nothing, and leaves nothing to reconcile.
+- Every step keeps its own checks. `brief cancel-handoff` has one more on a grant: the worker that asked for the hand-over
+  has no live session, and the supervisor has blocked its place. Another hand-over is a question to the human.
+- A named relay may start, retire and unblock without any approval. Revoking the grant does not take that away.
+- A relay that is refused one of these steps for want of approval is told which grant covers it, or that one could.
+
+A message with standing words ("you have standing approval for this") is no grant: it approves one action, like any other.
+When it is recorded with `--said` or `said link`, a warning says so.
+
+`grant list` and `grant show G1` report status and use history. One review or installation can be in flight for a grant at a time.
 The approving human can revoke with `grant revoke G1`. Revocation stops an active Gemini review and prevents
 an installer that has yet to reach its switch from starting the switch. Withdrawing a relayed approval source
 also prevents reuse. Gemini rechecks the grant and task admission before accepting a verified advisory. If

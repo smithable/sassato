@@ -27,6 +27,7 @@ import { PING_DEADLINE_MS } from './supervisor-monitor.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { Row, Store } from './storage.js';
+import { upkeepDone } from './standing-grants.js';
 import { check, name, text } from './errors.js';
 import { processIdentity, send } from './coordination.js';
 import { activeStop } from './control.js';
@@ -177,6 +178,7 @@ export function clearReplacementBlock(s: Store, role: string, reason: string): R
     s.requireHuman(true);name(role);text(reason, 'reason', 2000);
     check(blockedRole(s, role), 'The role has no replacement block', 4);
     s.event('supervisor-replace', role, 'cleared', { reason });
+    upkeepDone(s, 'supervise unblock', [role]);
     return { role, cleared: true, next: `This starts nothing and resumes nothing: ${AFTER_UNBLOCK.split('ROLE').join(role)}. A role that is not dead needs no more.` };
   });
 }

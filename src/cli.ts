@@ -42,7 +42,7 @@ import { renderWaitsPage, waitsPage } from './waits-page.js';
 import { renderStatsPage, statsPage } from './stats-page.js';
 import { parseSessionRoleGrant, sessionRoles } from './session-roles.js';
 import { beginRelayAction, endRelayAction, relayActions, renderRelayActions, answerApproval, shellCommands, unapprovedCommands } from './relay-approval.js';
-import { endStandingGrantBeta, isStandingGrant, issueStandingGrant, listStandingGrants, previewStandingGrant, reconcileStandingUse, recordStandingRefusal, renderStandingGrants, revokeStandingGrant, showStandingGrant } from './standing-grants.js';
+import { beginUpkeep, endStandingGrantBeta, isStandingGrant, issueStandingGrant, isUpkeep, listStandingGrants, previewStandingGrant, reconcileStandingUse, recordStandingRefusal, renderStandingGrants, revokeStandingGrant, showStandingGrant, standingWords, upkeepFailed, withUpkeepHint } from './standing-grants.js';
 import { authorizeStandingInstallSwitch, installReplayConfiguration, parseInstallReview, recordInstallReview, runStandingInstall } from './standing-install.js';
 import { installedSassato } from './standing-install-identity.js';
 import { removeText, renderTextRemoved } from './remove-text.js';
@@ -174,7 +174,9 @@ Setup:      setup (the first run in a project's folder, by questions)
             grant reconcile G1 GU1 failed|succeeded | grant beta-end
             grant install IR1 CHECKOUT COMMIT CI_RUN --approved-by-human G1 (the named HA relay)
             grant install-config --json (sanitized configuration and fingerprint for the install rehearsal)
-            Use --approved-by-human G1 on the scoped live Vertex review or reviewed install.
+            Use --approved-by-human G1 on the scoped live Vertex review, reviewed install or upkeep step it names.
+            Upkeep steps: supervise start|retire|unblock|rebind-checkout, brief cancel-handoff. All but start and
+            cancel-handoff then need --task T1, the task the use is written on.
             said --as HUMAN [--relayed-by ROLE] [--re T1] [--at TIME] [--from-hook]: keeps the text on stdin word
               for word, from a session of a recorded role; prints nothing, always exits 0
             said list [--since DATE] [--search WORDS] [--limit N] [--unlinked] (a human, or a recorded role)
@@ -467,7 +469,7 @@ export const allowed: Record<string,string[]> = {
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],'hold set':[],'hold clear':[],'hold show':[],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job detach':['kind','log','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats trend':['days'],'stats reporting':['since','until'],'stats import-evidence':[],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
-  'supervise add-roles':['roles','maximum','log'],'supervise withdraw':['reason'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise rebind-checkout':['checkout','retirement','fingerprint','reason','dry-run'],'supervise start':['task','checkout'],'supervise check':['task','checkout'],'supervise restart-check':[],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
+  'supervise add-roles':['roles','maximum','log'],'supervise withdraw':['reason'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason','task'],'supervise policy':['file'],'supervise retire':['reason','log','task'],'supervise rebind-checkout':['checkout','retirement','fingerprint','reason','task','dry-run'],'supervise start':['task','checkout'],'supervise check':['task','checkout'],'supervise restart-check':[],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
   'supervise alternate-check':['file','profile-digest'],'supervise session-identity':[],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],'brief cancel-handoff':['reason'],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
@@ -862,24 +864,33 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         checkOwnRole(s,own,needsTerminal?origin.hasControllingTerminal:()=>true);
       }
       const standing=approval!==undefined&&isStandingGrant(approval)?approval:undefined;
-      if(standing) {
+      const upkeep=!readonly&&isUpkeep(command);
+      check(!upkeep||standing||command==='supervise start'||str('task')===undefined,'--task here names the task a standing grant writes its use on: it goes with --approved-by-human G1');
+      if(standing&&upkeep) {
+        try { beginUpkeep(s,standing,{argv,name:command,args:p,options:v}); }
+        catch(error) { recordStandingRefusal(s,standing,'admission',error instanceof AppError?error.code:1); throw error; }
+      } else if(standing) {
         const liveReview=command==='launch'&&!readonly&&str('gemini-live-review')!==undefined&&str('gemini-review')===undefined&&
           str('gemini-worker-profile')===undefined&&str('profile-digest')!==undefined&&p.length===1&&
           !Object.values(launchOptions).some(Boolean)&&!bool('close-stale');
         if(!liveReview&&!(command==='grant install'&&p.length===4)) {
           recordStandingRefusal(s,standing,'command',4);
-          check(false,'Standing grant applies only to its scoped live Vertex review or reviewed installation',4);
+          check(false,'Standing grant applies only to its scoped live Vertex review or reviewed installation, or to an upkeep step it names',4);
         }
       } else if(approval!==undefined) {
         check(!readonly&&!(command==='supervise policy'&&str('file')===undefined), 'Recorded approval applies only to a workspace write', 3);
         // A tier batch reserves and finishes its approval inside the task transaction.
-        if(command!=='tier-batch') relayAttempt=beginRelayAction(s,approval,{argv,name:command,args:p,options:v},process.env.SASSATO_ROLE,readArgv);
+        if(command!=='tier-batch') relayAttempt=withUpkeepHint(s,command,()=>beginRelayAction(s,approval,{argv,name:command,args:p,options:v},process.env.SASSATO_ROLE,readArgv));
+      } else if(!readonly&&s.relay&&['supervise rebind-checkout','brief cancel-handoff'].includes(command)) {
+        // These two ask for the human's approval; a relay needs none for the other upkeep steps.
+        withUpkeepHint(s,command,()=>s.requireHuman());
       }
       // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
-      if(!standing&&!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
+      if((!standing||upkeep)&&!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
       // The waiters' own commands, and the stop's, are never reminded of a waiter.
       if(!readonly&&!['migrate','wake','wait','supervise run','stop','stopped','supervise reconcile','supervise ack'].includes(command)) try { mark=lastEvent(s); } catch { /* only a reminder */ }
       placement.drainReported();
+      const spokenStanding=(row:Row):string[]=>standingWords(s,(row.said as number[]|undefined)??[]);
       switch(command) {
         case 'migrate': empty();result={schema:SCHEMA_VERSION,database:s.path,...(s.formatBackup?{backup:s.formatBackup}:{})};break;
         case 'workspace attach': {const path=arg('path');empty();result=a.attachWorkspace(s,path);break;}
@@ -979,7 +990,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'said replies': empty();result=await backfillReplies(s,{file:str('from-transcript'),role:str('role'),dryRun:bool('dry-run')});break;
         case 'said page': empty();result=pageSaid(s,{search:str('search'),questions:bool('questions'),repeated:bool('repeated'),page:num('page'),limit:num('limit')});break;
         case 'said show': {const entry=arg('entry');empty();result=showSaid(s,entry);break;}
-        case 'said link': {const entry=arg('entry');result=linkSaid(s,entry,p.splice(0),str('nothing'));break;}
+        case 'said link': {const entry=arg('entry');result=linkSaid(s,entry,p.splice(0),str('nothing'));result=withWarnings(result,standingWords(s,[Number((result as Row).entry)]));break;}
         case 'roles': {empty();const settings=workspaceSettings(s),runs=(role:string)=>{const now=runningEffort(s,role);return now?{running_effort:now.effort,running_effort_source:now.source}:{};},later=(role:string)=>{const stored=nextSettings(s,role);return stored?{at_next_start:stored.change}:{};};result=c.roles(s).map(row=>({...later(String(row.name)),...runs(String(row.name)),...(row.provider==='claude'?{...row,autocompact:roleAutocompact(settings,String(row.name)),advisor:roleAdvisor(settings,String(row.name))}:row),...(roleRemoteControl(settings,String(row.name))?{remote_control:true}:{}),...(roleNudged(settings,String(row.name))?{}:{nudge:false})}));break;}
         case 'role set': {const role=arg('role');empty();
           // T4672: a change for a running supervised generation's successor; the role stays as it is until then.
@@ -1070,7 +1081,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         } catch(e) {c.markRefusedAsk(s);t.recordRefusal(s,'ask-human',asksOn,e);throw e;}}
         case 'question-next': {const question=arg('question');empty();result=updateQuestionNextSteps(s,question,need('then'),need('expect'));break;}
         case 'withdraw': {const question=arg('question');result=t.withdrawQuestion(s,question,rest('reason'));break;}
-        case 'answer': {const asked=str('asked'),approves=str('approves');if(asked!==undefined){check(approves===undefined,'--approves needs a question asked before the message: it does not go with --asked');const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');const heard=rest('answer');result=withSaid(s,str('said'),'H',()=>t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:heard,relayedBy,close:bool('close')}));result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');const words=rest('answer');result=withSaid(s,str('said'),'H',()=>{const record=approves===undefined?undefined:answerApproval(s,question,words,str('said'),approves,readApprovalArgv),answered=t.answerQuestion(s,question,words,{close:bool('close'),relayedBy:str('relayed-by')});record?.();return answered;});result=withWarnings(result,[...mootWarnings(s,(result as Row).id),...unapprovedCommands(s,(result as Row).id,approves,readApprovalArgv)]);break;}
+        case 'answer': {const asked=str('asked'),approves=str('approves');if(asked!==undefined){check(approves===undefined,'--approves needs a question asked before the message: it does not go with --asked');const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');const heard=rest('answer');result=withSaid(s,str('said'),'H',()=>t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:heard,relayedBy,close:bool('close')}));result=withWarnings(result,[...mootWarnings(s,(result as Row).id),...spokenStanding(result as Row)]);break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');const words=rest('answer');result=withSaid(s,str('said'),'H',()=>{const record=approves===undefined?undefined:answerApproval(s,question,words,str('said'),approves,readApprovalArgv),answered=t.answerQuestion(s,question,words,{close:bool('close'),relayedBy:str('relayed-by')});record?.();return answered;});result=withWarnings(result,[...mootWarnings(s,(result as Row).id),...unapprovedCommands(s,(result as Row).id,approves,readApprovalArgv),...spokenStanding(result as Row)]);break;}
         case 'changes-page': empty();result=changesPage(s,need('since'));break;
         case 'session-roles': empty();result=sessionRoles(s,str('day')??'');break;
         case 'stats-page': empty();result=statsPage(s,num('days')??0,num('trend'));break;
@@ -1137,7 +1148,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'remote import': empty();{result=remote.remoteImport(s,{repo:str('repo')});break;}
         case 'fact set': {const key=arg('key'),answers=str('answers');const set=()=>c.setFact(s,key,{body:rest('fact'),source:need('source'),checked_at:str('checked-at'),expected_version:num('expect'),expires:str('expires'),guard:str('guard'),words:bool('words')});
           const answered=()=>{const fact=set();if(answers===undefined)return fact;t.markFactAnswer(s,answers,{id:fact.id,key:fact.key});return {...fact,answers};};
-          result=withSaid(s,str('said'),'F',()=>rel.factRelated(s,{topic:str('topic'),words:bool('words')},answered));break;}
+          result=withSaid(s,str('said'),'F',()=>rel.factRelated(s,{topic:str('topic'),words:bool('words')},answered));result=withWarnings(result,spokenStanding(result as Row));break;}
         case 'fact get': case 'fact history': {const key=arg('key');empty();result=command==='fact get'?c.facts(s,{key}):c.factHistory(s,key);break;}
         case 'issues': {empty();const since=str('since');check(since!==undefined,'Use --since DATE');result=listIssues(s,since!);break;}
         case 'issue': {const text=rest('issue');result=fb.reportIssue(s,text,{re:str('re'),cost:num('cost'),to:str('to')});break;}
@@ -1438,6 +1449,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     }
     console.error(wantsJson?JSON.stringify({error:message,code}):`sassato: ${message}`);process.exitCode=code;
   } finally {
+    if(store?.relayApproval?.upkeep&&process.exitCode) try { upkeepFailed(store); }
+    catch { console.error('sassato: the failed use of the standing grant could not be recorded'); }
     if(store&&relayAttempt!==undefined) try { endRelayAction(store,relayAttempt,Number(process.exitCode??0)); }
     catch { console.error('sassato: the relay action outcome could not be recorded; its attempt is in relay-actions'); }
     store?.close();

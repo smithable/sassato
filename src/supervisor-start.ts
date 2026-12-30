@@ -5,6 +5,7 @@ import { providerHold } from './usage-readings.js';
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
+import { upkeepDone } from './standing-grants.js';
 import { resolveExecutable } from './launch.js';
 import { checkSettings, settings } from './launch-watched.js';
 import { check, name, now } from './errors.js';
@@ -160,6 +161,7 @@ export function requestStart(s: Store, role: string, task: string, checkout: str
     check(!full, `No place for ${role}: ${full}`, 4);
     const held = reservations(s,role,checkout,task,io,proof);
     askStart(s, role, { task, checkout, ...(held.length ? { reservations: held } : {}) });
+    upkeepDone(s, 'supervise start', [role]);
     return { role, task, checkout, asked: true, instruction: 'The supervisor service acts on this at its next round and records the outcome in its log.' };
   });
 }

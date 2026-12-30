@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { check, id, integer, name, now } from './errors.js';
+import { AppError, check, id, integer, name, now, safe } from './errors.js';
+import { activeStop } from './control.js';
+import { getSupervisorPolicy } from './supervisor-policy.js';
 import { processIdentity } from './coordination.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { launchLockPath } from './launch-admission.js';
 import { permitsSaidLink } from './said.js';
+import { RELAY_FLAGS, type Command } from './relay-approval.js';
 import type { Row, Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { parseReviewProfile, profileScopeDigest, type ReviewProfile } from './gemini-review-profile.js';
@@ -22,19 +26,33 @@ interface GeminiAction {
   mode: 'plain' | 'namespace'; inputDigest: string; bundleDigest: string; profileScope: string; maxProfileMinutes: number;
 }
 interface InstallAction { kind: 'reviewed-install'; repository: string; checkout: string }
-type Action = GeminiAction | InstallAction;
+interface UpkeepAction { kind: 'upkeep'; step: string }
+type Action = GeminiAction | InstallAction | UpkeepAction;
 type Exclusion = { kind: 'gemini-review'; role: string; task: number }
   | { kind: 'reviewed-install'; repository: string; commit: string };
 interface Scope { database: string; expiresAt: string | null; actions: Action[]; exclusions: Exclusion[] }
 export type EffectiveAction = { kind: 'gemini-review'; profile: ReviewProfile }
-  | { kind: 'reviewed-install'; repository: string; checkout: string; commit: string };
+  | { kind: 'reviewed-install'; repository: string; checkout: string; commit: string } | UpkeepAction;
+
+/** T6979: every step an upkeep action can name, with the options it takes. A step that is not here is in no grant. */
+const UPKEEP: Record<string, string[]> = {
+  'supervise start': ['task', 'checkout'],
+  'supervise retire': ['reason', 'task'],
+  'supervise unblock': ['reason', 'task'],
+  'supervise rebind-checkout': ['checkout', 'retirement', 'fingerprint', 'reason', 'task'],
+  'brief cancel-handoff': ['reason'],
+};
+export const isUpkeep = (command: string): boolean => Object.hasOwn(UPKEEP, command);
+/** The one step this process was let in for, kept on the store until the step is done. */
+export interface UpkeepUse { grant: string; step: string; task: string; argv: string[] }
 export type GrantRefusal = 'command' | 'profile' | 'admission' | 'scope' | 'state';
 
 export const isStandingGrant = (value: string): boolean => GRANT.test(value);
 const grantKey = (value: string) => integer(match(value, GRANT, 'grant ID').slice(1), 'grant ID', 1);
 const useKey = (value: string) => integer(match(value, USE, 'use ID').slice(2), 'use ID', 1);
-const actionTarget = (action: Action) => action.kind === 'gemini-review'
-  ? `${action.role} on T${action.task}` : action.repository;
+const actionTarget = (action: Action) => action.kind === 'gemini-review' ? `${action.role} on T${action.task}`
+  : action.kind === 'upkeep' ? action.step : action.repository;
+const actionEnd = { 'gemini-review': 'first verified advisory', 'reviewed-install': 'authenticated beta end', upkeep: 'revoked' };
 
 function match(value: unknown, pattern: RegExp, label: string): string {
   check(typeof value === 'string' && pattern.test(value), `Invalid ${label}`, 2);
@@ -79,6 +97,11 @@ function parseAction(s: Store, raw: unknown, relay: string): Action {
     check(relay === 'hassist', 'Only hassist can use a reviewed installation grant', 3);
     check(item.repository === SASSATO_INSTALL_REPOSITORY, 'This installer supports only the Sassato repository', 4);
     return { kind: 'reviewed-install', repository: item.repository, checkout: match(item.checkout, CHECKOUT, 'registered checkout ID') };
+  }
+  if (item.kind === 'upkeep') {
+    exact(item, ['kind', 'step']);
+    check(typeof item.step === 'string' && isUpkeep(item.step), `An upkeep action names one of these steps: ${Object.keys(UPKEEP).join(', ')}`, 4);
+    return { kind: 'upkeep', step: item.step };
   }
   check(item.kind === 'gemini-review', 'Unknown standing grant action type', 2);
   exact(item, ['kind', 'profile', 'maxProfileMinutes']);
@@ -208,6 +231,7 @@ function grantState(s: Store, row: Row, scope: Scope, at = now()): string {
 
 function actionEnded(s: Store, row: Row, action: Action, index: number): boolean {
   if (action.kind === 'reviewed-install') return betaEnded(s);
+  if (action.kind === 'upkeep') return false;
   return !!s.get(`SELECT 1 FROM standing_grant_uses WHERE grant_id=? AND action_index=? AND outcome='succeeded'`, row.id, index)
     || !!s.get(`SELECT 1 FROM events_all WHERE workspace_id=? AND entity='gemini-review' AND action='advisory-verified'
       AND json_extract(detail,'$.task')=? AND json_extract(detail,'$.role')=?`,s.ws,`T${action.task}`,action.role);
@@ -217,7 +241,7 @@ function grantView(s: Store, row: Row): Row {
   const scope = JSON.parse(row.scope) as Scope, grant = `G${row.id}`;
   let state = grantState(s, row, scope);
   const actions = scope.actions.map((action, index) => ({ ...action, target: actionTarget(action),
-    end: action.kind === 'gemini-review' ? 'first verified advisory' : 'authenticated beta end', ended: actionEnded(s, row, action, index) }));
+    end: actionEnd[action.kind], ended: actionEnded(s, row, action, index) }));
   if (state === 'issued' && actions.every(action => action.ended)) state = 'ended';
   const uses = s.all(`SELECT id,action_index,request_digest,reserved_at,started_at,finished_at,outcome,pid,process_identity
     FROM standing_grant_uses WHERE grant_id=? ORDER BY id DESC`, row.id).map(use => ({
@@ -253,6 +277,7 @@ export function renderStandingGrants(result: Row | Row[]): string {
   for (const action of result.actions as (Action & { end: string; ended: boolean })[]) {
     const operation = action.kind === 'gemini-review'
       ? `Gemini ${action.mode} review by ${actionTarget(action)} on checkout ${action.checkout}, pinned ${action.model} packet ${action.inputDigest}, profile lifetime up to ${action.maxProfileMinutes} minutes`
+      : action.kind === 'upkeep' ? `Upkeep step ${action.step}`
       : `Reviewed Sassato installation for ${action.repository} from checkout ${action.checkout}`;
     lines.push(`${operation} · ${action.ended ? 'ended' : `until ${action.end}`}`);
   }
@@ -275,6 +300,7 @@ function covered(scope: Scope, requested: EffectiveAction, profileAdmissionTime?
         p.expiresAt > profileAdmissionTime && p.expiresAt <= profileAdmissionTime + action.maxProfileMinutes * 60_000)
       && (!scope.expiresAt || p.expiresAt <= Date.parse(scope.expiresAt)));
   }
+  if (requested.kind === 'upkeep') return scope.actions.findIndex(action => action.kind === 'upkeep' && action.step === requested.step);
   check(!scope.exclusions.some(exclusion => exclusion.kind === 'reviewed-install' && exclusion.repository === requested.repository && exclusion.commit === requested.commit),
     'Installation commit is explicitly excluded by the standing grant', 4);
   return scope.actions.findIndex(action => action.kind === 'reviewed-install' && action.repository === requested.repository && action.checkout === requested.checkout);
@@ -390,6 +416,78 @@ export function reconcileStandingUse(s: Store, value: string, useRef: string, ou
     finish(s, row, use, outcome, true);
     return grantView(s, row);
   });
+}
+
+function admitUpkeep(s: Store, { grant, step }: UpkeepUse, workers: string[]): { row: Row; index: number } {
+  const admitted = admit(s, grant, { kind: 'upkeep', step }), controller = getSupervisorPolicy(s)?.controller_role;
+  check(!activeStop(s, [...new Set([admitted.row.human, admitted.row.relay, ...(controller ? [controller] : []), ...workers])]),
+    'A STOP is active; a standing grant does no upkeep until a human resumes the work', 4);
+  return admitted;
+}
+
+/** A finished use, on the grant and on the task. No use is ever left open: a step does all it does in one transaction. */
+function recordUpkeep(s: Store, { grant, step, task, argv }: UpkeepUse, row: Row, index: number, outcome: 'succeeded' | 'failed'): void {
+  const at = now(), digest = createHash('sha256').update(JSON.stringify(argv)).digest('hex');
+  const use = `GU${s.run(`INSERT INTO standing_grant_uses(grant_id,action_index,request_digest,pid,process_identity,reserved_at,started_at,finished_at,outcome)
+    VALUES(?,?,?,?,?,?,?,?,?)`, row.id, index, digest, process.pid, processIdentity(process.pid) ?? 'unknown', at, at, at, outcome).lastInsertRowid}`;
+  audit(s, row.id, outcome, { use, step, task });
+  s.event('task', task, 'upkeep', { grant, use, step, outcome, command: ['sassato', ...argv] });
+}
+
+/** Lets one upkeep step in on a standing grant (T6979). The parsed command must have the step's own shape. */
+export function beginUpkeep(s: Store, grant: string, { name: step, args, options, argv }: Command): void {
+  const given = Object.keys(options).filter(key => !RELAY_FLAGS.has(key));
+  const outside = given.find(key => !UPKEEP[step].includes(key));
+  check(!outside, `--${outside} is not part of what a standing grant allows for ${step}`, 4);
+  const task = step === 'brief cancel-handoff' ? args[0] : options.task;
+  check(typeof task === 'string', step === 'brief cancel-handoff' ? 'Missing task' : 'Name the task this upkeep belongs to with --task T1: the use is written there');
+  safe(argv);
+  const upkeep: UpkeepUse = { grant, step, task: `T${s.task(task).id}`, argv };
+  const { row } = s.snapshot(() => admitUpkeep(s, upkeep, step === 'brief cancel-handoff' ? [] : args.slice(0, 1)));
+  s.relayApproval = { workspace: s.ws, human: row.human, relay: row.relay, entry: row.source_entry, words: '', upkeep };
+}
+
+/**
+ * The last statement of the transaction in which a step makes its change; nothing without a standing grant. The grant and
+ * STOP are asked again, since a step may have waited for a lock, and a refusal here takes the change back. So a use is on
+ * record when, and only when, its change is.
+ */
+export function upkeepDone(s: Store, step: string, workers: string[]): void {
+  const upkeep = s.approvedRelay()?.upkeep;
+  if (!upkeep) return;
+  check(upkeep.step === step, 'This is not the step the standing grant let in', 4);
+  const { row, index } = admitUpkeep(s, upkeep, workers);
+  recordUpkeep(s, upkeep, row, index, 'succeeded');
+}
+
+/** The step was let in and refused or cut off afterwards: a failed use, unless its change is on record after all. */
+export function upkeepFailed(s: Store): void {
+  const upkeep = s.relayApproval?.upkeep;
+  if (!upkeep) return;
+  s.tx(() => {
+    const row = grantRow(s, upkeep.grant), index = covered(JSON.parse(row.scope) as Scope, { kind: 'upkeep', step: upkeep.step });
+    if (!s.get('SELECT 1 FROM standing_grant_uses WHERE grant_id=? AND pid=? AND process_identity=?', row.id, process.pid, processIdentity(process.pid) ?? 'unknown'))
+      recordUpkeep(s, upkeep, row, index, 'failed');
+  });
+}
+
+/** Runs what asks for an approval of an upkeep step; a refusal then names the standing grant that covers it, or how to get one. */
+export function withUpkeepHint<T>(s: Store, step: string, ask: () => T): T {
+  try { return ask(); }
+  catch (error) {
+    if (!(error instanceof AppError) || !isUpkeep(step) || ![3, 4].includes(error.code)) throw error;
+    const active = s.all('SELECT * FROM standing_grants WHERE workspace_id=? AND human=? AND relay=? AND issued_at IS NOT NULL AND revoked_at IS NULL ORDER BY id DESC', s.ws, s.actor, s.relay)
+      .find(row => { const scope = JSON.parse(row.scope) as Scope; return grantState(s, row, scope) === 'issued' && covered(scope, { kind: 'upkeep', step }) >= 0; });
+    const task = step === 'supervise start' || step === 'brief cancel-handoff' ? '' : ' --task T1';
+    throw new AppError(`${error.message}. ${active ? `Standing grant G${active.id} covers this step: use --approved-by-human G${active.id}${task}`
+      : `A standing grant with {"kind":"upkeep","step":"${step}"} would cover it: see sassato grant preview`}`, error.code);
+  }
+}
+
+/** A relay records words that sound like a standing approval: they are spent like any others, and it says so (T6979). A hint, no authority. */
+export function standingWords(s: Store, entries: number[]): string[] {
+  return entries.filter(entry => /\b(?:standing|stående)\b/iu.test(String(s.get('SELECT text FROM said WHERE workspace_id=? AND id=?', s.ws, entry)?.text ?? '')))
+    .map(entry => `Message #${entry} speaks of something standing. It approves one action, once, or the commands named on its question. A standing approval is a grant the human issues: sassato grant preview`);
 }
 
 export function recordStandingRefusal(s: Store, value: string, reason: GrantRefusal, code: number): void {

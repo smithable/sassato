@@ -9,6 +9,7 @@ import { backupBeforeFormat, newerFormatHelp } from './format-backup.js';
 import { assertManagedIdentity,assertManagedWrite,type ManagedCredentials,type ManagedWriteMode } from './managed-generation.js';
 import { DEFERRED_MERGE_PARENT_MIGRATION, DEFERRED_REVIEW_MIGRATION } from './deferred-review-schema.js';
 import { STANDING_GRANT_MIGRATION } from './standing-grant-schema.js';
+import type { UpkeepUse } from './standing-grants.js';
 import { JOB_BOOKING_MIGRATION } from './job-booking-schema.js';
 
 // SQLite rows deliberately stay flexible at this small adapter boundary.
@@ -39,7 +40,7 @@ export class Store {
   /** T2950: the agent role whose session writes as a human actor (a named relay); null otherwise. */
   relay: string | null = null;
   /** One CLI invocation's reserved approval. It is not carried into other stores or identities. */
-  relayApproval: { workspace: number; human: string; relay: string; entry: number; words: string; stop?: string; question?: string } | null = null;
+  relayApproval: { workspace: number; human: string; relay: string; entry: number | null; words: string; stop?: string; question?: string; upkeep?: UpkeepUse } | null = null;
   /** Whether this role can exercise human authority in the current invocation. */
   acts(role: string): boolean { return this.role(role).kind === 'human' && (!this.relay || role !== this.actor || !!this.approvedRelay()); }
   approvedRelay(): typeof this.relayApproval {
