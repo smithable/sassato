@@ -39,6 +39,7 @@ Tried on throwaway databases with invented data and a made-up passkey, at `9a560
 2. **Several answers, one confirmation.** Today each answer asks for the passkey, which is too often for someone with ten questions. The person
    answers up to 20, reads them all once more, and confirms once. The device signs the whole list. All are saved or none: if one
    question changed, the page says which and nothing is saved. Each question can still be checked on its own afterwards.
+   This is a new form of what is signed. A build from before it would call such a signature invalid, so the check learns first to say *not known here* of a form it does not know.
 3. **A stricter enrolment.** `passkey invite` and `passkey revoke` run only in the person's own terminal, never in an agent's session or through a relay.
    The terminal and the page show a short fingerprint of the key and when it was added. The person keeps the fingerprint elsewhere. The
    first two confirmations save nothing: they show that the device really asks each time.
@@ -47,6 +48,8 @@ Tried on throwaway databases with invented data and a made-up passkey, at `9a560
 
    > Your passkey shows that these words were confirmed with your key. A program that runs under your account could still change
    > this page, the key or the database. Confirm only when you have just pressed Save.
+
+   Under a question that names a command it says: *Saving your answer does not run this or allow it. You are asked for that separately.*
 
 An earlier exercise with its own proof format, enrolment rules and review page is still in the source
 (`page-answer-proof`, `enrollment-policy`, `question-review`). Take over its enrolment rules and its review of several answers,
@@ -62,7 +65,7 @@ Agents run as the person: the same Linux account, and on Windows the same Window
 | Use a confirmation that was made for a page on another port | Refused: the browser puts the full address in what is signed |
 | Record an answer without the page, as the person | As today. The record has no signature, and shows none. |
 | Change a signed answer, or its question, in the database | Seen: the signature is no longer valid |
-| Take the person's key away and enrol its own, or write it into the key file | **Not prevented.** Its answers then count as signed. The fingerprint is another one, which only the person can notice. |
+| Take the person's key away and enrol its own, or write it into the key file | **Not prevented.** Its answers then count as signed. The fingerprint is then another one, which only the person can notice, and a careful program can hide that too. |
 | Change the program, so that the page shows one thing and signs another | **Not prevented.** What was signed is kept and can be read afterwards. |
 | Ask for the passkey itself, outside the browser | **Not prevented.** A Windows program [writes the address it signs itself](https://learn.microsoft.com/en-us/windows/win32/api/webauthn/nf-webauthn-webauthnauthenticatorgetassertion). It still needs the person's PIN, finger or face, so nobody should confirm a window they did not ask for. |
 | Read the questions, or the cookie of the signed-in page | **Not prevented**; it can read the database already. The cookie also goes to other programs on `localhost`, as [cookies do not know ports](https://www.rfc-editor.org/rfc/rfc6265#section-8.5). It saves nothing without the key. |
@@ -77,7 +80,7 @@ no permission and lifts no STOP.
 ### What may go wrong
 
 - **An answer to a question that asks about a command.** The page saves the answer, and nothing runs. The agent still needs the person's go-ahead where
-  it is asked for today, and the page says so under such a question. Approving a command on the page is a design of its own: it needs one record,
+  it is asked for today. Approving a command on the page is a design of its own: it needs one record,
   shared with the chat, of what has already run.
 - **A wrong answer was saved.** An answered question cannot be answered again on the page. The person corrects it where they do so today.
 - **The reply to a save is lost.** The page asks whether it was saved, and never sends it again by itself. This is built.
@@ -88,8 +91,8 @@ no permission and lifts no STOP.
 
 STOP, the supervisor and the database's form are unchanged. `sassato snapshot take` holds the key file too, and `sassato backup` does not.
 
-**The way back:** stop the program. Every answer stays, older builds can read them, and the page is read-only again. Keep the key file,
-or old signatures can no longer be checked.
+**The way back:** stop the program. Every answer stays, older builds can read them, and the page is read-only again. Keep the key file
+and a build that knows the form that was signed, or old signatures can no longer be checked.
 
 ### What the person does
 
