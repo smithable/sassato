@@ -92,7 +92,7 @@ function updateRefusal(before: Snapshot | undefined, sample: UsageSample, now: n
   return severity === 0 ? undefined : { severity, retryAt, recoveryAt: sample.at };
 }
 
-function latest(s: Store, provider: Provider): Snapshot | undefined {
+export function latestUsage(s: Store, provider: Provider): Snapshot | undefined {
   const row = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='usage-advisory' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, provider);
   return row ? JSON.parse(row.detail) : undefined;
 }
@@ -100,7 +100,7 @@ function latest(s: Store, provider: Provider): Snapshot | undefined {
 export function keepUsageSample(s: Store, sample: UsageSample, now: number): boolean {
   if (!Number.isFinite(sample.at) || sample.at > now) return false;
   return s.tx(() => {
-    const before = latest(s, sample.provider);
+    const before = latestUsage(s, sample.provider);
     if (before && sample.at <= before.at) return false;
     const snapshot: Snapshot = {
       at: sample.at,
@@ -155,7 +155,7 @@ export function describeUsageSnapshot(provider: Provider, snapshot: Snapshot | u
 
 /** Advisory only. A missing window cannot qualify a provider as healthy for new work. */
 export function advisoryUsageStatus(s: Store, now = Date.now()) {
-  return providers.map(provider => describeUsageSnapshot(provider, latest(s, provider), now));
+  return providers.map(provider => describeUsageSnapshot(provider, latestUsage(s, provider), now));
 }
 
 interface PaceAdvice {
@@ -225,7 +225,7 @@ export function usagePaceContext(s: Store, now = Date.now()) {
   return providers.flatMap(provider => {
     const advice = activePaceAdvice(s, provider);
     if (!advice || now >= advice.reset) return [];
-    const reading = latest(s, provider)?.windows[advice.window]?.reading;
+    const reading = latestUsage(s, provider)?.windows[advice.window]?.reading;
     return reading && reading.resets_at * 1000 === advice.reset && !unknownReason(reading, now)
       ? [{ id: provider, text: advice.text }] : [];
   });

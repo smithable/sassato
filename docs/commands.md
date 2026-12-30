@@ -2388,6 +2388,32 @@ is missing that it cannot give, it moves nothing and names it all, as `--dry-run
 `workers` lists each model with its number and the sessions on it, then each finished worker and ready task with what the
 setting would decide and what is decided today (`--limit`, 50 by default). `--workers none` clears the list.
 
+### Oversight
+
+```sh
+sas oversight --as lead            # do the planning and the supervisor do their part: one read, ten lines of each list
+sas oversight --limit 50 --json    # the same as data
+```
+
+For a human, a coordinator (the orchestrator among them) or a role in `--workers-setters`, and only in its own workspace. It
+reads the records and changes, starts and sends nothing; no supervisor step reads it. It holds task numbers and titles, and no
+task's text, note or mail. What is missing or old is said to be unknown, never filled in. In order:
+
+- **Paused.** A STOP over the supervisor (a stop file that cannot be read counts as one) or an install hold. Then no place is
+  judged and no number proposed, and the rest is still shown.
+- **Supervisor and orchestrator.** The supervisor's last decision about a worker or a task, with its reason, and the last sign
+  that it runs: a running supervisor leaves one every ten minutes, and none for thirty is said. The orchestrator's last
+  planning: a task made, updated, moved or given a dependency.
+- **Planning.** Tasks open, being done or parked that lack a tier, an effort, `--expected-active-minutes` or
+  `--expected-machine-demand` (`--heavy` counts as one), ready ones first. Work for a human, spare work and unowned feedback are left out.
+- **Estimates.** Tasks finished in the last seven days: the estimate the first attempt began with beside the active minutes
+  measured, the furthest off first, and the load and memory seen at the end.
+- **Places.** Each model with a free place while work it may do is ready: what the setting would decide for that work, why, and what
+  is decided today, as `workers` says it. Then the workers that hold no work.
+- **Usage.** For both windows of each provider: what is left, the pace of the last three hours and whether it lasts to the
+  reset. An old or missing reading gives no pace, and says when it was last read. Then the supervisor's proposed numbers.
+- **Effort.** What each supervised worker runs at beside its task's effort and the least it must have.
+
 ### Session checks
 
 sassato looks in its own records for what seems off, asks the role concerned, and keeps the answer. The
