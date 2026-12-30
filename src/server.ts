@@ -113,7 +113,7 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
   const state = new ServerState(database), pool = new CommandPool(database, workspace), signed = new SignedWrites(rp, state), challenges = new Challenges();
   const sessions = new Map<string, Session>(), running = new Map<string, Set<Remote>>();
   const [view, pages] = await Promise.all([import(new URL('server.mjs', WEB).href), import(new URL('server-pages.mjs', WEB).href)]);
-  const script = readFileSync(new URL('app.js', WEB), 'utf8');
+  const scripts = new Map(['app.js', 'review-card.mjs'].map((name) => [`/${name}`, readFileSync(new URL(name, WEB), 'utf8')]));
   const cookie = rp.origin.startsWith('https:') ? '__Host-sassato' : 'sassato', secure = rp.origin.startsWith('https:') ? '; Secure' : '';
   let closing = false;
   const snapshot: Row = { on: !!options.backups, minutes, at: null, error: null, offsite_at: null, offsite_error: null, check_at: null, check_error: null };
@@ -331,14 +331,15 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
         return json(res, 200, { ok: true });
       }
     }
-    if (!['/logout', '/write/begin', '/write/finish'].includes(path)) return null;
+    if (!['/logout', '/write/begin', '/write/finish', '/write/settle'].includes(path)) return null;
     const who = session(req);
     check(who, 'Sign in again', 3);
     if (path === '/logout') { sessions.delete(who.id); return json(res, 200, { ok: true }, { 'Set-Cookie': `${cookie}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}` }); }
     if (path === '/write/begin') {
-      const { challenge } = asHuman(who.human, (store) => signed.begin(store, who.id, who.human, given.action));
-      return json(res, 200, { publicKey: { challenge, rpId: rp.id, userVerification: 'required', timeout: CHALLENGE_MS, allowCredentials: state.credentials(workspace, who.human).map((id) => ({ type: 'public-key', id })) } });
+      const { challenge, payload } = asHuman(who.human, (store) => signed.begin(store, who.id, who.human, given.action));
+      return json(res, 200, { payload, publicKey: { challenge, rpId: rp.id, userVerification: 'required', timeout: CHALLENGE_MS, allowCredentials: state.credentials(workspace, who.human).map((id) => ({ type: 'public-key', id })) } });
     }
+    if (path === '/write/settle') return json(res, 200, asHuman(who.human, (store) => signed.settle(store, who.human, given.question, given.challenge)));
     const made = asHuman(who.human, (store) => signed.finish(store, who.id, who.human, given.challenge, given.assertion, accept));
     log(`${who.human} signed ${made.id} (${made.proof})`);
     return json(res, 200, { id: made.id, proof: made.proof, ...(made.secret ? { secret: made.secret, role: made.role } : {}), ...(made.code ? { link: `${rp.origin}/enrol#${made.code}` } : {}) });
@@ -388,7 +389,8 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
     if (req.method === 'POST') { if (await post(url.pathname, req, res) === null) json(res, 404, { error: 'Not found', code: 3 }); return; }
     const html = (status: number, content: string, extra: Record<string, string> = {}): void => { res.writeHead(status, { ...HTML, ...extra }); res.end(content); };
     if (req.method !== 'GET') return html(405, 'Only GET is allowed', { Allow: 'GET, POST' });
-    if (url.pathname === '/app.js') { res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/javascript; charset=utf-8' }); res.end(script); return; }
+    const script = scripts.get(url.pathname);
+    if (script !== undefined) { res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/javascript; charset=utf-8' }); res.end(script); return; }
     const who = session(req);
     if (url.pathname === '/enrol') return html(200, pages.enrol());
     if (url.pathname === '/login') return who ? html(302, '', { Location: '/' }) : html(200, pages.login());

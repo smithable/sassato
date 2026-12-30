@@ -87,8 +87,8 @@ after building, using the runner's Chrome and the pinned Playwright Core
 development dependency. Use the same command locally with Chrome, or omit
 the channel for an existing matching Chromium. Set `PLAYWRIGHT_MODULE` to
 the absolute path of an external Playwright `index.mjs` if needed. This
-check runs separately from the default Node suite. Only this test mounts the draft
-and review components. It uses fictional cards, an offline browser and an
+check runs separately from the default Node suite. Only this test mounts the batch
+of drafts; its review card is the one that the server's web app shows. It uses fictional cards, an offline browser and an
 in-memory store. It starts no service and uses no real credentials.
 
 The check compares rendered fields with the synthetic proof and exercises
@@ -99,5 +99,5 @@ separate testing before any live integration.
 ### Server browser check
 
 The same CI job then runs `PLAYWRIGHT_CHANNEL=chrome node test/server.browser.mjs`, with the same options. It starts a server on
-localhost with a temporary database, and Chrome's virtual authenticator registers a passkey, signs in, answers, stops a machine
-and manages keys. Set `SCREENSHOTS` to a folder to keep pictures of the pages.
+localhost with a temporary database, and Chrome's virtual authenticator registers a passkey, signs in, reviews and signs answers (also
+cancelled, changed meanwhile, and with a lost reply), stops a machine and manages keys. Set `SCREENSHOTS` to a folder to keep pictures of the pages.

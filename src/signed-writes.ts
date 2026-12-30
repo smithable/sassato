@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { requestStop, resumeWork, stopStatus } from './control.js';
 import { send } from './coordination.js';
 import { check, id, integer, text } from './errors.js';
+import { questionFor } from './pending-questions.js';
 import { registeredPasskey, type Passkey, type ServerState } from './server-state.js';
 import type { Row, Store } from './storage.js';
 import { addTask, answerQuestion } from './tasks.js';
@@ -13,7 +14,8 @@ const TTL_MS = 5 * 60_000, MAX_PENDING = 20;
 
 /** What a signed-in human does in the web app. Each one is confirmed with the passkey, which signs exactly this. */
 export type Action =
-  | { type: 'answer'; question: string; choice?: number; notes?: string; close?: boolean }
+  /** `shown` is the mark of the question as the page showed it (pending-questions.ts). */
+  | { type: 'answer'; question: string; shown: string; choice?: number; notes?: string; close?: boolean }
   | { type: 'message'; to: string; body: string; urgent?: boolean }
   | { type: 'task'; title: string; body?: string; for?: string }
   | { type: 'key-add'; role: string; machine: string; days?: number }
@@ -25,14 +27,14 @@ export type Action =
   | { type: 'passkey-revoke'; passkey: string };
 
 const FIELDS: Record<Action['type'], Record<string, 'string' | 'number' | 'boolean'>> = {
-  answer: { question: 'string', choice: 'number', notes: 'string', close: 'boolean' },
+  answer: { question: 'string', shown: 'string', choice: 'number', notes: 'string', close: 'boolean' },
   message: { to: 'string', body: 'string', urgent: 'boolean' },
   task: { title: 'string', body: 'string', for: 'string' },
   'key-add': { role: 'string', machine: 'string', days: 'number' },
   'machine-stop': { machine: 'string' }, 'machine-resume': { machine: 'string' }, 'machine-offline': { machine: 'string', hours: 'number' },
   'key-revoke': { key: 'string' }, 'passkey-invite': {}, 'passkey-revoke': { passkey: 'string' },
 };
-const REQUIRED: Record<Action['type'], string[]> = { answer: ['question'], message: ['to', 'body'], task: ['title'], 'key-add': ['role', 'machine'], 'machine-stop': ['machine'], 'machine-resume': ['machine'], 'machine-offline': ['machine', 'hours'], 'key-revoke': ['key'], 'passkey-invite': [], 'passkey-revoke': ['passkey'] };
+const REQUIRED: Record<Action['type'], string[]> = { answer: ['question', 'shown'], message: ['to', 'body'], task: ['title'], 'key-add': ['role', 'machine'], 'machine-stop': ['machine'], 'machine-resume': ['machine'], 'machine-offline': ['machine', 'hours'], 'key-revoke': ['key'], 'passkey-invite': [], 'passkey-revoke': ['passkey'] };
 
 export function parseAction(input: unknown): Action {
   check(input && typeof input === 'object' && !Array.isArray(input), 'Invalid request');
@@ -53,18 +55,26 @@ export function keyRole(s: Store, role: string): void {
 function answerOf(options: string[], action: Action & { type: 'answer' }): string {
   const choice = action.choice === undefined ? '' : `${integer(action.choice, 'option number', 1, options.length)}: ${options[action.choice - 1]}`;
   const answer = [choice, action.notes?.trim()].filter(Boolean).join('\n');
-  return text(answer, 'answer');
+  check(answer, 'Choose an option or write a note');
+  text(answer, 'answer');
+  check(plain(answer) === answer, 'Your notes have characters that cannot be seen, such as the joiners in some emoji or marks from a copied text. Write them again without those');
+  return answer;
 }
 
-/** The state the signature depends on: what the question said when it was answered. */
-function bound(s: Store, action: Action): unknown {
+const CHANGED = 'The question changed after you opened it; read it again';
+
+/** The state the signature depends on: the decision as the page showed it, which must still be what is asked. */
+function bound(s: Store, human: string, action: Action): unknown {
   if (action.type === 'answer') {
-    const q = s.get('SELECT * FROM questions WHERE workspace_id=? AND id=?', s.ws, id(action.question, 'H'));
-    check(q, 'Question not found', 3);
+    const q = s.get('SELECT q.* FROM questions q JOIN blockers b ON b.workspace_id=q.workspace_id AND b.id=q.blocker_id WHERE q.workspace_id=? AND q.id=? AND b.waiting_on=?', s.ws, id(action.question, 'H'), human);
+    check(q, 'Question not found among yours', 3);
     check(q.status === 'pending', `The question is already ${q.status}`, 4);
+    const card = questionFor(s, human, action.question);
+    check(card, 'The question does not wait for you any more', 4);
+    check(card.shown === action.shown, CHANGED, 4);
     const options = JSON.parse(q.options) as string[];
     check([q.question, q.recommendation, q.command, ...options].every((part) => part === null || plain(part) === part && !mayHoldSecret(part)), 'The question has text the page cannot show as it is; answer it in a terminal', 3);
-    return { task: `T${q.task_id}`, question: q.question, options, recommendation: q.recommendation, command: q.command, answer: answerOf(options, action) };
+    return { task: card.task_id, title: card.title, asked_by: card.asked_by, question: q.question, options, recommendation: q.recommendation, command: q.command, answer: answerOf(options, action) };
   }
   if (action.type === 'key-add') { keyRole(s, action.role); if (action.days !== undefined) integer(action.days, 'days', 1, 3650); }
   return null;
@@ -131,16 +141,16 @@ export class SignedWrites {
   private readonly pending = new Map<string, Pending>();
   constructor(private readonly rp: RelyingParty, private readonly state: ServerState, private readonly clock: () => number = Date.now) {}
 
-  /** The challenge is the hash of the whole request, so the passkey signs what is recorded. */
-  begin(s: Store, session: string, human: string, input: unknown): { challenge: string } {
+  /** The challenge is the hash of the whole request, so the passkey signs what is recorded. The page shows the request itself. */
+  begin(s: Store, session: string, human: string, input: unknown): { challenge: string; payload: string } {
     const action = parseAction(input), at = this.clock();
     for (const [key, each] of this.pending) if (each.expires <= at) this.pending.delete(key);
     check([...this.pending.values()].filter((each) => each.human === human).length < MAX_PENDING, 'Too many unfinished confirmations; wait a few minutes', 4);
     const expires = at + TTL_MS, nonce = randomBytes(16).toString('hex');
-    const payload = JSON.stringify([FORMAT, this.rp.origin, s.workspace, human, nonce, expires, action, bound(s, action)]);
+    const payload = JSON.stringify([FORMAT, this.rp.origin, s.workspace, human, nonce, expires, action, bound(s, human, action)]);
     const challenge = createHash('sha256').update(payload).digest('base64url');
     this.pending.set(challenge, { session, human, action, payload, expires });
-    return { challenge };
+    return { challenge, payload };
   }
 
   finish(s: Store, session: string, human: string, challenge: unknown, assertion: Assertion, accept: (synced: boolean) => void): Row {
@@ -155,11 +165,25 @@ export class SignedWrites {
     return this.state.recorded(s, () => {
       check(s.requireHuman() === human, 'Not signed in as this human', 3);
       const expected = JSON.parse(pending.payload)[7];
-      check(JSON.stringify(bound(s, pending.action)) === JSON.stringify(expected), 'The question changed after you opened it; read it again', 4);
+      check(JSON.stringify(bound(s, human, pending.action)) === JSON.stringify(expected), CHANGED, 4);
       const { id: made, row } = perform(s, this.state, human, pending.action, expected);
       const proof = s.event('signed-write', made, 'verified', proofDetail(pending.payload, assertion, key));
       return { ...row, id: made, proof: `E${proof}` };
     });
+  }
+
+  /**
+   * Ends a confirmation of an answer and says whether it was recorded. Only a confirmation kept here can be finished, so once
+   * it is gone the reply is certain: also when the save's own reply was lost, when the save arrives later, or after a restart.
+   */
+  settle(s: Store, human: string, question: unknown, challenge: unknown): { saved: boolean; proof?: string } {
+    check(typeof question === 'string' && typeof challenge === 'string', 'Invalid request');
+    const ref = `H${id(question, 'H')}`, pending = this.pending.get(challenge);
+    check(!pending || pending.human === human, 'This confirmation is not yours', 3);
+    this.pending.delete(challenge);
+    const made = s.all("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='signed-write' AND entity_id=? AND action='verified' AND actor=? ORDER BY id DESC", s.ws, ref, human)
+      .find((event) => createHash('sha256').update(String(JSON.parse(event.detail).payload)).digest('base64url') === challenge);
+    return made ? { saved: true, proof: `E${made.id}` } : { saved: false };
   }
 }
 
@@ -201,8 +225,10 @@ export function verifiedBy(s: Store, ref: string): Row | undefined {
 function unchanged(s: Store, ref: string, human: string, action: Action, expected: any): boolean {
   const number = Number(ref.slice(1));
   if (action.type === 'answer') {
-    const q = s.get('SELECT question,answer,answered_by FROM questions WHERE workspace_id=? AND id=?', s.ws, number);
-    return action.question === ref && q?.question === expected.question && q?.answer === expected.answer && q?.answered_by === human;
+    // All that was decided on, not the answer alone: a "yes" is worth nothing beside another command or other choices.
+    const q = s.get('SELECT task_id,question,options,recommendation,command,answer,answered_by FROM questions WHERE workspace_id=? AND id=?', s.ws, number);
+    return action.question === ref && q?.answered_by === human && `T${q.task_id}` === expected.task && JSON.stringify(JSON.parse(q.options)) === JSON.stringify(expected.options)
+      && (['question', 'recommendation', 'command', 'answer'] as const).every((part) => q[part] === expected[part]);
   }
   if (action.type === 'message') {
     const m = s.get('SELECT sender,body FROM messages WHERE workspace_id=? AND id=?', s.ws, number) ?? s.get('SELECT sender,body FROM archive_messages WHERE workspace_id=? AND id=?', s.ws, number);
