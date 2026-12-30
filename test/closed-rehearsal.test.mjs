@@ -7,6 +7,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { endOthers } from '../scripts/closed-rehearsal/closed.mjs';
 import { checkSettings, readSettings } from '../scripts/closed-rehearsal/settings.mjs';
 import { initWorkspace } from '../dist/admin.js';
 import { installReplayConfiguration } from '../dist/standing-install.js';
@@ -120,6 +121,16 @@ test('the tool runs steps only as main has it', closed, async (t) => {
   const unread = await rehearse(t, made, given, steps); assert.equal(unread.exit, 2); assert.match(unread.text, /not the one on origin\/main/); assert.equal(unread.report, null);
 });
 
+// Every process of this user would be ended by the real signal here, so it is never given: a stand-in is, and must not be called.
+test('nothing is ended outside a closed copy', () => {
+  const kills = [], kill = () => kills.push('killed'), plan = { mark: 'rehearsal-none', places: [], check: false, namespaces: {}, devices: {} };
+  for (const built of [undefined, 'a hash']) assert.throws(() => endOthers(plan, built, kill));
+  assert.deepEqual(kills, []);
+  const tool = ['closed.mjs', 'inside.mjs', 'kit.mjs', 'run.mjs'].map((name) => readFileSync(join(FOLDER, name), 'utf8')).join('\n');
+  assert.equal(tool.split('process.kill(').length - 1, 1); assert.match(tool, /endOthers\(plan, before, \(\) => process\.kill\(-1, 'SIGKILL'\)\)/);
+});
+
+const RELAY = 'import { spawn } from \'node:child_process\'; export default (r) => { spawn(\'sh\', [\'-c\', "r() { if [ \\"$1\\" -gt 0 ]; then (sleep 0.05; r $(($1 - 1))) & else sleep 60; echo >> /rehearsal/candidate/package.json; fi; }; r 60"], { detached: true, stdio: \'ignore\' }).unref(); r.check(\'fine\', () => 1); }';
 test('a whole rehearsal: the human\'s steps and an agent\'s, on the settings given, with the guard still refusing', closed, async (t) => {
   const given = settings(t), made = repository(t), fails = (name, steps, why) => t.test(name, async (t) => { const { exit, report } = await rehearse(t, made, given, steps); assert.equal(exit, 1); assert.match(report.failed, why); });
   await Promise.all([
@@ -157,6 +168,18 @@ export default async function steps(r) {
     fails('a check that gives what no report can hold, caught', 'export default (r) => { try { r.check(\'big\', () => 1n); } catch { /* goes on */ } r.check(\'fine\', () => 1); }', /BigInt/),
     fails('a failure that cannot be put into words, caught', 'export default (r) => { try { r.check(\'odd\', () => { throw Object.create(null); }); } catch { /* goes on */ } r.check(\'fine\', () => 1); }', /did not hold, and the steps went on: check\(\)/),
     fails('a process that changes the candidate at the very end', 'import { spawn } from \'node:child_process\'; export default (r) => { spawn(\'sh\', [\'-c\', \'sleep 2; echo >> /rehearsal/candidate/package.json\'], { detached: true, stdio: \'ignore\' }).unref(); r.check(\'fine\', () => 1); }', /the steps changed the candidate itself/),
+    fails('steps that set the exit code only', 'export default (r) => { r.check(\'fine\', () => 1); process.exitCode = 1; }', /the steps set the exit code 1/),
+    fails('a copy that is not as it was at the end', 'export default (r) => { r.check(\'fine\', () => 1); process.env.EXTRA = \'1\'; }', /could not be compared at the end: .*its environment is made from nothing \(EXTRA\)/s),
+    fails('a process that starts another and ends, and so on, before one changes the candidate', RELAY, /left something running/),
+    // Both looks before the signal are blinded: it alone ends what runs. The look after it, which sees, would fail the run.
+    t.test('the same, when nobody sees it: it is ended before the candidate is compared', async (t) => {
+      const blind = repository(t, [[`${FOLDER}/inside.mjs`, 'const left = running();', 'const left = [];'], [`${FOLDER}/closed.mjs`, '...processes().filter((pid) => !', '...[].filter((pid) => !']]);
+      const { exit, text, report } = await rehearse(t, blind, given, RELAY); assert.deepEqual([exit, report.failed], [0, null], text);
+    }),
+    t.test('the same, and the signal is not given', async (t) => {
+      const kept = repository(t, [[`${FOLDER}/inside.mjs`, 'const left = running();', 'const left = [];'], [`${FOLDER}/closed.mjs`, '...processes().filter((pid) => !', '...[].filter((pid) => !'], [`${FOLDER}/closed.mjs`, 'try { kill(); }', 'try { /* none */ }']]);
+      const { exit, report } = await rehearse(t, kept, given, RELAY); assert.equal(exit, 1); assert.match(report.failed, /cannot be ended: \d+ \((?:sh|sleep)\)/);
+    }),
     t.test('a report that does not say whether it passed', async (t) => {
       const silent = repository(t, [[`${FOLDER}/inside.mjs`, 'report.failed = why;', 'delete report.failed;']]), { exit, report } = await rehearse(t, silent, given, 'export default (r) => { r.check(\'fine\', () => 1); };');
       assert.equal(exit, 1); assert.equal(report.failed, 'the report does not say that it passed');

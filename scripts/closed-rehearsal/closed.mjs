@@ -79,3 +79,13 @@ export function mustBeClosed(plan) {
   if (open.length) throw new Error(`the copy is not closed, and nothing is run in it: ${open.map(({ name, broken }) => `${name} (${broken.slice(0, 5).join('; ')})`).join(', ')}`);
   return found.map((each) => each.name);
 }
+/**
+ * Ends every other process of the copy, so that nothing can change what is compared next; the kernel leaves out only the first
+ * process and the caller. OUTSIDE a closed copy the same signal would end every program of this user. So it is given only for
+ * a copy that has built its candidate, and only when the copy is closed once more right here; otherwise this throws and gives none.
+ */
+export function endOthers(plan, built, kill) {
+  if (!built) throw new Error('nothing is ended: the copy has built no candidate');
+  mustBeClosed(plan);
+  try { kill(); } catch (error) { if (error?.code !== 'ESRCH') throw error; }
+}

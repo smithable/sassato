@@ -71,7 +71,9 @@ export default async function steps(r) {
 
 `r.folder(name)` gives a worktree of an invented repository, `r.module(name)` a module of the candidate's build, `r.db` the
 database and `r.settings` the settings. A step that ends otherwise fails the run also when the steps catch it, and so do a
-check that gives `false`, a promise nobody waited for, a process left running, and steps that ran nothing. The report is kept after
+check that gives `false`, a promise nobody waited for, a process left running, an exit code the steps set, and steps that ran nothing. At the end every
+other process of the copy is ended before the candidate is compared. That signal would end all of the user's programs outside a
+copy, so it is given only after a build and only when the copy is closed once more at that moment. The report is kept after
 every step, so a run that is cut off still shows how far it came. Words that stay in a record (`--reason`, `--note`, `--body` and the like) must say
 that it is a rehearsal.
 
