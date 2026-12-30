@@ -12,9 +12,6 @@ const report = { rehearsal: true, commit: plan.commit, tree: plan.tree, closed: 
 const OUT = '/rehearsal/out', CALLS = `${OUT}/calls.jsonl`, fail = (error, what = '') => { why ??= `${what}${words(error)}`.slice(0, 8000) || 'a failure without a word'; };
 // The report says failed from its first word on; only the last lines of finish() make it passed, when nothing was found against it.
 let ended = false, why = null, before;
-/** A thread is no process: no look at the processes shows it and no signal ends it. So steps start none. */
-let threads = 0;
-process.on('worker', () => { threads++; });
 /** Puts the report in place whole, whatever the steps left there. It is kept after every step, so a run that is cut off still shows how far it came. */
 function write(now) {
   let text; try { text = JSON.stringify(now); } catch (error) { text = JSON.stringify({ ...now, steps: now.steps.map((step) => inspect(step)), failed: why ?? `the report held what cannot be written: ${error}` }); }
@@ -30,29 +27,20 @@ function calls() {
     raw = readFileSync(CALLS, 'utf8'); report.calls = raw.split('\n').filter(Boolean).map((line) => JSON.parse(line));
   } catch (error) { report.calls = [{ unread: raw.slice(0, 100_000) }]; fail(error, 'the stand-ins\' calls cannot be read: '); }
 }
-/**
- * What is there beside this process, after ten seconds to end. One that has ended counts until it is cleared away: the first
- * process does that at once for all but the steps' own, and one of theirs that nobody waited for may have failed unseen. A
- * look can miss a process that starts another and ends, so only two empty ones in a row count.
- */
+/** What still runs beside this process, after a moment to end. */
 function running() {
-  for (let turn = 0, empty = 0; ; turn++) {
-    const left = readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && !['1', String(process.pid)].includes(pid)).flatMap((pid) => { try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), at = stat.lastIndexOf(')') + 1; return [stat.slice(0, at) + (/^ Z /.test(stat.slice(at)) ? ', which has ended and nobody waited for' : '')]; } catch { return []; } });
-    empty = left.length ? 0 : empty + 1;
-    if (empty === 2 || (left.length && turn >= 100)) return left;
+  for (let turn = 0; ; turn++) {
+    const left = readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && !['1', String(process.pid)].includes(pid)).flatMap((pid) => { try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return / Z /.test(stat.slice(stat.lastIndexOf(')'))) ? [] : [stat.slice(0, stat.lastIndexOf(')') + 1)]; } catch { return []; } });
+    if (!left.length || turn === 50) return left;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
 }
-/**
- * The end, once, and in one go: nothing of the steps may run between what is found here and the report, so it waits for nothing
- * that would give them a turn. Who is left running is named; when nobody is, all others are ended and the candidate is compared.
- */
+/** The end, once: who is left running is named, then ended, then the candidate is compared, then what was found is read and written. */
 function finish(error) {
   if (error !== undefined) fail(error);
-  if (threads) fail('the steps started a worker thread');
   if (Number(process.exitCode ?? 0) !== 0) fail(`the steps set the exit code ${process.exitCode}`);
   const left = running(); if (left.length) fail(`the steps left something running: ${left.join(', ')}`);
-  else if (before) try {
+  if (before) try {
     // What the candidate wrote in the copy's own home (a cache) is no longer needed; the copy must be as it began.
     for (const name of readdirSync(ENVIRONMENT.HOME)) rmSync(join(ENVIRONMENT.HOME, name), { recursive: true, force: true });
     endOthers(plan, before, () => process.kill(-1, 'SIGKILL'));

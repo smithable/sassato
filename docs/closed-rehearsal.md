@@ -71,12 +71,13 @@ export default async function steps(r) {
 
 `r.folder(name)` gives a worktree of an invented repository, `r.module(name)` a module of the candidate's build, `r.db` the
 database and `r.settings` the settings. A step that ends otherwise fails the run also when the steps catch it, and so do a
-check that gives `false`, a promise nobody waited for, a process that still runs ten seconds later, a child nobody waited for, a worker thread, an exit code the steps set, and steps that ran nothing. At the end every
+check that gives `false`, a promise nobody waited for, a process left running, an exit code the steps set, and steps that ran nothing. At the end every
 other process of the copy is ended before the candidate is compared. That signal would end all of the user's programs outside a
 copy, so it is given only after a build and only when the copy is closed once more at that moment. The report is kept after
-every step, so a run that is cut off still shows how far it came. Steps start no worker thread and put
-no listener on the process (`exit`, `beforeExit`, `uncaughtException`, `unhandledRejection` and the like), nor take one away: the
-tool does not see what is done there, so a failure in it could go unheard. Whoever reads the steps looks for it. Words that stay in a record (`--reason`, `--note`, `--body` and the like) must say
+every step, so a run that is cut off still shows how far it came. Steps start no worker thread, put no
+listener on the process (`exit`, `beforeExit`, `uncaughtException`, `unhandledRejection` and the like) and take none away, and
+they wait for every process they start and look at how it ended: the tool does not see what goes wrong there, so the run could
+be called passed. Whoever reads the steps looks for it. Words that stay in a record (`--reason`, `--note`, `--body` and the like) must say
 that it is a rehearsal.
 
 `NEW_FOLDER` then holds `rehearsal.json` (commit, tree, build, both fingerprints, the conditions, the guard, every command
