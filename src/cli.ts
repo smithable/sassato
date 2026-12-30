@@ -126,7 +126,8 @@ Code map:   index build [--repo PATH] | index update --diff BASE..HEAD
             index find WORD | index show FILE|FUNCTION|MODULE [--repo PATH] [--limit N] [--tests]
             [--cache PATH] (standalone; no workspace, daemon or model)
 
-Setup:      init (interactive in a terminal) | init --workspace NAME
+Setup:      setup (the first run in a project's folder, by questions)
+            init (interactive in a terminal) | init --workspace NAME
             [--humans NAME[,NAME] | --config FILE] [--machine NAME] [--dry-run]
             [--interactive | --no-interactive] [--launch builder,reviewer --new-window --as HUMAN]
             workspace attach PATH --as HUMAN
@@ -375,6 +376,7 @@ Server:     serve --origin https://NAME [--host ADDRESS] [--port 8400] [--backup
             With SASSATO_SERVER and SASSATO_API_KEY_FILE set, commands run on that server.
 Maintenance: migrate | doctor | backup NEW_FILE --as HUMAN | restore BACKUP --db NEW_FILE
              machine (system load only)
+             version [--latest] (--latest asks GitHub for the newest release; nothing else asks for it)
              web [--port N] (the read-only page for this computer, at http://localhost:8300/ unless N is given)
 
 Global: --db PATH --workspace NAME --as ROLE --json --help
@@ -384,7 +386,7 @@ Lists default to bounded results; --limit N. Context never consumes inbox receip
 Exit codes: 0 success/no matches; 1 storage/runtime; 2 input; 3 identity/access; 4 conflict; 5 mail-wait timeout.
 `;
 export const strings = ['must','should','expected-active-minutes','expected-machine-demand','not-before','retirement','fingerprint','remote-control','s3','backup-key','machine','origin','host','port','backups','backup-minutes','queue','workers','workers-setters','workers-limits','install-evidence','gemini-worker-profile','gemini-live-review','gemini-review','profile-digest','severity','disposition','named-roles','slot-context','context','ui','act','placement-reason','orchestrator','approved-by-human','result','no-evidence','verify','approves','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','placement-roles','placement-start-roles','restart-roles','end-silent-roles','effort-roles','effort-saving','handover-askers','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','then','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','waits-viewers','release-evidence','answer-line','said-importers','session-role-grant','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks','trend'];
-export const booleans = ['include-tasks','device-bound','no-command','back','at-next-start','cancel-next-start','claims','critical','no-critical','answered','questions','repeated','closing','handover','ledger-read','seen-session','seen-placement','while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
+export const booleans = ['latest','include-tasks','device-bound','no-command','back','at-next-start','cancel-next-start','claims','critical','no-critical','answered','questions','repeated','closing','handover','ledger-read','seen-session','seen-placement','while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
 /** The options and words of a command line, as every command is read; throws on an option sassato does not have. */
 /** The command a line names (a group's word and a subcommand joined) and the words left after it. */
 export function splitCommand(positionals:string[],attended:boolean):{command:string;rest:string[]} {
@@ -466,7 +468,7 @@ export const allowed: Record<string,string[]> = {
   'supervise alternate-check':['file','profile-digest'],'supervise session-identity':[],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],'brief cancel-handoff':['reason'],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
-  web:['port'],import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['gemini-worker-profile','gemini-live-review','gemini-review','profile-digest','fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
+  web:['port'],setup:[],version:['latest'],import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['gemini-worker-profile','gemini-live-review','gemini-review','profile-digest','fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
 };
 const commandReader = { read: readArgv, split: (words: string[]) => splitCommand(words, false), allowed, global: globalFlags };
 function readApprovalArgv(argv: string[]) {
@@ -773,7 +775,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     check(approval===undefined||command!=='role-notes set','Standing notes can only be saved by their own role',3);
     check(approval===undefined||!/^(?:api-key|passkey) /.test(command),'Access is given by the human themself, never through a relay',3);
     check(approval===undefined||!command.startsWith('reminder '),'Reminders belong to the requesting role',3);
-    check(approval===undefined||!command.startsWith('index ')&&!['init','restore','machine','migrate','web'].includes(command), 'Recorded approval applies only to commands in an existing workspace', 3);
+    check(approval===undefined||!command.startsWith('index ')&&!['init','setup','version','restore','machine','migrate','web'].includes(command), 'Recorded approval applies only to commands in an existing workspace', 3);
     const db=databasePath(str('db')),workspace=str('workspace')??(process.env.SASSATO_WORKSPACE||undefined),actor=str('as')??(process.env.SASSATO_ROLE||undefined);
     const launchOptions: l.LaunchOptions={fresh:bool('fresh'),resume:bool('resume'),all:bool('all'),noPrompt:bool('no-prompt'),dryRun:bool('dry-run'),terminal:str('terminal') as l.LaunchOptions['terminal'],distro:str('distro'),window:str('window'),stopFile:str('stop-file'),newWindow:bool('new-window'),watched:bool('watched')};
     const jsonLaunch=()=>check(!bool('json')||bool('dry-run')||str('terminal')==='windows-terminal'||bool('new-window')&&str('terminal')!=='native','Interactive native launch cannot use --json; use --dry-run --json to inspect');
@@ -806,6 +808,22 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
       result=await setup({database:db,workspace:selectedWorkspace,actor:actor??answers?.actor,config,humans:answers?.humans??str('humans')?.split(',').map(value=>value.trim()),machine:str('machine')??answers?.machine,launchRoles,launchOptions,dryRun:bool('dry-run')});
     }
     else if(command==='restore') {const source=arg('backup');empty();check(str('db'),'Restore requires explicit --db NEW_FILE');result=await a.restoreDatabase(source,db,{force:bool('force'),actor});}
+    else if(command==='setup') {
+      empty();
+      check(!bool('json'),'setup asks questions, so it cannot use --json; scripts use init');
+      check(!process.env.SASSATO_SERVER,'SASSATO_SERVER is set: this terminal works with a workspace on a server, and setup makes one on this computer. Unset it first',3);
+      check(process.stdin.isTTY&&process.stdout.isTTY&&origin.hasControllingTerminal(),'setup asks its questions in a terminal; scripts use init --workspace and --humans');
+      await (await import('./guided-setup.js')).guidedSetup({database:db,workspace,actor,session:process.env.SASSATO_ROLE||origin.parentRole()});
+      return;
+    }
+    else if(command==='version') {
+      empty();
+      const {version,build}=JSON.parse(readFileSync(new URL('./build-info.json',import.meta.url),'utf8'));
+      if(!bool('latest')) {console.log(bool('json')?JSON.stringify({version,build,schema:SCHEMA_VERSION}):`${version} (build ${build})`);return;}
+      const {latestRelease,renderLatest}=await import('./latest-release.js'),found=await latestRelease(version);
+      console.log(bool('json')?JSON.stringify(found):renderLatest(found));
+      return;
+    }
     else if(command==='web') {
       empty();
       const page=await (await import('./web.js')).startWebPage({db,workspace:str('workspace')??(process.env.SASSATO_WEB_WORKSPACE||workspace),port:str('port')});

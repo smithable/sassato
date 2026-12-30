@@ -44,6 +44,8 @@ The lines are joined with `&&`: when one fails, the rest are not run.
 
 ## Update
 
+`sassato version --latest` says which version you have and which is the newest. It asks GitHub, and only when you run it.
+
 A new version may change the database format the first time it writes, and an older
 version then refuses the database. Before that change sassato copies the database by itself,
 to a file beside it with the older format's number in its name (`sassato.db.format-54-….db`), and
@@ -91,9 +93,23 @@ sassato doctor --workspace demo &&
 sassato resume-work --workspace demo --as alice
 ```
 
+## First run
+
+In your project's folder, in a terminal:
+
+```sh
+sassato setup
+```
+
+It asks the project's name and yours, and looks for Claude Code and Codex. It shows a short text for `CLAUDE.md` and
+`AGENTS.md`, which tells agents how to work with sassato, and adds it at the end only if you say yes. It offers the
+[web page](web/README.md) and asks what that may show. Then it checks the result and gives one next step.
+Nothing is written before your last answer, and it never touches settings, hooks or sign-ins. You can run it again:
+what is there is kept.
+
 ## Five-minute example
 
-From your project directory, initialize a workspace:
+The same by hand, and what comes after. From your project directory, initialize a workspace:
 
 ```sh
 sassato init --workspace demo --humans alice
@@ -150,8 +166,9 @@ them. Compatibility for older commands and databases is documented
 
 ## Use it with agents
 
-Give each worker `SASSATO_WORKSPACE` and `SASSATO_ROLE`. Add the relevant instructions
-from [AGENTS.md.example](examples/AGENTS.md.example) or
+Give each worker `SASSATO_WORKSPACE` and `SASSATO_ROLE`; `sassato launch` sets both. `sassato setup` offers a
+[short text](examples/project-instructions.md) for your project instructions. For workers that also wait for news in the
+background, add the longer one from [AGENTS.md.example](examples/AGENTS.md.example) or
 [CLAUDE.md.example](examples/CLAUDE.md.example) to your project instructions.
 
 Workers read `context --brief` at startup and safe checkpoints, inspect full items,
