@@ -328,7 +328,11 @@ function admit(s: Store, value: string, requested: EffectiveAction, phase: 'laun
   const index = covered(s, scope, requested, phase === 'launch' ? Date.parse(at) : undefined);
   check(index >= 0, 'Effective action is outside the standing grant', 4);
   check(!actionEnded(s, row, scope.actions[index], index), 'Standing grant action has reached its terminal condition', 4);
-  if (requested.kind === 'gemini-build') checkOrdinaryBuild(s, s.task(requested.profile.task));
+  if (requested.kind === 'gemini-build') {
+    // The worker's own STOP is asked with its other authority; these two started it.
+    check(!activeStop(s, [row.human, row.relay]), 'A STOP is active; a standing grant starts and keeps no building job until a human resumes the work', 4);
+    checkOrdinaryBuild(s, s.task(requested.profile.task));
+  }
   return { row, index };
 }
 

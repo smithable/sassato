@@ -1085,9 +1085,9 @@ function standingBuild(t, worker = completingWorker('builder'), grantChanges = {
   };
   const grant = previewStandingGrant(f.s, spec(grantChanges)).grant;
   issueStandingGrant(f.s, grant);
-  const start = (task, changes, { caller = 'hassist', by = grant } = {}) => {
+  const start = (task, changes, { caller = 'hassist', by = grant, run = spawnSync } = {}) => {
     const { file, digest } = write(task, changes);
-    return spawnSync(process.execPath, ['--import', preload, cli, 'launch', role, '--gemini-worker-profile', file, '--profile-digest', digest,
+    return run(process.execPath, ['--import', preload, cli, 'launch', role, '--gemini-worker-profile', file, '--profile-digest', digest,
       '--approved-by-human', by, '--db', f.s.path, '--as', 'human', '--workspace', 'fixture', '--json'],
     { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: caller, SASSATO_WORKER_TOKEN: '', SASSATO_WORKER_GENERATION: '' } });
   };
@@ -1193,11 +1193,30 @@ test('a tier-2 building job starts on the orchestrator\'s word on the task as it
 test('a revoked or stopped building grant starts nothing, and one without an end is not made (T7055)', linux, t => {
   const f = standingBuild(t), task = f.job();
   assert.throws(() => previewStandingGrant(f.s, f.spec({ expiresAt: null })), /needs an end date/);
-  requestStop(f.s, [f.role]); assert.match(f.start(task).stderr, /Stop requested for gemini-worker|STOP/);
-  f.s.run("UPDATE stop_requests SET cleared_at=? WHERE role=?", new Date().toISOString(), f.role);
+  for (const [role, message] of [[f.role, /Stop requested for gemini-worker/], ['hassist', /A STOP is active|Stop requested/]]) {
+    requestStop(f.s, [role]); assert.match(f.start(task).stderr, message);
+    f.s.run('UPDATE stop_requests SET cleared_at=? WHERE role=?', new Date().toISOString(), role);
+  }
   revokeStandingGrant(f.s, f.grant); assert.match(f.start(task).stderr, /not active/);
   assert.equal(f.s.task(task).status, 'open'); assert.deepEqual(f.uses(), []);
   assert.ok(showStandingGrant(f.s, f.grant).history.some(event => event.action === 'refused'));
+});
+
+test('a running building job ends when its grant, its relay or its task no longer allows it (T7055)', linux, async t => {
+  for (const [label, stop] of [
+    ['revoked', f => revokeStandingGrant(f.s, f.grant)],
+    ['STOP of the relay', f => requestStop(f.s, ['hassist'])],
+    ['made critical', (f, task) => updateTask(f.s, task, { version: f.s.task(task).version, critical: true })],
+  ]) await t.test(label, async t => {
+    const f = standingBuild(t, 'setInterval(() => {}, 1000);'), task = f.job(), child = f.start(task, {}, { run: spawn });
+    t.after(() => child.kill('SIGKILL'));
+    const closed = once(child, 'close');
+    for (let n = 0; !f.onTask(task).length; n++) { assert.ok(n < 200, 'the job never started'); await delay(50); }
+    stop(f, task);
+    const [exit] = await closed; assert.equal(exit, 4);
+    assert.deepEqual(f.uses(), ['failed']); assert.deepEqual(f.onTask(task).map(use => use.outcome), ['started', 'failed']);
+    assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
+  });
 });
 
 test('a launch refused before its start leaves the open build task at its version', linux, t => {

@@ -100,11 +100,13 @@ export async function launchGeminiWorker(store: Store, role: string, file: strin
       send: (url, init) => fetch(url, init),
     }, digest, standing);
   } catch (error) {
-    if (standing?.begun()) standing.end('failed');
-    else if (grant !== undefined) recordStandingRefusal(store, grant, 'admission', error instanceof AppError ? error.code : 1);
     // The worker has ended and its checkout is released, so only the launch can still give its own claim back.
     try { geminiWorkerClaim(profile)?.release(); }
     catch { check(false, 'Gemini worker failed and its claim could not be released; inspect the task before retrying', 4); }
+    finally {
+      if (standing?.begun()) standing.end('failed');
+      else if (grant !== undefined) recordStandingRefusal(store, grant, 'admission', error instanceof AppError ? error.code : 1);
+    }
     throw error;
   }
 }

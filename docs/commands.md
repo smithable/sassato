@@ -1181,7 +1181,7 @@ end date:
 - One job runs at a time. Each is written on its task (`gemini-build`: grant, use, profile, model, outcome) and on the grant. A
   failed job gives the task back, and the next try needs a new profile and no new word. A use whose launcher is certainly gone,
   as after a restart of the machine, is closed as failed by the next launch.
-- STOP, revoking the grant or its end date ends a running job. `expiresAt` is required.
+- A STOP of the human, the relay or the worker, revoking the grant or its end date ends a running job. `expiresAt` is required.
 
 A message with standing words ("you have standing approval for this") is no grant: it approves one action, like any other.
 When it is recorded with `--said` or `said link`, a warning says so.
