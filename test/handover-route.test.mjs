@@ -82,11 +82,12 @@ test('receipt stays real: the named role is confirmed only once it has read, and
   const f = setup(t);
   f.waits('first');
   const to = named(f.request('reviewer'));
-  const check = (mail, sleep) => { f.s.actor = 'builder'; return confirmUrgent(f.s, mail, { seconds: 0.05, settle: 0, everyMs: 5, ...(sleep ? { sleep } : {}) }); };
+  const check = (mail, seconds, sleep) => { f.s.actor = 'builder'; return confirmUrgent(f.s, mail, { seconds, settle: 0, everyMs: 5, ...(sleep ? { sleep } : {}) }); };
   const report = f.as('builder', () => send(f.s, [to], 'Ready refused: fixture.', { urgent: true }));
   let looks = 0;
-  const got = await check(report, async () => { looks++; f.as('first', () => inbox(f.s)); f.s.actor = 'builder'; });
+  // The wait ends at the receipt, so a long window costs nothing and a slow machine does not outlast it.
+  const got = await check(report, 60, async () => { looks++; f.as('first', () => inbox(f.s)); f.s.actor = 'builder'; });
   assert.deepEqual([got.received, looks], [true, 1]);
-  const lost = await check(f.as('builder', () => send(f.s, ['reviewer'], 'Ready refused: fixture.', { urgent: true })));
+  const lost = await check(f.as('builder', () => send(f.s, ['reviewer'], 'Ready refused: fixture.', { urgent: true })), 0.05);
   assert.deepEqual([lost.received, lost.waiting, lost.escalated_to], [false, ['reviewer'], 'first']);
 });
