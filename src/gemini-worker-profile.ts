@@ -12,6 +12,7 @@ import { checkGeminiWorkerReviewer, checkGeminiWorkerTask } from './gemini-worke
 import { launchLockPath } from './launch-admission.js';
 import { geminiModelRefusal } from './model-needs.js';
 import type { Store } from './storage.js';
+import { checkGeminiWorkerClaim, claimGeminiWorker } from './tasks.js';
 
 interface WorkerToolPolicy {
   readonly directory: string;
@@ -35,9 +36,14 @@ export interface WorkerProfile {
   toolPolicy?: WorkerToolPolicy;
   assignment?: Readonly<{ path: string; digest: string }>;
   vertex?: Readonly<VertexProfile>;
+  /** The launch claims the builder's open task itself, at `taskVersion`. */
+  claimOpen?: true;
 }
 
 const approvedProfiles = new WeakSet<Readonly<WorkerProfile>>();
+type WorkerClaim = ReturnType<typeof claimGeminiWorker>;
+/** The claim a launch made for its profile. While there is one, every check asks for it and not for the open task. */
+const claims = new WeakMap<Readonly<WorkerProfile>, WorkerClaim>();
 
 function parseToolPolicy(input: unknown): WorkerToolPolicy {
   const policy = input as Partial<WorkerToolPolicy> | null;
@@ -67,6 +73,7 @@ function parseProfile(body: Buffer): WorkerProfile {
   if (value && Object.hasOwn(value, 'toolPolicy')) keys.push('toolPolicy');
   if (value && Object.hasOwn(value, 'assignment')) keys.push('assignment');
   if (value && Object.hasOwn(value, 'vertex')) keys.push('vertex');
+  if (value?.claimOpen === true && value.purpose === 'builder') keys.push('claimOpen');
   check(value && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
     value.version === 1 && (value.purpose === 'builder' || value.purpose === 'reviewer') &&
     (value.runtimeMode === 'sandbox' || value.runtimeMode === 'plain'), 'Invalid Gemini worker profile', 4);
@@ -109,6 +116,20 @@ export function requireApprovedGeminiWorkerProfile(profile: Readonly<WorkerProfi
   check(approvedProfiles.has(profile), 'Gemini worker profile was not loaded from operator-approved bytes', 4);
 }
 
+/** Claims in the transaction that starts the worker. The launch keeps the claim only once that transaction is written. */
+export function claimGeminiWorkerTask(store: Store, profile: Readonly<WorkerProfile>): WorkerClaim | undefined {
+  requireApprovedGeminiWorkerProfile(profile);
+  return profile.claimOpen && claimGeminiWorker(store, profile.task, profile.role, profile.taskVersion);
+}
+
+export function keepGeminiWorkerClaim(profile: Readonly<WorkerProfile>, claim: WorkerClaim): void {
+  claims.set(profile, claim);
+}
+
+export function geminiWorkerClaim(profile: Readonly<WorkerProfile>): WorkerClaim | undefined {
+  return claims.get(profile);
+}
+
 export function readGeminiWorkerAssignment(profile: Readonly<WorkerProfile>): Buffer {
   requireApprovedGeminiWorkerProfile(profile);
   check(profile.assignment, 'Gemini worker completion requires an approved assignment input', 4);
@@ -131,8 +152,10 @@ export function checkGeminiWorkerAuthority(store: Store, role: string, profile: 
   const refusal = geminiModelRefusal(profile.model, vertex);
   check(refusal === undefined, refusal ?? '', 4);
   const task = store.task(profile.task);
-  checkGeminiWorkerTask(store, task, profile.taskVersion);
+  const claim = claims.get(profile);
+  checkGeminiWorkerTask(store, task, claim?.version ?? profile.taskVersion);
   if (profile.purpose === 'reviewer') checkGeminiWorkerReviewer(store, role, task);
+  else if (profile.claimOpen && !claim) checkGeminiWorkerClaim(store, task, role, profile.taskVersion);
   else check(task.status === 'doing' && task.owner === role && (!task.for_role || task.for_role === role) &&
     task.work_type !== 'review' && Date.parse(task.lease_until) > Date.now(),
     'Gemini builder requires the current leased build assignment', 4);
