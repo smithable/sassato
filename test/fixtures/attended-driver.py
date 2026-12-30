@@ -155,6 +155,13 @@ try:
             output += data.decode(errors='replace')
         except OSError:
             break
+    # A worker that is refused says why in its own terminal and ends. The controller may see it gone before the holder has
+    # written that down: the holder's result is the last thing it writes, so wait for it (T6810).
+    if child.returncode and (os.environ.get('ATTENDED_FIXTURE_TX_RACE') or os.environ.get('ATTENDED_FIXTURE_REUSE_ID')):
+        until = time.monotonic() + STALL_SECONDS
+        newest = max(Path(db).parent.glob('.sat-*'), key=lambda path: path.stat().st_mtime_ns, default=None)
+        while newest and not (newest / 'holder-result.json').exists() and time.monotonic() < until:
+            time.sleep(0.05)
     if child.returncode:
         for log in Path(db).parent.glob('.sat-*/terminal.log'):
             output += '\nPROVIDER LOG: ' + log.read_text(errors='replace')

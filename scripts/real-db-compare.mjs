@@ -25,9 +25,13 @@ export function allowedFrom(text) {
   return allowed;
 }
 
+const LOCK_MS = 30_000;
+/** The live file, only read. Another process opening, closing or checkpointing it locks it for a moment: that is waited out (T6809). */
+export const liveFile = (db) => new DatabaseSync(db, { readOnly: true, timeout: LOCK_MS });
+
 /** In the copy only: an install hold, which HA sets before an install, is cleared by hand, or both rounds would stop at it half-way. */
 function freed(copy) {
-  const d = new DatabaseSync(copy);
+  const d = new DatabaseSync(copy, { timeout: LOCK_MS });
   const last = d.prepare("SELECT id,workspace_id,actor,action FROM events WHERE entity='hold' AND entity_id='install' ORDER BY id DESC LIMIT 1").get();
   if (last) d.prepare("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'hold','install',?,'cleared',?,?)")
     .run(last.workspace_id, last.actor, JSON.stringify({ set: `E${last.id}`, by: 'hand', how: 'real-db-compare, in its copy' }), new Date().toISOString());
@@ -101,7 +105,7 @@ async function main(given) {
   const folder = mkdtempSync(join(state, 'compare.')), gone = () => { for (const p of running) p.kill('SIGKILL'); rmSync(folder, { recursive: true, force: true }); };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { gone(); process.exit(130); });
   try {
-    const started = performance.now(), source = new DatabaseSync(db, { readOnly: true }), sides = {};
+    const started = performance.now(), source = liveFile(db), sides = {};
     const workspace = options.workspace ?? 'smithable', ws = source.prepare('SELECT id FROM workspaces WHERE name=?').get(workspace)?.id;
     if (!ws) throw new Error('No such workspace in the database');
     const role = options.role ?? source.prepare("SELECT role FROM managed_workers WHERE workspace_id=? AND state='running' ORDER BY role LIMIT 1").get(ws)?.role
