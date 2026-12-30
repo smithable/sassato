@@ -30,7 +30,7 @@ export function strange({ root, at, type, source, readonly }, mark) {
 }
 const processes = () => readdirSync('/proc').filter((name) => /^\d+$/.test(name));
 /** It has ended, to its last thread, and only waits for its parent to clear it away: it does nothing any more. */
-const dead = (pid) => { try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2)[0] === 'Z' && readdirSync(`/proc/${pid}/task`).length < 2; } catch { return !existsSync(`/proc/${pid}`); } };
+const dead = (pid) => { try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), fields = stat.slice(stat.lastIndexOf(')') + 2).split(' '); return fields[0] === 'Z' && fields[17] === '1'; } catch (error) { return ['ENOENT', 'ESRCH'].includes(error?.code); } };
 /** What runs beside the first process and this one, each with its name. */
 export const others = () => processes().filter((pid) => !['1', String(process.pid)].includes(pid) && !dead(pid)).map((pid) => `${pid} (${text(`/proc/${pid}/comm`).trim()})`);
 /** A session's marks in the environment of any process that can be read, whoever started it. */

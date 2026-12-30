@@ -11,10 +11,12 @@ const plan = JSON.parse(readFileSync('/opt/plan.json', 'utf8')), candidate = '/r
 const report = { rehearsal: true, commit: plan.commit, tree: plan.tree, closed: [], build: null, configurationFingerprint: null, guard: [], steps: [], failures: [], calls: [], uncovered: [], failed: 'the run was cut off before its end' };
 const OUT = '/rehearsal/out', CALLS = `${OUT}/calls.jsonl`, fail = (error, what = '') => { why ??= `${what}${words(error)}`.slice(0, 8000) || 'a failure without a word'; };
 // The report says failed from its first word on; only the last lines of finish() make it passed, when nothing was found against it.
-let ended = false, behind = false, why = null, before;
-/** The worker threads the steps left: a thread is no process, so no look at the processes shows it and no signal ends it. */
-const workers = new Set();
-process.on('worker', (worker) => { workers.add(worker); worker.once('exit', () => workers.delete(worker)); });
+let ended = false, why = null, before, hears;
+/** Who listens for the end of the run or for a failure. The steps may change none of it: what they do there comes too late to be judged, or hides a failure. */
+const listeners = () => ['beforeExit', 'exit', 'uncaughtException', 'unhandledRejection', 'worker'].map((name) => [name, process.listeners(name)]);
+/** A thread is no process: no look at the processes shows it and no signal ends it. So steps start none. */
+let threads = 0;
+process.on('worker', () => { threads++; });
 /** Puts the report in place whole, whatever the steps left there. It is kept after every step, so a run that is cut off still shows how far it came. */
 function write(now) {
   let text; try { text = JSON.stringify(now); } catch (error) { text = JSON.stringify({ ...now, steps: now.steps.map((step) => inspect(step)), failed: why ?? `the report held what cannot be written: ${error}` }); }
@@ -44,11 +46,12 @@ function running() {
  */
 function finish(error) {
   if (error !== undefined) fail(error);
-  // What the steps wait to do as the process exits is done now, before anything is looked at, and not after the report.
-  try { process.emit('exit', Number(process.exitCode ?? 0)); } catch (error) { fail(error); }
+  const now = listeners(), changed = (hears ?? now).filter(([, were], i) => were.length !== now[i][1].length || were.some((each, at) => each !== now[i][1][at])).map(([name]) => name);
+  if (changed.length) fail(`the steps changed who listens on the process: ${changed.join(', ')}`);
+  if (threads) fail('the steps started a worker thread');
   process.removeAllListeners('exit');
   if (Number(process.exitCode ?? 0) !== 0) fail(`the steps set the exit code ${process.exitCode}`);
-  const left = [...running(), ...[...workers].map(() => 'a worker thread')]; if (left.length) fail(`the steps left something running: ${left.join(', ')}`);
+  const left = running(); if (left.length) fail(`the steps left something running: ${left.join(', ')}`);
   else if (before) try {
     // What the candidate wrote in the copy's own home (a cache) is no longer needed; the copy must be as it began.
     for (const name of readdirSync(ENVIRONMENT.HOME)) rmSync(join(ENVIRONMENT.HOME, name), { recursive: true, force: true });
@@ -71,13 +74,8 @@ function whole(folder, entries) {
 }
 process.on('unhandledRejection', (error) => finish(error ?? new Error('a promise of the steps failed')));
 process.on('uncaughtException', (error) => finish(error ?? new Error('the steps failed')));
-// The run is over when nothing is left to wait for, so a promise nobody waited for has its say first, and so has a listener of
-// the steps' own: this one goes behind it, once, and waits for one more turn.
-const over = () => {
-  if (behind || process.listeners('beforeExit').at(-1) === over) return finish(ended ? undefined : new Error('the steps wait for something that never comes'));
-  behind = true; process.off('beforeExit', over); process.on('beforeExit', over); setImmediate(() => {});
-};
-process.on('beforeExit', over);
+// The run is over when nothing is left to wait for, so a promise nobody waited for has its say first.
+process.on('beforeExit', () => finish(ended ? undefined : new Error('the steps wait for something that never comes')));
 /** One hash over every file of the candidate, so that steps which change it are seen. */
 function files(folder, hash = createHash('sha256')) {
   for (const entry of readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
@@ -102,7 +100,7 @@ try {
     const rehearsal = new Rehearsal(plan, report, () => write(report));
     await rehearsal.setUp();
     rehearsal.guarded();
-    const own = report.steps.length;
+    const own = report.steps.length; hears = listeners();
     await (await import('/opt/steps.mjs')).default(rehearsal);
     if (report.steps.length === own) throw new Error('the steps ran nothing');
   }
