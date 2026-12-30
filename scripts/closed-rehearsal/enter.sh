@@ -11,7 +11,7 @@ cd "$root"
 mkdir -p usr/lib etc proc dev tmp rehearsal opt/bin old
 ln -s usr/bin bin; ln -s usr/bin sbin; ln -s usr/lib lib; ln -s usr/lib64 lib64
 # The system's programs and libraries, by name and read-only. Nothing else of the machine is mounted.
-for path in /usr/bin /usr/lib64 /usr/lib/*-linux-gnu /usr/lib/python3* /usr/lib/git-core /usr/share/git-core /usr/share/terminfo /etc/alternatives; do
+for path in /usr/bin /usr/lib64 /usr/lib/*-linux-gnu /usr/lib/python3* /usr/lib/git-core /usr/lib/cargo /usr/share/git-core /usr/share/terminfo /etc/alternatives; do
   [ -d "$path" ] || continue
   mkdir -p "$root$path"
   mount --bind "$path" "$root$path"

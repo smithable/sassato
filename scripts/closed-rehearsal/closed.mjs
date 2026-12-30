@@ -8,7 +8,7 @@ const text = (path) => { try { return readFileSync(path, 'utf8'); } catch { retu
 const lines = (path) => text(path).split('\n').filter(Boolean);
 /** Where the copy has a file system of its own, and the parts of the system it may see, read-only. */
 const OWN = ['/', '/rehearsal', '/tmp', '/dev', '/dev/shm'], DEVICES = ['null', 'zero', 'full', 'random', 'urandom', 'tty'].map((name) => `/dev/${name}`);
-const SYSTEM = /^(?:\/usr\/(?:bin|lib64|lib\/[a-z0-9_]+-linux-gnu|lib\/python3[.\d]*|lib\/git-core|share\/git-core|share\/terminfo)|\/etc\/alternatives)$/;
+const SYSTEM = /^(?:\/usr\/(?:bin|lib64|lib\/[a-z0-9_]+-linux-gnu|lib\/python3[.\d]*|lib\/git-core|lib\/cargo|share\/git-core|share\/terminfo)|\/etc\/alternatives)$/;
 export const ENVIRONMENT = { PATH: '/opt/bin:/usr/bin', HOME: '/rehearsal/home', LANG: 'C.UTF-8', TERM: 'dumb', XDG_RUNTIME_DIR: '/rehearsal/run' };
 
 /** The mounts, as the kernel lists them. */
