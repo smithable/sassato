@@ -17,7 +17,6 @@ import { Store } from '../dist/storage.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { addTask, answerQuestion, askHuman, noteTask, submitTask, takeTask } from '../dist/tasks.js';
 import { begin, differences, disposable, freePort, ledger, serving, until, WORKSPACE, writing } from './fixtures/authority.mjs';
-import { until as eventually } from './fixtures/controller.mjs';
 import { json, successorKit } from './fixtures/successor.mjs';
 
 const found = new Set();
@@ -154,7 +153,7 @@ gap('supervised-workers', 'a supervised worker cannot work through the server, n
   assert.notEqual(stopStatus(human)[0].acknowledged_at, null);
 });
 
-gap('supervisor-two-copies', 'after a move a supervisor on each copy starts the same worker again: nothing says which copy decides', async (t) => {
+gap('supervisor-two-copies', 'after a move the supervisor of the original knows nothing of the copy: it takes the worker for dead and blocks its role', async (t) => {
   const kit = successorKit('builder'), { f } = await kit.drained(t), { io } = kit.service(t, f), copy = join(f.dir, 'server', 'state.db');
   const s = new Store(f.db, 'human'); s.use('demo');
   await backupDatabase(s, join(f.dir, 'moved.db')); s.close();
@@ -162,15 +161,23 @@ gap('supervisor-two-copies', 'after a move a supervisor on each copy starts the 
   const moved = { ...f, db: copy, s: new Store(copy, 'reviewer') }; moved.s.use('demo');
   t.after(() => moved.s.close());
   // The good half: the restored copy holds enough to retire the old generation and to start the next, once.
-  await successorRound(moved.s, Date.now(), io);
-  await eventually(() => kit.worker(moved).state === 'running', 'the successor on the restored copy');
+  // In rounds, as the service does them: one may stand down while another process on the machine cannot be read.
+  const log = [], round = (s) => successorRound(s, Date.now(), { ...io, log: (entry) => log.push(entry) });
+  for (let i = 0; i < 20 && kit.worker(moved).state !== 'running'; i++) { await round(moved.s); await new Promise((r) => setTimeout(r, 500)); }
+  assert.equal(kit.worker(moved).state, 'running', JSON.stringify(log));
   assert.equal(kit.worker(moved).generation, 2);
-  await successorRound(moved.s, Date.now(), io);
+  await round(moved.s);
   assert.equal(kit.worker(moved).generation, 2, 'a restarted supervisor starts nothing twice');
-  // The gap: the original knows nothing of it and still holds the worker's task for generation 1.
+  assert.equal(log.filter((entry) => entry.step === 'spawned').length, 1);
+  // The gap: the original still has generation 1 as ready, with its task, and takes writes.
   assert.deepEqual([kit.worker(f).generation, kit.worker(f).state], [1, 'ready']);
   assert.equal(f.s.task(f.task.id).owner, 'builder');
   f.s.actor = 'reviewer'; noteTask(f.s, f.task.id, 'The original still takes writes');
+  // Its own supervisor finds that worker's process gone, and stops the role there while the copy's worker is at work.
+  log.length = 0;
+  await round(f.s);
+  assert.deepEqual([log.at(-1).step, log.at(-1).phase], ['blocked', 'found dead'], JSON.stringify(log));
+  assert.equal(kit.worker(moved).state, 'running');
 });
 
 /** Two machines, and a person who has signed that the first may do nothing without the server before its key is used. */

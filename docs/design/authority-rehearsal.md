@@ -65,8 +65,9 @@ none makes a new one. *Needed:* a mark in the database, set by the move, that re
 ### `supervisor-two-copies`
 
 The same for the supervisor. After the restored copy had started generation 2 of a worker, the original still held
-generation 1 as ready, with its task, and took writes. The lock on one machine keeps two supervisors from running at once, not
-one after the other, and does nothing between machines.
+generation 1 as ready, with its task, and took writes. A supervisor round on the original then found that worker's process
+gone and blocked its role, while the copy's worker was at work. What it does where dead workers are set to be restarted was not
+tried. The lock that keeps two supervisors from running at once is a file on one machine.
 
 *Needed:* the mark above, read by the supervisor before each round.
 
