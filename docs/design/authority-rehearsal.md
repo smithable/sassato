@@ -91,8 +91,8 @@ of the workspace.
 
 ### `backup-without-access`
 
-`sassato backup` leaves out the keys and passkeys, and does not say so. Going back with it brings the answers and loses the
-means to check who signed them.
+`sassato backup` leaves out the keys and passkeys. It says so and names the snapshot, but goes on. Going back with that backup
+brings the answers and loses the means to check who signed them.
 
 *Today:* go back from the server's snapshot folder, which holds both files; [the server's page](../server.md#set-it-up) now
 says that. *Needed:* a backup on a server that takes both, or refuses.

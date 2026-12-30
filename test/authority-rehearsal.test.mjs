@@ -355,14 +355,14 @@ test('going back: the newest snapshot, restored apart, holds every answer, STOP 
   assert.equal(person.all("SELECT 1 FROM tasks WHERE title='Cut off in the middle'").length, 0);
 });
 
-gap('backup-without-access', 'a plain backup leaves out keys and passkeys without a word, so no signed answer can be checked after it', async (t) => {
+gap('backup-without-access', 'a plain backup leaves out keys and passkeys, though it says so, and no signed answer can be checked after it', async (t) => {
   const { f, ids, w, alice, human } = await twoMachines(t), back = join(f.dir, 'back', 'state.db');
   assert.equal((await alice.write({ type: 'answer', question: ids.question, shown: await alice.shown(ids.question), choice: 1, close: false })).status, 200);
   const last = await freeze(f, w, human);
   const local = { HOME: f.home, SASSATO_WORKSPACE: WORKSPACE }, file = join(f.dir, 'plain.db');
   const made = await begin(['backup', file, '--db', w.database, '--as', 'alice'], local, f.dir).done;
   assert.equal(made.status, 0, made.stderr);
-  assert.doesNotMatch(made.stdout + made.stderr, /passkey|\bkeys?\b|state-server/i);
+  assert.match(made.stdout, /keys and passkeys are not in this backup/);
   await restoreDatabase(file, back);
   assert.deepEqual(last.proofs, [`${ids.question} true`]);
   assert.deepEqual([ledger(back).proofs, ledger(back).access], [[`${ids.question} null`], null]);

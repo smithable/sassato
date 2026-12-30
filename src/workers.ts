@@ -13,7 +13,6 @@ import { modelKey } from './merges.js';
 import { isModelTier, isOpus56, providerOfFamily } from './model-needs.js';
 import { classesFor, doesTask, familyOf, isPreferredBy, placementCheck, waitingTierOne } from './placement.js';
 import { levelText, mustOf, taskLevels } from './task-levels.js';
-import { estimateReason, heavyTask } from './task-room.js';
 import { readyRows } from './pick.js';
 import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
 import { areasClosedLast, releasedAt, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
@@ -152,7 +151,7 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
   const started: Model[] = [], policy = getSupervisorPolicy(s);
   // A heavy task given in this same look counts as the round counts it: one at a time.
   let heavyGiven = heavyBefore;
-  const give = (row: Row): void => { given.add(row.id); if (heavyTask(row)) heavyGiven = true; };
+  const give = (row: Row): void => { given.add(row.id); if (row.heavy === 1) heavyGiven = true; };
   const numberOf = (m: Model): number => entries.find((e) => same(e, m))?.number ?? 0;
   const readsOnly = (m: Model): boolean => !!entries.find((e) => same(e, m))?.reviews_only;
   // T6687: what every row asks of the same records is read once in this look.
@@ -177,14 +176,14 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
       !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
     if (!next) { say('retire', 'no ready task on the same files', 'none'); continue; }
     give(next);
-    say(`offer T${next.id}`, 'on the same files' + estimateReason(s, next), 'offer');
+    say(`offer T${next.id}`, 'on the same files', 'offer');
   }
 
   // T4727: then the reads asked of names under the setting, before any task to do: the first entry in order that may read
   // that author and has a free place. An entry for reviews only counts here like any other.
   for (const read of readsToPlace(s)) {
     if (skip?.(read.row)) continue;
-    const { role: target = null, kind = null } = read, waits: { key: string; text: string }[] = [], light = { category: 'review' };
+    const { role: target = null, kind = null } = read, waits: { key: string; text: string }[] = [], light = { ...read.row, category: 'review', heavy: 0 };
     let chosen: WorkerEntry | undefined, role = target ?? undefined;
     if (startedTwice(s, read, target ?? undefined, kind ?? undefined)) waits.push({ key: 'twice', text: 'started twice for this submission without a verdict' });
     else for (const entry of entries) {
@@ -280,14 +279,13 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
       const no = full ?? noRoomNow(s, row, room, heavyGiven);
       if (no) { waits.push({ key: full ? 'ceiling' : 'room', text: no }); chosen = undefined; }
     }
-    const estimate = estimateReason(s, row);
     const base = { kind: 'ready' as const, id: `T${row.id}`, version: Number(row.version), needs };
     if (chosen) {
       const count = taken(chosen);
       out.push({ ...base, start: chosen, ...(role ? { role } : {}), ...(left ? { left } : {}), setting: `start ${label(chosen)}${role ?? target ? ` as ${role ?? target}` : ''}`,
-        reason: `${count} of ${chosen.number} taken${left ? `; its SHOULD is left: ${left}` : ''}${estimate}`, key: left ? 'start-other' : 'start' });
+        reason: `${count} of ${chosen.number} taken${left ? `; its SHOULD is left: ${left}` : ''}`, key: left ? 'start-other' : 'start' });
       started.push(chosen); give(row);
-    } else out.push({ ...base, setting: 'wait', reason: `${needs}: ${waits.map((x) => x.text).join(', ') || 'no model in workers does it'}${estimate}`, key: waits.map((x) => x.key).join(' ') || 'none' });
+    } else out.push({ ...base, setting: 'wait', reason: `${needs}: ${waits.map((x) => x.text).join(', ') || 'no model in workers does it'}`, key: waits.map((x) => x.key).join(' ') || 'none' });
   }
   return out;
 }

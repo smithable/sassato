@@ -1,5 +1,4 @@
 export const TASK_DUE_SQL = '(t.not_before IS NULL OR t.not_before<=?)';
-export const DEPENDENCIES_DONE_SQL = `NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')`;
 
 /**
  * T6822: an open row of `tasks` that nobody can start yet: a task it depends on is not done, or its not-before is still to

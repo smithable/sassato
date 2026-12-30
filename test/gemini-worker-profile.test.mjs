@@ -31,7 +31,7 @@ import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completio
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { openReads } from '../dist/supervisor-reads.js';
-import { addTask, noteTask, submitTask } from '../dist/tasks.js';
+import { addTask, blockTask, claimGeminiWorker, noteTask, submitTask } from '../dist/tasks.js';
 
 const linux = { skip: process.platform !== 'linux' };
 const python = '/usr/bin/python3';
@@ -904,6 +904,33 @@ console.log(JSON.stringify({ session_id: 'fixture', response: ${JSON.stringify(J
 `;
 }
 
+function syntheticVertex(f, worker) {
+  const vertex = vertexCredentialFixture(f.dir);
+  const preload = join(f.dir, 'launcher-transport.mjs');
+  const event = { candidates: [{ content: { role: 'model', parts: [{ text: 'synthetic inference' }] } }] };
+  writeFileSync(preload, `
+globalThis.fetch = async (target, init) => {
+  if (init.method !== 'POST' || init.redirect !== 'error') throw new Error('Unexpected fixture request options');
+  if (target.href === 'https://oauth2.googleapis.com/token') return Response.json(${JSON.stringify(refreshedFixture)});
+  if (target.href === ${JSON.stringify('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' + vertex.serviceAccount + ':generateAccessToken')} &&
+      init.headers.authorization === ${JSON.stringify('Bearer ' + userAccessToken)}) return Response.json(${JSON.stringify(issuedFixture())});
+  if (target.href === ${JSON.stringify('https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'))} &&
+      init.headers.authorization === ${JSON.stringify('Bearer ' + vertexAccessToken)}) {
+    return new Response(${JSON.stringify('data: ' + JSON.stringify(event) + '\n\n')}, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  }
+  throw new Error('Unexpected fixture target');
+};
+`);
+  const script = `
+const response = await fetch('https://gemini-worker.invalid/v1beta1/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse',
+  { method: 'POST', body: ${JSON.stringify(inferenceBody)} });
+if (!(await response.text()).includes('synthetic inference')) process.exit(1);
+` + worker;
+  return { vertex, preload, script };
+}
+
 const runtimeCases = ['sandbox', 'plain'].flatMap(runtimeMode =>
   ['builder', 'reviewer'].map(purpose => ({ runtimeMode, purpose })));
 
@@ -922,29 +949,7 @@ for (const [purpose, verdict, review, invalid] of [
     const task = purpose === 'builder' ? f.leased(role) : f.review();
     f.s.run("UPDATE tasks SET effort='high' WHERE workspace_id=? AND id=?", f.s.ws, f.s.task(task).id);
     const taskVersion = f.s.task(task).version;
-    const vertex = vertexCredentialFixture(f.dir);
-    const preload = join(f.dir, 'launcher-transport.mjs');
-    const event = { candidates: [{ content: { role: 'model', parts: [{ text: 'synthetic inference' }] } }] };
-    writeFileSync(preload, `
-globalThis.fetch = async (target, init) => {
-  if (init.method !== 'POST' || init.redirect !== 'error') throw new Error('Unexpected fixture request options');
-  if (target.href === 'https://oauth2.googleapis.com/token') return Response.json(${JSON.stringify(refreshedFixture)});
-  if (target.href === ${JSON.stringify('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' + vertex.serviceAccount + ':generateAccessToken')} &&
-      init.headers.authorization === ${JSON.stringify('Bearer ' + userAccessToken)}) return Response.json(${JSON.stringify(issuedFixture())});
-  if (target.href === ${JSON.stringify('https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'))} &&
-      init.headers.authorization === ${JSON.stringify('Bearer ' + vertexAccessToken)}) {
-    return new Response(${JSON.stringify('data: ' + JSON.stringify(event) + '\n\n')}, {
-      headers: { 'content-type': 'text/event-stream' },
-    });
-  }
-  throw new Error('Unexpected fixture target');
-};
-`);
-    const script = `
-const response = await fetch('https://gemini-worker.invalid/v1beta1/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse',
-  { method: 'POST', body: ${JSON.stringify(inferenceBody)} });
-if (!(await response.text()).includes('synthetic inference')) process.exit(1);
-` + completingWorker(purpose, review, 'high');
+    const { vertex, preload, script } = syntheticVertex(f, completingWorker(purpose, review, 'high'));
     const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) };
     const assignment = assignmentFixture(f.dir);
     const profile = { purpose, taskVersion, runtimeMode: 'plain', toolPolicy, assignment, vertex, expiresAt: Date.now() + 60_000 };
@@ -994,6 +999,122 @@ if (!(await response.text()).includes('synthetic inference')) process.exit(1);
     assert.deepEqual(readdirSync(toolPolicy.directory), []);
   });
 }
+
+function openLaunch(f, forRole, worker) {
+  const { id: task, version: taskVersion } = addTask(f.s, { title: 'Synthetic open build', forRole });
+  const { vertex, preload, script } = syntheticVertex(f, worker);
+  const profile = { claimOpen: true, taskVersion, runtimeMode: 'plain', vertex, assignment: assignmentFixture(f.dir),
+    toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) }, expiresAt: Date.now() + 60_000 };
+  const events = action => f.s.all('SELECT actor,detail FROM events WHERE action=? ORDER BY id', action)
+    .map(event => ({ actor: event.actor, ...JSON.parse(event.detail) }));
+  return { task, taskVersion, profile, events, start: () => f.launch(task, profile, [], preload) };
+}
+
+for (const forRole of ['gemini-worker', undefined]) {
+  test(`operator launch claims an open build task for ${forRole ? 'its worker' : 'no role'} and runs the builder`, linux, t => {
+    const f = fixture(t), role = 'gemini-worker';
+    const { task, taskVersion, profile, events, start } = openLaunch(f, forRole, completingWorker('builder'));
+    const preview = f.launch(task, profile);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.equal(f.s.task(task).version, taskVersion);
+    assert.equal(f.s.task(task).status, 'open');
+
+    const output = start();
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(JSON.parse(output.stdout).outcome, 'completed');
+    const claimed = f.s.task(task);
+    assert.equal(claimed.status, 'doing');
+    assert.equal(claimed.owner, role);
+    assert.equal(claimed.for_role, role);
+    assert.ok(Date.parse(claimed.lease_until) > Date.now());
+    const [claim] = events('gemini-worker-claimed');
+    assert.equal(claim.actor, 'human');
+    assert.equal(claim.role, role);
+    assert.equal(claim.before.version, taskVersion);
+    assert.equal(claim.after.version, claimed.version);
+    assert.deepEqual(claim.placement.map(item => item.act), forRole ? ['take'] : ['route', 'take']);
+    assert.equal(events('consumed')[0].claim_version, claimed.version);
+    const [completed] = events('gemini-worker-completed');
+    assert.equal(completed.task_version, taskVersion);
+    assert.equal(completed.claim_version, claimed.version);
+    assert.deepEqual(events('gemini-worker-claim-released'), []);
+  });
+
+  test(`a failed operator launch gives back the open build task for ${forRole ? 'its worker' : 'no role'}`, linux, t => {
+    const f = fixture(t);
+    const { task, taskVersion, profile, events, start } = openLaunch(f, forRole, 'process.exit(1);');
+    const output = start();
+    assert.equal(output.status, 4, output.stderr);
+    assert.match(output.stderr, /did not complete with a verified relay/);
+    const returned = f.s.task(task);
+    assert.equal(returned.status, 'open');
+    assert.equal(returned.owner, null);
+    assert.equal(returned.for_role, forRole ?? null);
+    assert.equal(returned.lease_until, null);
+    const [released] = events('gemini-worker-claim-released');
+    assert.equal(released.actor, 'human');
+    assert.equal(released.claimed_version, taskVersion + 1);
+    assert.equal(events('gemini-worker-claimed').length, 1);
+    assert.equal(f.s.get('SELECT count(*) n FROM sessions WHERE ended_at IS NULL').n, 0);
+    assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
+    assert.deepEqual(readdirSync(profile.toolPolicy.directory), []);
+    const repeated = start();
+    assert.equal(repeated.status, 4, repeated.stderr);
+    assert.match(repeated.stderr, /profile was already consumed/);
+  });
+}
+
+test('a launch refused before its start leaves the open build task at its version', linux, t => {
+  const f = fixture(t);
+  const { task, taskVersion, profile, events, start } = openLaunch(f, 'gemini-worker', completingWorker('builder'));
+  const { bundleDigest } = profile.toolPolicy.cli;
+  profile.toolPolicy.cli.bundleDigest = '0'.repeat(64);
+  assert.equal(start().status, 4);
+  profile.toolPolicy.cli.bundleDigest = bundleDigest;
+  requestStop(f.s, ['gemini-worker']);
+  assert.match(start().stderr, /Stop requested for gemini-worker/);
+  assert.equal(f.s.task(task).version, taskVersion);
+  assert.equal(f.s.task(task).status, 'open');
+  assert.deepEqual([...events('gemini-worker-claimed'), ...events('consumed')], []);
+});
+
+test('a builder profile claims only a current open build task its worker may take', linux, async t => {
+  const f = fixture(t), claimOpen = true;
+  const add = input => addTask(f.s, { title: 'Synthetic open build', ...input }).id;
+  const task = add({ forRole: 'gemini-worker' });
+  assert.equal(f.preview(task, { claimOpen }).taskVersion, f.s.task(task).version);
+  assert.throws(() => f.preview(task), /current leased build assignment/);
+  assert.throws(() => f.preview(task, { claimOpen, taskVersion: 9 }), /current, unblocked task assignment/);
+  for (const invalid of [{ claimOpen: false }, { claimOpen, purpose: 'reviewer' }])
+    assert.throws(() => f.preview(task, invalid), /Invalid Gemini worker profile/);
+  assert.throws(() => f.preview(f.leased('gemini-worker'), { claimOpen }), /current open build assignment/);
+  assert.throws(() => f.preview(add({ forRole: 'author' }), { claimOpen }), /Task is for author/);
+  assert.throws(() => f.preview(add({ forRole: 'gemini-worker', type: 'review' }), { claimOpen }), /current open build assignment/);
+  assert.throws(() => f.preview(add({ humanOnly: true }), { claimOpen }), /current, unblocked task assignment/);
+  assert.throws(() => f.preview(add({ needs: 'tier-1' }), { claimOpen }), /builder placement refused/);
+  const later = new Date(Date.now() + 86_400_000).toISOString();
+  assert.throws(() => f.preview(add({ notBefore: later }), { claimOpen }), error => error.message.includes(later.slice(0, 10)));
+  const blocked = add({});
+  blockTask(f.s, blocked, { body: 'Fixture blocker', kind: 'other', waitingOn: 'author' });
+  assert.throws(() => f.preview(blocked, { claimOpen }), /current, unblocked task assignment/);
+
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir)) };
+  const ref = f.write(task, { claimOpen, toolPolicy, assignment: assignmentFixture(f.dir) });
+  const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+  await assert.rejects(rehearseGeminiWorkerCompletion(f.s, profile, python), /Only the operator launch claims/);
+  assert.equal(f.s.task(task).status, 'open');
+});
+
+test('a builder claim is given back only while nothing else has written the task', linux, t => {
+  const f = fixture(t);
+  const { id: task, version } = addTask(f.s, { title: 'Synthetic open build', forRole: 'gemini-worker' });
+  const claim = claimGeminiWorker(f.s, task, 'gemini-worker', version);
+  assert.throws(() => claimGeminiWorker(f.s, task, 'gemini-worker', version), /current open build assignment/);
+  noteTask(f.s, task, 'Written while the worker ran');
+  const changed = f.s.task(task);
+  claim.release();
+  assert.deepEqual(f.s.task(task), changed);
+});
 
 for (const { runtimeMode, purpose } of runtimeCases) {
   test(`offline ${purpose} completion uses approved stdin and reconciles the CLI response (${runtimeMode})`, { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces), timeout: 15_000 }, async t => {
