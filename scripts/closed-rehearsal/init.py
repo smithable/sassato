@@ -5,11 +5,25 @@ import json
 import os
 import select
 import signal
+import stat
 import sys
 import time
 
+OUT, LIMIT = "/rehearsal/out", 32 * 1024 * 1024
+
+
+def close_inherited():
+    """Whatever the caller left open: a step could reach it through this process, however high its number."""
+    for name in os.listdir("/proc/self/fd"):
+        if int(name) > 2:
+            try:
+                os.close(int(name))
+            except OSError:
+                pass
+
+
 assert os.getpid() == 1
-OUT = "/rehearsal/out"
+close_inherited()
 with open("/opt/plan.json", encoding="utf-8") as plan:
     ends = time.monotonic() + json.load(plan)["seconds"]
 
@@ -20,8 +34,7 @@ if child == 0:
     os.dup2(null, 0)
     os.dup2(log, 1)
     os.dup2(log, 2)
-    # Nothing of the caller stays open in a step: not the lifeline, not the pipes the result goes out by.
-    os.closerange(3, 4096)
+    close_inherited()
     os.execv("/opt/bin/node", ["node", "/opt/inside.mjs"])
 
 why, status = None, None
@@ -40,16 +53,27 @@ while status is None and why is None:
         if pid == child:
             status = os.waitstatus_to_exitcode(raw)
 
+# Nothing of the steps runs on while their output is given, and giving it has its own limit: this process is the only one
+# that ends the copy. A handler, since a first process ignores a signal it has none for.
+signal.signal(signal.SIGALRM, lambda *_: os._exit(124))
+signal.alarm(30)
+try:
+    os.kill(-1, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+
 
 def give(name, to):
+    """A plain file only, never one that a step put a pipe or a link in the place of."""
     try:
-        with open(f"{OUT}/{name}", "rb") as file:
-            to.buffer.write(file.read(32 * 1024 * 1024))
-    except FileNotFoundError:
-        pass
+        file = os.open(f"{OUT}/{name}", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return
+    if stat.S_ISREG(os.fstat(file).st_mode):
+        with open(file, "rb") as data:
+            to.buffer.write(data.read(LIMIT))
 
 
-signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 give("log", sys.stderr)
 if why:
     sys.stderr.write(f"\nclosed rehearsal: {why}\n")

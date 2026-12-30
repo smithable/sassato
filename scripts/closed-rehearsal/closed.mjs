@@ -1,7 +1,7 @@
 // What closed means, looked at from inside the copy. Every line must hold before anything of the candidate runs, and again
 // before the steps; the first look that finds one broken ends the run. It takes nothing enter.sh did on trust: it reads what
 // the kernel says.
-import { accessSync, constants, existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 const text = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
@@ -33,7 +33,11 @@ const marks = () => processes().flatMap((pid) => text(`/proc/${pid}/environ`).sp
   .filter((entry) => /^(?:SASSATO_|CLAUDE|CODEX_|ANTHROPIC_|OPENAI_|GEMINI_)/.test(entry)).map((entry) => `${pid}: ${entry.split('=')[0]}`));
 const writable = (path) => { try { accessSync(path, constants.W_OK); return true; } catch { return false; } };
 
-/** Each condition by name, with what breaks it. `plan` holds the caller's namespaces and the machine's real places. */
+/** What a process holds open that is no pipe, nothing the kernel made for it and none of the files it may have: a folder of the machine, above all. */
+const held = (pid, may) => readdirSync(`/proc/${pid}/fd`).flatMap((fd) => { try { return [[fd, readlinkSync(`/proc/${pid}/fd/${fd}`)]]; } catch { return []; } })
+  .filter(([fd, to]) => pid === '1' ? !['0', '1', '2'].includes(fd) || !/^(?:pipe|socket):/.test(to) : !/^(?:pipe|anon_inode):/.test(to) && !may.includes(to)).map(([fd, to]) => `process ${pid} holds ${fd}: ${to}`);
+
+/** Each condition by name, with what breaks it. `plan` holds the caller's namespaces, file systems and real places. */
 export function conditions(plan) {
   const status = Object.fromEntries(lines('/proc/self/status').map((line) => line.split(/:\s*/))), own = mounts(), init = text('/proc/1/cmdline');
   const which = (name, path) => path.split(':').map((folder) => `${folder}/${name}`).find(existsSync), standIn = readFileSync('/opt/stand-in.mjs');
@@ -45,6 +49,9 @@ export function conditions(plan) {
       ...lines('/proc/net/route').slice(1).map((line) => `route ${line}`),
       ...(spawnSync('/usr/bin/python3', connect, { env: {} }).status === 1 ? [] : ['a connection was not refused'])]],
     ['no socket is within reach', lines('/proc/net/unix').slice(1)],
+    ['nothing of the caller is open in it', [...held('1'), ...held('self', ['/dev/null', '/rehearsal/out/log', `/proc/${process.pid}/fd`])]],
+    ['its processes and terminals are its own', ['/proc', '/dev/pts'].filter((at) => statSync(at).dev === plan.devices[at] || own.filter((mount) => mount.at === at).length !== 1)
+      .concat(readdirSync('/dev/pts').filter((name) => name !== 'ptmx').map((name) => `/dev/pts/${name}`))],
     ['nothing else runs in it', [
       ...(init === 'python3\0-I\0/opt/init.py\0' ? [] : [`process 1 is ${init.replaceAll('\0', ' ')}`]),
       ...processes().filter((pid) => !['1', String(process.pid)].includes(pid)).map((pid) => `process ${pid} (${text(`/proc/${pid}/comm`).trim()})`)]],
@@ -60,8 +67,8 @@ export function conditions(plan) {
       ...readdirSync(ENVIRONMENT.HOME).map((name) => `${ENVIRONMENT.HOME}/${name}`)]],
     ['no session\'s marks are seen', marks()],
     ['every outside program is a stand-in', lines('/opt/stand-ins.txt').filter((name) => {
-      const first = which(name, ENVIRONMENT.PATH), real = name === 'git' ? undefined : which(name, '/usr/bin');
-      return !first || !standIn.equals(readFileSync(first)) || (real && !standIn.equals(readFileSync(real)));
+      const found = [which(name, ENVIRONMENT.PATH), which(name, '/usr/bin'), which(name, '/usr/lib/git-core')];
+      return !found[0] || found.some((path) => path && !standIn.equals(readFileSync(path)));
     })],
   ].map(([name, broken]) => ({ name, broken }));
 }

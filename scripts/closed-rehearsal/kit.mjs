@@ -32,8 +32,12 @@ export class Rehearsal {
   agent(role, argv, options) { assert.notEqual(role, this.human); return this.#step(role, argv, options); }
   /** A command of the human, typed in a terminal of their own. */
   asHuman(argv, options) { return this.#step(this.human, argv, options); }
-  /** Something looked at between two commands. */
-  check(name, look) { const seen = look(); this.report.steps.push({ check: name, seen: seen ?? 'holds' }); return seen; }
+  /** Something looked at between two commands: it throws or gives false when it does not hold, and is waited for by the steps, not here. */
+  check(name, look) {
+    const seen = look();
+    assert.ok(typeof seen?.then !== 'function', `"${name}" gave a promise: await it first, then check`); assert.notEqual(seen, false, `"${name}" does not hold`);
+    this.report.steps.push({ check: name, seen: seen ?? 'holds' }); return seen;
+  }
   /** What these steps leave out, for the reader. */
   uncovered(text) { this.report.uncovered.push(text); }
   /** The stand-in `name` answers a call that `starts` so with `out`, `err` and `exit`. */

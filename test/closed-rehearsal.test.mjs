@@ -1,96 +1,129 @@
 // The closed copy for rehearsals (T6378): each condition that closes it is broken once on purpose, and the copy must stop
-// before anything runs in it. Needs unprivileged user namespaces; CI allows them for this file's own step.
+// before anything runs in it. The tool takes nothing that would break it, so each case is a repository of its own with the
+// tool edited. Needs unprivileged user namespaces; CI allows them for this file's own step.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { checkSettings, closedCopy, ENTER, readSettings, UNSHARE } from '../scripts/closed-rehearsal/run.mjs';
+import { checkSettings, readSettings } from '../scripts/closed-rehearsal/settings.mjs';
 import { initWorkspace } from '../dist/admin.js';
 import { installReplayConfiguration } from '../dist/standing-install.js';
 import { Store } from '../dist/storage.js';
 
 const possible = process.platform === 'linux' && spawnSync('/usr/bin/unshare', ['--user', '--map-root-user', '--mount', '--pid', '--fork', '--net', '/bin/true'], { stdio: 'ignore' }).status === 0;
 if (process.env.CLOSED_REHEARSAL_REQUIRED) assert.ok(possible, 'this machine gives no user namespaces');
-const closed = { skip: possible ? false : 'no unprivileged user namespaces here', concurrency: 3 };
-/** enter.sh with one place of it changed; a place that is gone fails the test instead of testing nothing. */
-const changed = (from, to) => { assert.ok(ENTER.includes(from), `enter.sh has no "${from}"`); return ENTER.replace(from, () => to); };
-const before = (line, more) => changed(line, `${more}\n${line}`);
-const UNPACKED = 'exec 3<&- 4<&- 5<&-', LAST = 'mount -o remount,bind,ro,nosuid,nodev /\n';
-const without = (option) => UNSHARE.filter((each) => each !== option);
+const closed = { skip: possible ? false : 'no unprivileged user namespaces here', concurrency: 3 }, FOLDER = 'scripts/closed-rehearsal';
 const scratch = (t) => { const dir = mkdtempSync(join(tmpdir(), 'closed-rehearsal-test-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
+
+/** A repository with this commit's files, the tool as it is here, and `edits` of [file, from, to]; what is edited must be there. */
+function repository(t, edits = []) {
+  const dir = scratch(t), git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-q', '-b', 'main'); git('fetch', '-q', '--depth', '1', resolve('.'), 'HEAD'); git('reset', '-q', '--hard', 'FETCH_HEAD');
+  rmSync(join(dir, FOLDER), { recursive: true, force: true }); cpSync(FOLDER, join(dir, FOLDER), { recursive: true }); symlinkSync(resolve('node_modules'), join(dir, 'node_modules'));
+  for (const [file, from, to] of edits) { const path = join(dir, file), text = readFileSync(path, 'utf8'); assert.ok(text.includes(from), `${file} has no "${from}"`); writeFileSync(path, text.replace(from, () => to)); }
+  git('add', '--', 'src', 'scripts'); git('commit', '-q', '--allow-empty', '-m', 'Fixture'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  return { dir, git, commit: git('rev-parse', 'HEAD') };
+}
+/** The tool's own command line, beside the test's other cases. */
+function run({ dir, commit }, args, { env = {}, started } = {}) {
+  const child = spawn(process.execPath, [join(dir, FOLDER, 'run.mjs'), '--commit', commit, ...args], { env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let text = ''; for (const from of [child.stdout, child.stderr]) from.on('data', (part) => { text += part; }); started?.(child);
+  return new Promise((done) => { child.on('close', (exit) => done({ exit, text })); });
+}
+const ENTER = `${FOLDER}/enter.sh`, before = (line, more) => [ENTER, line, `${more}\n${line}`], without = (option) => [`${FOLDER}/run.mjs`, `'${option}', `, ''];
+const BEFORE_PIVOT = 'pivot_root . old', UNPACKED = 'mount -o remount,bind,ro,nosuid,nodev /\n', LAST = 'exec env -i';
 
 test('a copy is closed, and each condition broken on purpose stops it', closed, async (t) => {
   const LISTENS = 'python3 -I -c \'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind("/tmp/live"); s.listen(); open("/tmp/ready", "w"); time.sleep(60)\' & until [ -e /tmp/ready ]; do sleep 0.05; done';
   await Promise.all([
-    ['nothing broken', {}, null],
-    ['the machine\'s network', { unshare: without('--net') }, /every namespace is its own \(net\).*there is no network/],
-    ['the machine\'s shared memory', { unshare: without('--ipc') }, /every namespace is its own \(ipc\)/],
-    ['the machine\'s control groups', { unshare: without('--cgroup') }, /every namespace is its own \(cgroup\)/],
-    ['the machine\'s processes', { unshare: without('--pid') }, /without a report/],
-    ['a folder of the machine', { enter: before(UNPACKED, 'mkdir rehearsal/more; mount --bind "$REAL" rehearsal/more'), env: { REAL: scratch(t) } }, /\/rehearsal\/more is mounted from the machine/],
-    ['a real folder as the throwaway one', { enter: changed('mount -t tmpfs -o "size=$SIZE,mode=700,nosuid,nodev" "$MARK" rehearsal', 'mount --bind "$REAL" rehearsal'), env: { REAL: scratch(t) } },
-      /\/rehearsal is mounted from the machine.*the throwaway folders are its own \(\/rehearsal\)/],
-    ['a system that can be written', { enter: changed('mount -o remount,bind,ro,nosuid,nodev "$root$path"', ':') }, /\/usr\/bin can be written/],
-    ['a root that can be written', { enter: changed(LAST, '') }, /its root cannot be written \(\//],
-    ['a real place', { enter: before(UNPACKED, 'mkdir home') }, /no real place of the machine is seen \(\/home\)/],
-    ['a socket', { enter: before('exec env -i', LISTENS) }, /no socket is within reach \(.*\/tmp\/live/],
-    ['another process, with a session\'s mark', { enter: before('exec env -i', 'SASSATO_ROLE=opus-1 sleep 60 &') }, /nothing else runs in it \(process \d+ \(sleep\)/],
-    ['a session\'s mark', { enter: changed('XDG_RUNTIME_DIR=/rehearsal/run \\', 'XDG_RUNTIME_DIR=/rehearsal/run SASSATO_ROLE=opus-1 \\') }, /its environment is made from nothing \(SASSATO_ROLE\).*no session's marks are seen \(1: SASSATO_ROLE/],
-    ['privileges', { enter: changed('setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- \\\n', '\\\n') }, /it has no privilege \(new privileges; Cap/],
-    ['a program that is no stand-in', { enter: before('mount -t proc', 'rm opt/bin/claude; printf \'#!/bin/sh\\n\' > opt/bin/claude; chmod 755 opt/bin/claude') }, /every outside program is a stand-in \(claude\)/],
-  ].map(([name, broken, why]) => t.test(name, async () => {
-    const { exit, report, log } = await closedCopy({ check: true, seconds: 60, ...broken });
-    if (!why) { assert.equal(report.failed, null, log); assert.equal(exit, 0, log); assert.equal(report.closed.length, 12); return; }
-    assert.match(report.failed ?? 'nothing stopped it', why, log); assert.notEqual(exit, 0); assert.deepEqual(report.closed, []);
+    ['nothing broken', [], null],
+    ['the machine\'s network', [without('--net')], /every namespace is its own \(net\).*there is no network/],
+    ['the machine\'s shared memory', [without('--ipc')], /every namespace is its own \(ipc\)/],
+    ['the machine\'s control groups', [without('--cgroup')], /every namespace is its own \(cgroup\)/],
+    ['the machine\'s processes', [without('--pid')], /without a report/],
+    ['a folder of the machine', [before(BEFORE_PIVOT, `mkdir rehearsal/more; mount --bind '${resolve('src')}' rehearsal/more`)], /\/rehearsal\/more is mounted from the machine/],
+    ['a real folder as the throwaway one', (real) => [[ENTER, 'mount -t tmpfs -o "size=$SIZE,mode=700,nosuid,nodev" "$MARK" rehearsal', `mount --bind '${real}' rehearsal`]], /\/rehearsal is mounted from the machine.*the throwaway folders are its own \(\/rehearsal\)/],
+    ['the machine\'s terminals', [[ENTER, 'mount -t devpts -o newinstance,ptmxmode=0666,mode=620,nosuid,noexec devpts dev/pts', 'mount --bind /dev/pts dev/pts']], /its processes and terminals are its own \(\/dev\/pts/],
+    ['a folder of the machine left open, with a high number', [before('mount --make-rprivate /', 'ulimit -n 8192; exec 5000</usr'), [`${FOLDER}/init.py`, 'close_inherited()\nwith open', 'with open']], /nothing of the caller is open in it \(process 1 holds 5000: /],
+    ['a system that can be written', [[ENTER, 'mount -o remount,bind,ro,nosuid,nodev "$root$path"', ':']], /\/usr\/bin can be written/],
+    ['a root that can be written', [[ENTER, UNPACKED, '']], /its root cannot be written \(\//],
+    ['a real place', [before(UNPACKED, 'mkdir /home')], /no real place of the machine is seen \(.*\/home/],
+    ['a socket', [before(LAST, LISTENS)], /no socket is within reach \(.*\/tmp\/live/],
+    ['another process, with a session\'s mark', [before(LAST, 'SASSATO_ROLE=opus-1 sleep 60 &')], /nothing else runs in it \(process \d+ \(sleep\)/],
+    ['a session\'s mark', [[ENTER, 'XDG_RUNTIME_DIR=/rehearsal/run \\', 'XDG_RUNTIME_DIR=/rehearsal/run SASSATO_ROLE=opus-1 \\']], /its environment is made from nothing \(SASSATO_ROLE\).*no session's marks are seen \(1: SASSATO_ROLE/],
+    ['privileges', [[ENTER, 'setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- \\\n', '\\\n']], /it has no privilege \(new privileges; Cap/],
+    ['a program that is no stand-in', [before(UNPACKED, 'rm /opt/bin/claude; printf \'#!/bin/sh\\n\' > /opt/bin/claude; chmod 755 /opt/bin/claude')], /every outside program is a stand-in \(claude\)/],
+    ['a git of its own beside the stand-in', [before(UNPACKED, 'umount /usr/bin/git')], /every outside program is a stand-in \(git\)/],
+  ].map(([name, edits, why]) => t.test(name, async (t) => {
+    const { exit, text } = await run(repository(t, typeof edits === 'function' ? edits(scratch(t)) : edits), ['--check', '--seconds', '60']);
+    if (!why) { assert.equal(exit, 0, text); assert.equal(text.match(/^- /gm).length, 14); return; }
+    assert.equal(exit, 1, text); assert.match(text.replaceAll('\n', ' '), why);
   })));
 });
 
-test('a copy ends with its time and with its caller, and leaves nothing', closed, async (t) => {
-  const HANGS = before(UNPACKED, 'echo "setInterval(() => {}, 1000)" > opt/inside.mjs');
-  const running = (word) => readdirSync('/proc').filter((pid) => { try { return /^\d+$/.test(pid) && readFileSync(`/proc/${pid}/environ`, 'utf8').includes(word); } catch { return false; } });
+test('a copy ends with its time, its caller and its steps, whatever they left, and nothing stays', closed, async (t) => {
+  const running = (word) => readdirSync('/proc').filter((pid) => { try { return /^\d+$/.test(pid) && readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(word); } catch { return false; } });
+  const inside = (code, word = 'word') => [before(UNPACKED, `echo '${code}' > /opt/inside.mjs # ${word}`)], until = async (holds, what) => { for (const end = Date.now() + 60_000; !holds(); await new Promise((r) => setTimeout(r, 100))) assert.ok(Date.now() < end, what); };
   await Promise.all([
-    t.test('its time', async () => {
-      const { exit, report, log } = await closedCopy({ check: true, seconds: 1, enter: HANGS, env: { WORD: 'closed-rehearsal-timed' } });
-      assert.equal(exit, 124); assert.match(log, /the time limit was reached/); assert.match(report.failed, /without a report/); assert.deepEqual(running('WORD=closed-rehearsal-timed'), []);
+    t.test('its time', async (t) => {
+      const { exit, text } = await run(repository(t, inside('setInterval(() => {}, 1000)', 'closed-rehearsal-timed')), ['--check', '--seconds', '1']);
+      assert.equal(exit, 1); assert.match(text, /the time limit was reached/); assert.deepEqual(running('closed-rehearsal-timed'), []);
     }),
-    t.test('its caller, killed', async (t) => {
-      const dir = scratch(t), word = `closed-rehearsal-${process.pid}`;
-      const code = `import { closedCopy } from ${JSON.stringify(resolve('scripts/closed-rehearsal/run.mjs'))}; closedCopy({ check: true, seconds: 60, enter: process.env.ENTER, env: { WORD: process.env.WORD } });`;
-      const caller = spawn(process.execPath, ['--input-type=module', '-e', code], { env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: dir, ENTER: HANGS, WORD: word }, stdio: 'ignore' });
-      // The caller has the word too; what is looked for is unshare, which holds the copy.
-      const copy = () => running(`WORD=${word}`).filter((pid) => Number(pid) !== caller.pid);
-      const until = async (holds, what) => { for (const end = Date.now() + 40_000; !holds(); await new Promise((r) => setTimeout(r, 100))) assert.ok(Date.now() < end, what); };
-      await until(() => copy().length, 'the copy started'); await new Promise((r) => setTimeout(r, 1500)); assert.ok(copy().length); caller.kill('SIGKILL');
-      await until(() => !copy().length, 'the copy ended with its caller'); assert.deepEqual(readdirSync(dir), []);
+    t.test('a log that became a pipe, and a process that writes on', async (t) => {
+      const code = 'import { spawnSync, spawn } from "node:child_process"; spawn("sleep", ["600"], { detached: true, stdio: "ignore" }); spawnSync("rm", ["/rehearsal/out/log"]); spawnSync("mkfifo", ["/rehearsal/out/log", "/rehearsal/out/report.json"]); process.exit(0);';
+      const { exit, text } = await run(repository(t, inside(code)), ['--check', '--seconds', '60']); assert.equal(exit, 1); assert.match(text, /ended without a report/);
     }),
+    ...[300, 1500, 6000].map((wait) => t.test(`its caller, killed after ${wait} ms`, async (t) => {
+      const dir = scratch(t), word = `closed-rehearsal-${process.pid}-${wait}`, made = repository(t, inside('setInterval(() => {}, 1000)', word)); let caller;
+      const ended = run(made, ['--check', '--seconds', '60'], { env: { TMPDIR: dir }, started: (child) => { caller = child; } });
+      await new Promise((r) => setTimeout(r, wait)); caller.kill('SIGKILL'); await until(() => !running(word).length, 'the copy ended with its caller');
+      assert.equal((await ended).exit, null); assert.deepEqual(readdirSync(dir), []);
+    })),
   ]);
 });
 
 const ROLES = [{ name: 'lead', kind: 'agent', provider: 'claude', model: 'claude-opus-5-6' }, { name: 'worker-1', kind: 'agent', provider: 'claude', model: 'claude-opus-5-6' }, { name: 'human', kind: 'human' }];
 function settings(t) {
   const s = new Store(join(scratch(t), 'state.db'), 'human', { create: true });
-  try { initWorkspace(s, 'demo', { roles: ROLES, orchestrator: 'lead' }); s.use('demo'); return JSON.parse(JSON.stringify({ ...installReplayConfiguration(s), policy: { worker_roles: ['worker-1'], maximum_workers: 1 }, handover_askers: [] })); } finally { s.close(); }
+  try { initWorkspace(s, 'demo', { roles: ROLES, orchestrator: 'lead', default_human: 'human' }); s.use('demo'); return JSON.parse(JSON.stringify({ ...installReplayConfiguration(s), policy: { worker_roles: ['worker-1'], maximum_workers: 1 }, handover_askers: [] })); } finally { s.close(); }
 }
-test('only settings on the list go into a copy, and only names', (t) => {
+/** What the installed program answers to the three reading commands. */
+const answers = ({ workspace, config, configurationFingerprint, policy, handover_askers }) => ({ 'supervise policy': { ...policy, controller_lock: '/home/x' }, 'workspace settings': { handover_askers, stop_file: '/home/x' }, 'grant install-config': { workspace, config, configurationFingerprint } });
+test('only settings on the list go into a copy, each in its shape', (t) => {
   const good = settings(t), role = good.config.roles[0], but = (config) => ({ ...good, config: { ...good.config, ...config } });
-  checkSettings(good);
-  assert.throws(() => checkSettings(but({ answer_line: 'x' })), /not on the list.*answer_line/);
-  assert.throws(() => checkSettings(but({ roles: [{ ...role, working_dir: 'x' }] })), /not on the list.*working_dir/);
-  assert.throws(() => checkSettings({ ...good, stop_file: 'x' }), /not on the list.*stop_file/);
-  for (const model of ['a sentence somebody said', '/home/someone/file', 'someone@example.test', 'k'.repeat(65)]) assert.throws(() => checkSettings(but({ roles: [{ ...role, model }] })), /settings\.config\.roles\.model holds more than a name/);
-  const { workspace, config, configurationFingerprint, policy } = good, asked = [];
-  const live = { 'supervise policy': { ...policy, controller_lock: '/home/x' }, 'workspace settings': { handover_askers: ['lead'], stop_file: '/home/x' }, 'grant install-config': { workspace, config, configurationFingerprint } };
+  checkSettings(good); checkSettings(but({ workers: [{ model: 'claude-opus-5-6', advisor: null, number: 2 }], advisor: { lead: 'opus' }, human_relays: { human: ['lead'] } }));
+  for (const [settings, why] of [
+    [but({ answer_line: 'x' }), /not on the list.*settings\.config\.answer_line/], [but({ roles: [...good.config.roles, { ...role, working_dir: 'x' }] }), /not on the list.*working_dir/], [{ ...good, stop_file: 'x' }, /not on the list.*stop_file/],
+    [but({ workers: [{ model: 'opus', number: 1, note: 'x' }] }), /not on the list.*workers\.note/], [but({ human_relays: { someone: ['lead'] } }), /human_relays is not a role/], [but({ close_confirmers: ['abcdef0123456789'] }), /close_confirmers is not a role/],
+    ...['a sentence somebody said', '/home/someone/file', 'someone@example.test', 'sk0123456789abcdef'].map((model) => [but({ roles: [...good.config.roles, { ...role, name: 'more', model }] }), /roles\.model is not a model/]),
+  ]) assert.throws(() => checkSettings(settings), why);
+  const asked = [], live = answers({ ...good, handover_askers: ['lead'] });
   assert.deepEqual(readSettings((...words) => { asked.push(words.join(' ')); return live[words.join(' ')]; }), { ...good, handover_askers: ['lead'] });
   assert.deepEqual(asked, ['supervise policy', 'workspace settings', 'grant install-config']);
 });
 
+/** A whole rehearsal by the command line, with an installed program that answers `given`. */
+async function rehearse(t, made, given, steps) {
+  const dir = scratch(t), out = join(dir, 'out'), bin = join(dir, 'bin'); mkdirSync(bin); writeFileSync(join(dir, 'steps.mjs'), steps);
+  writeFileSync(join(bin, 'sassato'), `#!${process.execPath}\nconsole.log(JSON.stringify(${JSON.stringify(answers(given))}[process.argv.slice(2, 4).join(' ')]));\n`, { mode: 0o755 });
+  const { exit, text } = await run(made, ['--steps', join(dir, 'steps.mjs'), '--out', out, '--seconds', '300'], { env: { PATH: `${bin}:${process.env.PATH}` } });
+  return { exit, text, report: existsSync(out) ? JSON.parse(readFileSync(join(out, 'rehearsal.json'), 'utf8')) : null };
+}
+test('the tool runs steps only as main has it', closed, async (t) => {
+  const made = repository(t), given = settings(t), steps = 'export default () => {};';
+  writeFileSync(join(made.dir, ENTER), `${readFileSync(join(made.dir, ENTER), 'utf8')}# changed\n`);
+  const changed = await rehearse(t, made, given, steps); assert.equal(changed.exit, 2); assert.match(changed.text, /not the one on origin\/main/);
+  made.git('add', FOLDER); made.git('commit', '-q', '-m', 'A tool nobody read');
+  const unread = await rehearse(t, made, given, steps); assert.equal(unread.exit, 2); assert.match(unread.text, /not the one on origin\/main/); assert.equal(unread.report, null);
+});
+
 test('a whole rehearsal: the human\'s steps and an agent\'s, on the settings given, with the guard still refusing', closed, async (t) => {
-  const given = settings(t), run = (steps, more) => closedCopy({ settings: given, steps: Buffer.from(steps), seconds: 300, ...more });
+  const given = settings(t), made = repository(t), fails = (name, steps, why) => t.test(name, async (t) => { const { exit, report } = await rehearse(t, made, given, steps); assert.equal(exit, 1); assert.match(report.failed, why); });
   await Promise.all([
-    t.test('as written', async () => {
-      const { exit, report, log } = await run(`import assert from 'node:assert/strict';
+    t.test('as written', async (t) => {
+      const { exit, text, report } = await rehearse(t, made, given, `import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 export default async function steps(r) {
   r.asHuman(['workspace', 'set', '--speed', 'fast']);
@@ -100,29 +133,31 @@ export default async function steps(r) {
   r.answer('gh', [{ starts: 'pr view', out: 'MERGED' }]);
   assert.equal(spawnSync('gh', ['pr', 'view', '1'], { encoding: 'utf8' }).stdout, 'MERGED');
   assert.equal(spawnSync('claude', ['--version']).status, 97);
-  assert.equal(spawnSync('git', ['-C', r.folder('worker-1'), 'push', 'origin']).status, 97);
+  const folder = r.folder('worker-1');
+  assert.equal(spawnSync('git', ['-C', folder, 'push', 'origin']).status, 97);
+  assert.equal(spawnSync('/usr/bin/git', ['-C', folder, '-c', 'alias.up=push', 'up', 'alias']).status, 97);
   const { Store } = await r.module('storage'), s = new Store(r.db, 'lead'); s.use(r.workspace);
   r.check('the task is held', () => { const { owner } = s.task(id); assert.equal(owner, 'worker-1'); return owner; }); s.close();
   r.uncovered('a start by the service');
 }`);
-      assert.equal(report.failed, null, log); assert.equal(exit, 0);
-      assert.equal(report.configurationFingerprint, given.configurationFingerprint); assert.match(report.build, /^[0-9a-f]{16}$/);
+      assert.equal(report.failed, null, text); assert.equal(exit, 0, text);
+      assert.deepEqual([report.configurationFingerprint, report.liveFingerprint], [given.configurationFingerprint, given.configurationFingerprint]); assert.match(report.build, /^[0-9a-f]{16}$/);
       assert.deepEqual(report.guard.map((each) => each.exit), [4, 4, 4]);
-      assert.deepEqual(report.calls.map(({ name, args }) => [name, args.at(-1)]), [['gh', '1'], ['claude', '--version'], ['git', 'origin']]);
-      assert.deepEqual(report.uncovered, ['a start by the service']);
+      assert.deepEqual(report.calls.map(({ name, args }) => [name, args.at(-1)]), [['gh', '1'], ['claude', '--version'], ['git', 'origin'], ['git', 'alias']]);
+      assert.deepEqual(report.uncovered, ['a start by the service']); assert.match(text, /not covered: a start by the service\nall as expected/);
     }),
-    t.test('a step that ends otherwise, and a record that does not say rehearsal', async () => {
-      const [other, silent] = await Promise.all([
-        run('export default (r) => { r.asHuman([\'workspace\', \'set\', \'--speed\', \'no-speed\']); }'),
-        run('export default (r) => { r.agent(\'lead\', [\'add\', \'A task\', \'--body\', \'Real words\']); }')]);
-      assert.match(other.report.failed, /no-speed/); assert.equal(other.exit, 1);
-      assert.match(silent.report.failed, /--body must say that this is a rehearsal/); assert.equal(silent.exit, 1);
+    fails('a step that ends otherwise, also when the steps go on', 'export default (r) => { try { r.asHuman([\'workspace\', \'set\', \'--speed\', \'no-speed\']); } catch { /* goes on */ } }', /ended otherwise than expected.*no-speed/),
+    fails('a record that does not say rehearsal', 'export default (r) => { r.agent(\'lead\', [\'add\', \'A task\', \'--body\', \'Real words\']); }', /--body must say that this is a rehearsal/),
+    fails('a promise nobody waits for', 'export default (r) => { r.check(\'fine\', () => 1); (async () => { throw new Error(\'nobody waited\'); })(); }', /nobody waited/),
+    fails('a check that is false', 'export default (r) => { r.check(\'false\', () => false); }', /"false" does not hold/),
+    fails('no step at all', 'export default () => {};', /the steps ran nothing/),
+    fails('calls that cannot be read', 'import { writeFileSync } from \'node:fs\'; export default (r) => { r.check(\'fine\', () => 1); writeFileSync(\'/rehearsal/out/calls.jsonl\', \'{"name"\'); }', /calls cannot be read/),
+    t.test('a candidate whose guard is gone', async (t) => {
+      const open = repository(t, [['src/cli.ts', 'if(!s.actor||own===s.actor) return;', 'if(s.actor) return;']]), { report } = await rehearse(t, open, given, 'export default () => {};');
+      assert.match(report.failed, /the guard did not refuse a session's mark/);
     }),
-    t.test('a candidate whose guard is gone, and settings that are not the live ones', async () => {
-      const [open, wrong] = await Promise.all([
-        run('export default () => {};', { enter: before(UNPACKED, 'grep -qF "own===s.actor) return;" rehearsal/candidate/src/cli.ts; sed -i "s/if(!s.actor||own===s.actor) return;/if(s.actor) return;/" rehearsal/candidate/src/cli.ts') }),
-        run('export default () => {};', { settings: { ...given, configurationFingerprint: '0'.repeat(64) } })]);
-      assert.match(open.report.failed, /the guard did not refuse a session's mark/); assert.match(wrong.report.failed, /does not have the workspace's own configuration/);
+    t.test('settings that are not the live ones', async (t) => {
+      const { report } = await rehearse(t, made, { ...given, configurationFingerprint: '0'.repeat(64) }, 'export default () => {};'); assert.match(report.failed, /does not have the workspace's own configuration/);
     }),
   ]);
 });
