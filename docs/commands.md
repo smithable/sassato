@@ -1300,7 +1300,10 @@ A job that has already started remains registered as busy and retains the existi
   its parent then (pid and program name, never arguments), since the sender itself cannot be read; the
   signal is passed on before the report, which never delays it. A sampler fault or a failure of a job run through the gate
   stops the scope or process group. Processes left after a normal end are named. Bookings with
-  leftover processes hold admission until cleanup is verified. A job whose `job run` process
+  leftover processes hold admission until cleanup is verified. A job without a scope records before
+  its launch that what it starts cannot all be followed (`pid` 0, `unlisted`, and its first process).
+  Its own runner clears that when it sees the job to its end. If the runner is lost, the released job
+  keeps it, and holds admission and its checkout until a restart of the machine (T6686). A job whose `job run` process
   is gone is released by its role's active wake loop (checked every five seconds) or
   the next job admission check. Both checks use the PID and cgroup namespaces recorded when
   the job queued. A missing or reused PID proves the runner is gone only in those same namespaces.
@@ -2365,12 +2368,15 @@ sas workspace pace high --as lead
 sas workspace set --workers claude-opus-5-6=4,claude-sonnet-5-6+claude-opus-5-6=2 --workers-setters lead --as HUMAN
 sas workers set claude-opus-5-5 0 --as lead   # one number, by a human or a role in --workers-setters
 sas workers                                   # places taken per model, and what the numbers decide
-sas workers move opus-1,opus-2 --dry-run --as lead   # what moving them would change; writes nothing
+sas workers move opus-1,opus-2 --dry-run --as lead   # what moving them would change and what is missing; writes nothing
 sas workers move opus-1,opus-2 --as HUMAN     # puts the names under the numbers; --back takes them out
+sas workers move opus-6 --checkout ~/wt/opus-6 --as HUMAN   # a name that has never run, with its own registered folder
 ```
 
 The numbers decide only for names a human has moved under the setting (`workers_names`, none by default). `workers move` says for
-each name what may be done with it before and after, and cancels a change stored or a start asked for. For every other name they are a report ([supervisor.md](supervisor.md), "Workers per model"). An entry written
+each name what may be done with it before and after, and cancels a change stored or a start asked for. It also gives the name all
+that a start needs (the supervisor's lists, a place in its policy, a folder), so the supervisor starts it like any other; when something
+is missing that it cannot give, it moves nothing and names it all, as `--dry-run` does before a human is asked. For every other name they are a report ([supervisor.md](supervisor.md), "Workers per model"). An entry written
 `MODEL=N:reviews-only` is started for requested reads and never for a task to do.
 `workers` lists each model with its number and the sessions on it, then each finished worker and ready task with what the
 setting would decide and what is decided today (`--limit`, 50 by default). `--workers none` clears the list.
