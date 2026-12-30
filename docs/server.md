@@ -35,7 +35,9 @@ Agents under the same account could change the database directly (see [below](#w
    ```
 
    Do not keep using the old file: the two do not sync. The roles keep their names, and with them their tasks and mail; make
-   each its key under the name it has. To go back to one machine, do the same the other way and unset `SASSATO_SERVER`.
+   each its key under the name it has. To go back to one machine, unset `SASSATO_SERVER` and take the newest snapshot, not
+   `sassato backup`, which leaves out the keys and passkeys that prove who signed what. Before you move a workspace in use, read
+   [what a rehearsal found missing](https://github.com/smithable/sassato/blob/main/docs/design/authority-rehearsal.md): supervised workers cannot use the server yet.
 
 3. **Start it.** `deploy/sassato-server.service` is a systemd unit for an account named `sassato`. By hand:
 
