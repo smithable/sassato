@@ -180,8 +180,8 @@ test('job run runs the command, keeps its exit status and measures its memory', 
 });
 
 
-async function waitForJobProbe(probe, reason) {
-  const until = Date.now() + 12000;
+async function waitForJobProbe(probe, reason, ms = 12000) {
+  const until = Date.now() + ms;
   while (!probe() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 25));
   assert.ok(probe(), reason);
 }
@@ -245,17 +245,27 @@ function samplerFixture(t, fault, scope = '0') {
   return { f, base, done, errors: () => errors };
 }
 
-test('T6541 a real SQLite write lock skips job measurements and the booking remains held', { timeout: 35000 }, async t => {
+test('T6541 a real SQLite write lock skips job measurements and the booking remains held', { timeout: 60000 }, async t => {
   const { f, base, done, errors } = samplerFixture(t, 'busy');
   await waitForJobProbe(() => existsSync(base + '.ready'), 'sampler fixture registered');
   const lock = new DatabaseSync(f.db);
+  lock.exec('PRAGMA busy_timeout=10000');
   lock.exec('BEGIN IMMEDIATE');
+  let held = true;
   try {
+    // A job is not launched before its word of the launch is written (T6686), as one with a scope never was.
     writeFileSync(base + '.start', '');
-    await waitForJobProbe(() => existsSync(base + '.busy') && readFileSync(base + '.busy', 'utf8').length >= 12, 'at least three samples hit SQLITE_BUSY');
+    await waitForJobProbe(() => existsSync(base + '.busy'), 'the launch waits for the database');
+    assert.equal(existsSync(base + '.pid'), false);
+    lock.exec('ROLLBACK'); held = false;
     await waitForJobProbe(() => existsSync(base + '.pid'), 'the payload is running');
+    lock.exec('BEGIN IMMEDIATE'); held = true;
+    lock.exec('UPDATE jobs SET current_mb=NULL');
+    writeFileSync(base + '.busy', '');
+    await waitForJobProbe(() => readFileSync(base + '.busy', 'utf8').length >= 12, 'at least three samples hit SQLITE_BUSY', 18000);
     assert.ok(processIdentity(Number(readFileSync(base + '.pid', 'utf8'))));
-  } finally { lock.exec('ROLLBACK'); lock.close(); }
+    lock.exec('COMMIT'); held = false;
+  } finally { if (held) lock.exec('ROLLBACK'); lock.close(); }
   const s = f.store('c'), id = Number(readFileSync(base + '.ready', 'utf8'));
   const next = ask(s, 'other', f.m(16000));
   await waitForJobProbe(() => /skipped a measurement/.test(errors()), 'sampler reports the skipped write');
