@@ -559,3 +559,27 @@ for (const why of ['offline owner', 'offline route', 'busy affinity', 'busy rout
     assert.equal(f.s.task(first).owner, route.owner ?? (why === 'busy affinity' ? 'a' : null));
   });
 }
+
+test('pick explains a heavy assignment to an absent name outside the workers setting', t => {
+  const f = fixture(t);
+  const named = f.task('Named', { forRole: 'a', heavy: true });
+  const result = pick(f.s, { load: 0, mem: 64000 });
+  assert.deepEqual(result.picked, []);
+  assert.match(result.waiting?.[0] ?? '', new RegExp(named + ' waits: .*a has no .*generation'));
+});
+
+test('one reading of completed times per placement round including transaction rechecks', t => {
+  const f = fixture(t, { start: ['a'] });
+  f.retired('a');
+  for (const n of [20, 10, 30]) f.task('Timed', { category: 'docs', expectedActiveMinutes: n });
+  const all = f.s.all.bind(f.s);
+  let reads = 0;
+  f.s.all = (sql, ...args) => {
+    if (sql.includes('task_runtime_attempts')) reads++;
+    return all(sql, ...args);
+  };
+  assert.equal(f.round().filter(p => p.outcome === 'fresh-start').length, 1);
+  assert.equal(reads, 1);
+  f.round();
+  assert.equal(reads, 2);
+});

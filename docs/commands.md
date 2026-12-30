@@ -1363,14 +1363,18 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
   is 30 minutes old, newer estimates cannot pass it. This order applies to the pick and supervisor placement.
 - A time estimate is raised for ordering to at least the upper median of the last five comparable completions
   (or as many as are known), rounded up to whole minutes. Compare work in this workspace with the same known
-  category, size, work type and effective demand. Sum its active attempts, skipping incomplete totals.
+  category, size, work type and effective demand. Search the 1,024 highest task IDs with recorded attempts
+  in this workspace. Within that window, order by completion time and sum all active attempts for each task,
+  skipping incomplete totals. Each supervisor round reads these timings once if it needs them. Changes to
+  the history affect the next round. The supervisor still checks eligibility at each placement.
   Host readings at finish are not a measure of a task's own resource use. This leaves the stored estimate alone.
 - Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable, hassist or the configured orchestrator are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
   every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
 - Heavy: either `--heavy` or an estimated demand of `heavy` counts. At most one per round, none while a heavy
   job runs. Outstanding starts, offers and ready assignments to idle workers hold the heavy place across rounds.
   A requested or launched start comes before later assignments, even when estimates change. The supervisor
-  checks room again before recording a heavy launch. An expired request without a launch releases the place.
+  checks room again before recording a heavy launch. If room runs out, the request waits under the same
+  deadline without counting as a refused start. An expired request without a launch releases the place.
   An owner or named recipient who is busy, stopped, ineligible or known to have exited holds no place.
   A worker still starting or reconciling keeps it while its process is uncertain. A busy worker with related
   work can queue a heavy task without taking the place. Work delayed until a date or waiting

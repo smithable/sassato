@@ -230,6 +230,7 @@ test('a named heavy start needs a free place on its own model', t => {
   f.live('opus-2', { model: NEW });
   const held = f.task('Opus', { owner: 'opus-1', heavy: true });
   const free = f.task('Either', { heavy: true });
+  assert.match(renderPick(pick(f.s, ROOM)), new RegExp(held + ' waits: .*opus-1.*1 of 1'));
   assert.deepEqual(tasks(f), [free]);
   assert.deepEqual([...f.round()], [free + ' sol-1 ' + SOL]);
   assert.equal(f.s.task(held).owner, 'opus-1');
@@ -286,4 +287,33 @@ test('a dead generation cannot keep a heavy place with a same-files offer', t =>
   f.s.run("UPDATE managed_workers SET process_start='another process' WHERE role='opus-1'");
   const next = f.task('Other', { heavy: true, priority: 80 });
   assert.deepEqual([...f.round()], [next + ' opus-2 ' + NEW]);
+});
+
+test('the timing window counts distinct task IDs, sums every attempt and refreshes next round', t => {
+  const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+  const optimistic = f.task('Optimistic', planned(5)), other = f.task('Other', planned(20, 'normal'));
+  const { s } = f, at = new Date().toISOString();
+  // Only the lowest ID in the window is comparable. It needs both attempts to raise the floor.
+  s.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1025)
+    INSERT INTO tasks(workspace_id,title,status,creator,created_at,updated_at,completed_at,category,size,work_type,expected_machine_demand)
+    SELECT workspace_id,title,'done',creator,?,?,?,CASE WHEN i=1 THEN category ELSE 'research' END,size,work_type,expected_machine_demand
+    FROM tasks,n WHERE id=? ORDER BY i`, at, at, at, number(optimistic));
+  const first = number(other) + 1;
+  s.run(`INSERT INTO task_runtime_attempts(workspace_id,task_id,owner,ended_at,active_ms)
+    SELECT workspace_id,id,'opus-1',?,? FROM tasks WHERE id>=? AND id<?`, at, 12 * 60_000, first, first + 1024);
+  const attempt = id => s.run('INSERT INTO task_runtime_attempts(workspace_id,task_id,owner,ended_at,active_ms) VALUES(?,?,?,?,?)',
+    s.ws, id, 'opus-1', at, 10 * 60_000);
+  attempt(first);
+  assert.deepEqual(tasks(f), [other, optimistic]);
+  assert.match(renderPick(pick(s, { ...ROOM, slots: 2 })), /raised to 22 min/);
+  attempt(first + 1024);
+  assert.deepEqual(tasks(f), [optimistic, other]);
+  const all = s.all.bind(s);
+  let reads = 0;
+  s.all = (sql, ...args) => {
+    if (sql.includes('task_runtime_attempts')) reads++;
+    return all(sql, ...args);
+  };
+  assert.equal(f.round().length, 2);
+  assert.equal(reads, 1, 'both starts and the final pass share one reading');
 });

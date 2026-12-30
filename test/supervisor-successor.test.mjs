@@ -2841,7 +2841,16 @@ for(const gap of ['expiry','pressure'])test(`a heavy start rechecks ${gap} after
   },{times:1});
   await successorRound(f.s,Date.now(),io);
   const last=starts(f).at(-1);
-  assert.equal(last.action,'refused',JSON.stringify(log));
-  assert.match(last.reason,gap==='expiry'?/older than 15 minutes/:/under 3000/);
   assert.equal(worker(f),undefined);assert.equal(units.started.length,before);
+  if(gap==='expiry'){
+    assert.equal(last.action,'refused',JSON.stringify(log));
+    assert.match(last.reason,/older than 15 minutes/);
+  }else{
+    assert.equal(last.action,'requested',JSON.stringify(log));
+    assert.ok(log.some(e=>e.step==='waiting'&&/under 3000/.test(e.reason)));
+    io.room=ROOM;
+    await successorRound(f.s,Date.now(),io);
+    assert.deepEqual(starts(f).map(e=>e.action),['requested','started']);
+    assert.equal(units.started.length,before+1);
+  }
 });

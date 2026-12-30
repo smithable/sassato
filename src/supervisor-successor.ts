@@ -455,6 +455,7 @@ export function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, 
 
 // The round's own time may lie behind: what came before in the round took its while.
 const tooOld = (asked: Asked, now: number): boolean => Math.max(now, Date.now()) - Date.parse(asked.at) > START_FRESH_MS;
+class WaitingForRoom extends Error {}
 const TOO_OLD = 'The request is older than 15 minutes; ask again';
 
 /**
@@ -556,7 +557,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
         if (byFinish(asked) && !asked.read && heavyTask(s.task(asked.task))) {
           check(!tooOld(asked, now), TOO_OLD, 4);
           const full = waitsForRoom(s, asked, io.room);
-          check(!full, `no room: ${full}`, 4);
+          if (full) throw new WaitingForRoom(`no room: ${full}`);
         }
         assertFinishStart(s, role, asked);
         assertBySetting(s, role, asked); assertStays(s, asked);
@@ -565,6 +566,12 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     });
   } catch (error) {
     if (holdActive(s) || installTransition(s, now)) return;
+    // Match the check at claim. A temporary loss of room leaves the request open
+    // under its original deadline and does not count towards two refused starts.
+    if (error instanceof WaitingForRoom) {
+      io.log({ event: 'actuation', role, step: 'waiting', reason: error.message });
+      return;
+    }
     return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) });
   }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });

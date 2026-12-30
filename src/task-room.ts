@@ -19,22 +19,37 @@ export const heavyTask = (row: Row): boolean => !!row.heavy || row.expected_mach
 const demand = (row: Row) => heavyTask(row) ? 'heavy' : row.expected_machine_demand ?? null;
 const comparable = (row: Row) => JSON.stringify([row.category, row.size, row.work_type, demand(row)]);
 
+type Times = Map<string, number[]>;
+let round: { s: Store; ws: number; times?: Times } | undefined;
+
+// Only completed timings stay fixed for a synchronous round. Admission and task state
+// are still read afresh in every write transaction. Other stores and workspaces never share.
+export function withRoundTimes<T>(s: Store, run: () => T): T {
+  const prior = round;
+  round = { s, ws: s.ws };
+  try { return run(); } finally { round = prior; }
+}
+
+function recentTimes(s: Store): Times {
+  if (round?.s === s && round.ws === s.ws) return round.times ??= completedTimes(s);
+  return once(s, ['completed-times'], () => completedTimes(s));
+}
+
 // One sample per completed task, never an attempt, a partial time or another workspace's history.
 // Load and free memory at finish describe the whole host, not this task's peak consumption.
-function recentTimes(s: Store): Map<string, number[]> {
-  return once(s, ['completed-times'], () => {
-    const times = new Map<string, number[]>();
-    for (const row of s.all(`SELECT t.category,t.size,t.work_type,t.heavy,t.expected_machine_demand,sum(a.active_ms) AS ms
-      FROM task_runtime_attempts a JOIN tasks t ON t.workspace_id=a.workspace_id AND t.id=a.task_id
-      WHERE a.workspace_id=? AND t.kind='work' AND t.status='done' AND t.category IS NOT NULL
-      GROUP BY t.id HAVING count(*)=count(a.active_ms) AND count(*)=count(a.ended_at)
-      ORDER BY t.completed_at DESC,t.id DESC`, s.ws)) {
-      const key = comparable(row), group = times.get(key) ?? [];
-      if (group.length < 5) group.push(Math.ceil(row.ms / 60_000));
-      times.set(key, group);
-    }
-    return times;
-  });
+function completedTimes(s: Store): Times {
+  const times = new Map<string, number[]>();
+  for (const row of s.all(`SELECT t.category,t.size,t.work_type,t.heavy,t.expected_machine_demand,sum(a.active_ms) AS ms
+    FROM task_runtime_attempts a JOIN tasks t ON t.workspace_id=a.workspace_id AND t.id=a.task_id
+    WHERE a.workspace_id=? AND t.kind='work' AND t.status='done' AND t.category IS NOT NULL
+    AND a.task_id IN (SELECT DISTINCT task_id FROM task_runtime_attempts WHERE workspace_id=? ORDER BY task_id DESC LIMIT 1024)
+    GROUP BY t.id HAVING count(*)=count(a.active_ms) AND count(*)=count(a.ended_at)
+    ORDER BY t.completed_at DESC,t.id DESC`, s.ws, s.ws)) {
+    const key = comparable(row), group = times.get(key) ?? [];
+    if (group.length < 5) group.push(Math.ceil(row.ms / 60_000));
+    times.set(key, group);
+  }
+  return times;
 }
 
 const AGE_MS = 30 * 60_000;

@@ -122,7 +122,11 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
     if (heavy && target && !hasGeneration(s, target) && target !== options.candidate) {
       starts ??= new Set((wouldDecide(s, { acting: true, room: { load, mem } }) ?? [])
         .filter(x => x.kind === 'ready' && x.start).map(x => x.id));
-      if (!starts.has(`T${row.id}`)) continue;
+      if (!starts.has(`T${row.id}`)) {
+        if (!options.plain && waiting.length < 3)
+          waiting.push(`T${row.id} waits: ${target} has no live generation; ${waits.get(row.id) ?? 'the workers setting starts none for it now'}`);
+        continue;
+      }
     }
     if (holder) given.add(holder);
     const why = [`priority ${row.priority}`, `open since ${String(row.created_at).slice(0, 10)}`];

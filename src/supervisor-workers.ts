@@ -3,7 +3,7 @@
 // fresh start of the first model in the setting's order that may do it and has a free place, on the lowest free name of that
 // model's family. It grants no new launch authority: the start is the existing start request, checked again at its claim and
 // in the transaction of its launch intent. What a finished worker does next is finishBySetting (workers.ts).
-import { heavyTask, heavyUnavailable } from './task-room.js';
+import { heavyTask, heavyUnavailable, withRoundTimes } from './task-room.js';
 import { awaited } from './effort-change.js';
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
@@ -121,7 +121,8 @@ function sayKept(s: Store, log: WorkersIo['log']): void {
 }
 
 /** One round of the setting, the reads asked for first and then the ready tasks: each start is decided and asked for in one transaction, so a place is never given twice. */
-export function workersRound(s: Store, io: WorkersIo): Row[] {
+export const workersRound = (s: Store, io: WorkersIo): Row[] => withRoundTimes(s, () => runRound(s, io));
+function runRound(s: Store, io: WorkersIo): Row[] {
   const asked: Row[] = [], now = io.now ?? Date.now();
   if (!workspaceSettings(s).workers_names?.length) return asked;
   for (const told of s.tx(() => tellReaders(s))) io.log({ event: 'workers', acted: true, step: 'read-given', ...told });

@@ -17,7 +17,7 @@ import { barredRoles, pick, placementWarning, readyRows } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { askStart, noPlace, openStart, placesTaken, START, startable } from './supervisor-start.js';
-import { estimateReason, heavyTask, noRoomNow, type Room } from './task-room.js';
+import { estimateReason, heavyTask, noRoomNow, type Room, withRoundTimes } from './task-room.js';
 import { change, pendingHandoff } from './tasks.js';
 import { endReservation, WORKERS_BY } from './supervisor-next.js';
 import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js';
@@ -450,7 +450,8 @@ export function startBlock(s: Store, role: string): string | undefined {
  * One placement round. Nothing happens unless placement_roles names a role. A STOP for the supervisor or an install hold
  * stands the whole step down; a STOP for a role keeps that role out.
  */
-export function placementRound(s: Store, io: PlacementIo): Placed[] {
+export const placementRound = (s: Store, io: PlacementIo): Placed[] => withRoundTimes(s, () => runRound(s, io));
+function runRound(s: Store, io: PlacementIo): Placed[] {
   const roles = placementRoles(s), out: Placed[] = [];
   if (!roles.length) return out;
   // T4315: placement lists that pick bars entirely place nothing; said in the log each round, not only when it was set.
