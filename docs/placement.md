@@ -124,6 +124,51 @@ and leaves named, active, human-only and ambiguous work for manual placement.
   Sassato has no record that says a role is gone for good. A withdrawn hand-over or a retired
   generation does not say it either. Only a rule that names the role refuses it.
 
+## The lowest level of a category
+
+A human can give a category a lowest level (T7025):
+
+```
+sassato workspace set --category-levels '{"levels":{"sassato":"tier-1/high"},"except":["lead"]}' --as HUMAN
+```
+
+A task of that category with no MUST, or with a lower one, is then judged as if its MUST were that level. This holds when
+`pick` offers it, when the supervisor starts a worker for it (at an effort that meets the level), when it is routed, handed
+over or reassigned, and when it is taken. The refusal names the level, the category and the setting. The task itself is not
+changed, so `--category-levels none` brings back what was. A human's own route or take goes ahead with a warning, as with
+any placement refusal.
+
+- **The exception.** A lower MUST stands on a task with area `ui` when a human or a role in `except` was the last to set its
+  MUST, needs, area or category (`sassato reassign T1 --must tier-2/medium --reason TEXT --expect VERSION`). A later change of
+  one of these by anybody else ends it. On any other task a `--must` below the level is refused.
+- **Leaving the category.** Only a human or a role in `except` moves a task out of its category's level, by another category or
+  the type review.
+- **Tasks without a category** are not held to any level, unless the setting has one for `none`. With it, such a task goes to
+  nobody below that level until its category is said, and the refusal gives the command
+  and who may use it. Notes titled Feedback are left out.
+- **Not covered.** Review tasks and human-only tasks. Who may read a change is not decided here either.
+
+`placement levels` shows the setting, how many open tasks have no category, those among them that are plainly of a category
+with a level (its name in the title, or its repository from `pull_repositories` in the text), and the exceptions that stand. It
+writes nothing and sets no category.
+
+`except` holds role names. When another role takes over as orchestrator, a human changes the list with it.
+
+## A category filled in
+
+A human can give each category its words (T6660):
+
+```
+sassato workspace set --category-signs '[{"category":"docs","title":["handbook"],"text":["owner/handbook"]}]' --as HUMAN
+```
+
+A work task that is made without `--category` then gets the first category, in the order of the setting, with one of its `title`
+words in the title. If there is none, it gets the first with one of its `text` words in the title or the body, such as a repository's name.
+Words are whole words, in any case. The answer of `add` says which word decided, in `category_from`, and the task's history
+keeps it. It is a guess, and `sassato update T1 --category NAME --expect V` corrects it. A category given by hand is kept. When no word
+fits the task has none, and nothing is refused for that here. Human-only tasks and notes titled Feedback are left out, and
+tasks from before are not touched. A category filled in counts like one given by hand, so its lowest level holds from the start.
+
 ## Rules
 
 A placement rule is a sassato rule whose key starts with `placement.`. It is a step rule for all

@@ -17,6 +17,7 @@ import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck, roleClasses, startsAboveTier } from './placement.js';
 import { isModelTier } from './model-needs.js';
 import { mustOf } from './task-levels.js';
+import { withLevel } from './category-levels.js';
 import { coordinators, nudgeChain, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 /** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
@@ -165,11 +166,11 @@ export function assertFinishStart(s: Store, role: string, asked: Finish): void {
     check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
   }
   if (!asked.picked) return;
-  const r = s.role(role), needs = s.task(asked.task).needs ?? 'opus';
+  const r = s.role(role), now = withLevel(s, s.task(asked.task)), needs = now.needs ?? 'opus';
   check(r.provider === asked.provider && r.model === asked.model, `${asked.task} was picked for ${asked.provider} ${asked.model}, and ${role} is now ${r.provider} ${r.model}`, 4);
-  check(!!mustOf(s.task(asked.task)) || roleClasses(s, role, true).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
+  check(!!mustOf(now) || roleClasses(s, role, true).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
   if (isModelTier(needs)) {
-    const refusal = placementCheck(s, { act: 'take', role, task: s.task(asked.task), starting: true }).find(f => f.level === 'refuse');
+    const refusal = placementCheck(s, { act: 'take', role, task: now, starting: true }).find(f => f.level === 'refuse');
     check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
   }
 }

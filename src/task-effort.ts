@@ -8,6 +8,7 @@ import { isAstra, isOpus56, isUiSpecialistWork } from './model-needs.js';
 import { PROVIDER_EFFORTS } from './role-options.js';
 import { effortRank, leastEffort, mustOf } from './task-levels.js';
 import { familyOf } from './placement.js';
+import { withLevel } from './category-levels.js';
 import { roleAdvisor, workspaceSettings } from './workspace-settings.js';
 
 const FLOOR = effortRank('medium');
@@ -18,7 +19,8 @@ export const isCritical = (row: Row): boolean => Number(row.critical) === 1 || r
 
 /** The effort for a start of `role` on `task` (the task it holds at that moment), and where it came from. */
 export function startEffort(s: Store, role: string, task: string | null | undefined, r = s.role(role), read = false): StartEffort {
-  return effortForTask(task ? s.task(task) : undefined, { advisor: roleAdvisor(workspaceSettings(s), role), ...r }, read);
+  const row = task ? s.task(task) : undefined;
+  return effortForTask(read ? row : withLevel(s, row), { advisor: roleAdvisor(workspaceSettings(s), role), ...r }, read);
 }
 
 export function effortForTask(t: Row | undefined, r: Row, read = false): StartEffort {

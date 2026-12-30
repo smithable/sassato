@@ -20,6 +20,8 @@ import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { marksPatch, pendingReassign, settleReassign } from './reassign.js';
 import { mustOf, taskLevels } from './task-levels.js';
+import { assertKeepsLevel, withLevel } from './category-levels.js';
+import { categoryBySigns } from './category-signs.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
@@ -203,6 +205,7 @@ function placedTargets(s: Store, task: Row, reason?: string): Row {
 }
 /** T4155: a kind is checked as the would-be worker it stands for (its family and advisor). */
 export function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
+  if (act !== 'read') task = withLevel(s, task);
   let tier: ModelTier | undefined;
   if (act === 'read' ? isCritical(task) : isUiSpecialistWork(task.ui, task.work_type)) {
     tier = 'tier-1';
@@ -264,7 +267,9 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.notBefore !== undefined) s.run('UPDATE tasks SET not_before=? WHERE workspace_id=? AND id=?', strictInstant(options.notBefore, '--not-before'), s.ws, n);
     if (options.expectedActiveMinutes !== undefined) s.run('UPDATE tasks SET expected_active_minutes=? WHERE workspace_id=? AND id=?', activeEstimate(options.expectedActiveMinutes), s.ws, n);
     if (options.expectedMachineDemand !== undefined) s.run('UPDATE tasks SET expected_machine_demand=? WHERE workspace_id=? AND id=?', demandEstimate(options.expectedMachineDemand), s.ws, n);
-    const row = s.task(`T${n}`), placement = from.unplaced ? {} : kind ? placedKind(s, row, kind, 'route', options.placementReason) : placedTargets(s, row, options.placementReason);
+    const filled = categoryBySigns(s, s.task(`T${n}`));
+    if (filled) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', filled.category, s.ws, n);
+    const row: Row = { ...s.task(`T${n}`), ...filled }, placement = from.unplaced ? {} : kind ? placedKind(s, row, kind, 'route', options.placementReason) : placedTargets(s, row, options.placementReason);
     const named = contextOf(s, row, [row.owner, row.for_role], options.context, 'add');
     s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement, ...named, ...assignmentEstimate(undefined, row) }); indexTask(s, row);
     if (!row.owner && target && /^Feedback/i.test(row.title))
@@ -574,7 +579,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
     check(Object.keys(patch).length > 0, 'No task changes provided');
     // The check runs when the target or a signal it reads changes, on the values the update leaves.
     const final = { ...row, ...patch }, signals = ['for_role', 'for_kind', 'human_only', 'category', 'work_type', 'needs', 'ui', 'scope', 'critical'].some(k => k in patch);
-    kindWork(final);
+    kindWork(final); assertKeepsLevel(s, row, final, s.requireActor());
     const placement = signals || options.placementReason !== undefined ? (final.for_kind && !final.owner ? placedKind(s, final, final.for_kind, 'route', options.placementReason) : placedTargets(s, final, options.placementReason)) : {};
     const named = contextOf(s, final, [isKind(options.forRole) ? null : options.forRole], options.context, 'update');
     return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated', { ...placement, ...named, ...(relayAction === undefined ? {} : { relay_action: relayAction }) });
