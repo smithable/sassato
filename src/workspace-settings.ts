@@ -8,6 +8,9 @@ import { validateBusyChecks, type BusyCheck } from './busy-checks.js';
 export const HUMAN_ASSISTANT = 'hassist';
 export const coordinators = (role?: string | null) => role ? ['fable', HUMAN_ASSISTANT, role] : ['fable', HUMAN_ASSISTANT];
 
+/** As many as the supervisor's policy may name. How many run at once is that policy's limit and the numbers of the workers setting. */
+export const MAX_SUPERVISED = 32;
+
 export interface WorkspaceSettings { orchestrator?: string | null; checks?: boolean; default_human: string | null; import_timezone: string; stop_file: string | null; busy_checks:BusyCheck[]; import_answer_markers:string[]; import_role_aliases:Record<string,string>; import_timezone_aliases:Record<string,string>; open_work_roles:string[]|null; digest_skip:Record<string,string[]>; autocompact:Record<string,number>; advisor:Record<string,string>; wake_mode:WakeMode; speed:WakeSpeed; wake_roles:Record<string,RoleWakePolicy>; codex_versions:string[]; spare_work:boolean; spare_providers:string[]; feedback_closers:string[]; close_confirmers:string[]; rule_relays:string[]; guard_relays:string[]; said_relays:string[]; said_viewers?:string[]; question_viewers?:Record<string,string[]>; changes_viewers?:string[]; stats_viewers?:string[]; waits_viewers?:string[]; release_evidence?:string; answer_line?:string; said_importers?:string[]; session_role_grant?:SessionRoleGrant; human_relays:Record<string,string[]>; pull_repositories:Record<string,string>; nudge_minutes:number; nudge_escalate:string|null; nudge_chain?:string[]; supervised_roles?:string[];urgent_confirm_seconds?:number;busy_cap_minutes?:number;free_nudge_minutes?:number;free_nudge_repeat_minutes?:number;replace_roles?:string[];real_roles?:string[]; finish_roles?:string[]; pick_start_roles?:string[]; placement_roles?:string[]; placement_start_roles?:string[]; restart_roles?:string[]; end_silent_roles?:string[]; actuate_roles?:string[]; handover_askers?:string[];
   /** T4155: roles never counted as slots of a kind, besides the orchestrator, coordinators, controller and askers; and whether a slot named without --context is refused (warn by default). */
   named_roles?:string[]; slot_context?:'warn'|'refuse'; replace_tells?:string[]; nudge_off:string[]; remote_control?:string[]; pace:Pace; pace_setters:string[]; quiet_hours:QuietHours|null;
@@ -181,7 +184,7 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   for(const role of chain)s.role(name(role));
   // supervised_roles (T2228): the roles the local supervisor service watches; a human enrolls them, one by one by name.
   const supervised=input.supervised_roles??[];
-  check(Array.isArray(supervised)&&supervised.length<=16&&supervised.every(r=>typeof r==="string")&&new Set(supervised).size===supervised.length,"supervised_roles lists at most 16 different role names");
+  check(Array.isArray(supervised)&&supervised.length<=MAX_SUPERVISED&&supervised.every(r=>typeof r==="string")&&new Set(supervised).size===supervised.length,`supervised_roles lists at most ${MAX_SUPERVISED} different role names`);
   for(const role of supervised)check(s.role(name(role)).kind==="agent","supervised_roles lists agent roles only");
   // replace_roles (T2228 step 2a): the supervised roles whose same-role replacement is READ and logged ("would replace"); a human
   // enrolls them apart from supervision, which never implies replacement. Step 2a acts on nothing.

@@ -735,12 +735,25 @@ stand before the setting as they do before the lists.
 
 The fourth step of [workers-per-model.md](workers-per-model.md). `sassato workers move ROLE[,ROLE] --as HUMAN` puts names
 under the setting and `--back` takes them out, all of them or none, in one transaction. `--dry-run` says the same, writes
-nothing and is open to every role. No list is changed, so a name moved back is run by its lists again.
+nothing and is open to every role. The lists the setting replaces are not changed, so a name moved back is run by them again.
+
+- **What it gives a start of the name** (T6717), so that one command puts a name to use: a place in `supervised_roles`,
+  `replace_roles`, `actuate_roles` and `real_roles`; a place in the policy's `worker_roles`, whose `maximum_workers` stays;
+  and, for a name that has never run, its folder. That is the registered checkout given with `--checkout DIR|ID` (one name at
+  a time), else the one the role is configured with. It must be the name's own: a folder another agent role is configured
+  with, or a checkout another role holds, is refused. The move sets it on the role and records it (event `workers-name`,
+  `folder`), and only that record lets the setting start a name with no retired generation; the lists and a configured
+  folder alone do not. A name that has run goes back to its last checkout and takes no `--checkout`. `--back` takes the
+  name out of none of this.
+- **What it cannot give** refuses the whole move, with everything that is missing named at once, and `--dry-run` names the
+  same before a human is asked: an unregistered or shared folder, a repository outside the policy, a Codex role's sandbox or
+  approval setting, an open waiter enrollment without a session, a missing notification cursor, a block. These are the
+  conditions of `supervise check` that are the name's own. What passes by, such as a STOP or a full house, is not among them.
+  `restart_roles` stays a switch of its own, and the answer says when the name is not in it.
 
 - **What it says**, for each name: its model and session, what the supervisor may do with it by the rules it leaves, what by
-  the rules it comes under with the numbers as they are now, what is cancelled and what goes on. A name outside
-  `supervised_roles`, `replace_roles`, `actuate_roles` or `real_roles` is said not to be started, with the list it lacks: the
-  move adds it to none.
+  the rules it comes under with the numbers as they are now, what the move also does, what is missing, what is cancelled and
+  what goes on.
 - **What it cancels.** A change stored for the name's next start (`role set --at-next-start`). A start asked for and not yet
   made, whoever asked: its outcome is `refused` with `cancelled: true`, a task the supervisor picked for it is free again, and
   a task a person gave the name stays the name's. With `--back`, the setting's request to finish, when the name is not in

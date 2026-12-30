@@ -3,7 +3,7 @@ import { reservations, type Observation } from './supervisor-isolation.js';
 // A read-only view of the first-start gates. The actual request and round recheck them.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Store } from './storage.js';
+import type { Row, Store } from './storage.js';
 import { AppError, check, name } from './errors.js';
 import { inspectCheckout, listCheckouts, registeredCheckout } from './checkouts.js';
 import { probeRepositoryIdentity } from './repository-identity.js';
@@ -64,11 +64,12 @@ export function checkInstalledService(s: Store): void {
 interface Condition { condition: string; state: 'met' | 'unmet' | 'warning'; reason?: string; fix?: string }
 interface FirstStartCheck { role: string; task: string | null; checkout: string | null; ready: boolean; checks: Condition[] }
 
-export function checkFirstStart(s: Store, target: string, input: { task?: string; checkout?: string },
+/** `directory`: reads the checks as if the role's folder were this one (T6717: a folder that is still to be set). */
+export function checkFirstStart(s: Store, target: string, input: { task?: string; checkout?: string; directory?: string },
   host: CheckHost = { service: () => runningService(s), runtime: process.env.XDG_RUNTIME_DIR }): FirstStartCheck {
   const role = name(target);
   return s.snapshot(() => {
-    const config = s.role(role), settings = workspaceSettings(s), policy = getSupervisorPolicy(s), checks: Condition[] = [];
+    const config: Row = { ...s.role(role), ...(input.directory ? { working_dir: input.directory } : {}) }, settings = workspaceSettings(s), policy = getSupervisorPolicy(s), checks: Condition[] = [];
     const verify = (condition: string, run: () => void, fix: string): void => {
       try { run(); checks.push({ condition, state: 'met' }); }
       catch (error) { checks.push({ condition, state: 'unmet', reason: error instanceof AppError ? error.message : 'Could not verify this condition.', fix }); }

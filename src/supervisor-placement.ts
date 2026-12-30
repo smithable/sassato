@@ -136,6 +136,17 @@ export function lastCheckout(s: Store, role: string): string | undefined {
   return rebound?.checkout ?? id;
 }
 
+/** T6717: the entity of the event a human's `workers move` leaves with the folder of a name that has never run. */
+export const NAME_FOLDER = 'workers-name';
+/** Where a fresh start of the role goes: back to its last checkout, or, for a name under the setting that has none, to the
+ * folder a human moved it with. No other role is started for the first time by itself. */
+export function startCheckout(s: Store, role: string): string | undefined {
+  const last = lastCheckout(s, role);
+  if (last || !underWorkers(s, role)) return last;
+  const e = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='folder' ORDER BY id DESC LIMIT 1", s.ws, NAME_FOLDER, role);
+  return e && JSON.parse(String(e.detail)).checkout;
+}
+
 interface Plan { outcome: Outcome; reason: string; role?: string; worker?: Row; evidence?: Row; checkout?: string; /** T4240: work for this kind */ kind?: string; until?: number }
 
 /** One task's plan, read only. */
@@ -432,7 +443,7 @@ export function startBlock(s: Store, role: string): string | undefined {
   // Every start asked for and not answered counts, whoever asked for it.
   const full = noPlace(s, role);
   if (full) return full;
-  const checkout = lastCheckout(s, role);
+  const checkout = startCheckout(s, role);
   if (!checkout) return `no checkout is known for ${role}`;
   // T4268: the launch's own reservation check (supervisor-check's checkout-reservation), which startable does not make.
   if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
