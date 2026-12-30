@@ -1,5 +1,6 @@
 import { noticeBody } from './supervisor-notices.js';
 import { askerRoles } from './supervisor-policy.js';
+import { refusalTo } from './handover-route.js';
 import { unhandledMail, UNHANDLED_HOURS } from './forgotten.js';
 import { holdContext } from './install-hold.js';
 import { supersededBy } from './supersede.js';
@@ -256,7 +257,8 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
   check(!HANDOVER_START.test(body), `A message may not start with '${HANDOVER_LINE}': a request to hand over is sent with --handover, which adds that line itself`, 2);
   const urgentFlag = options.urgent || options.handover;
   // The text is checked before the line goes in front of it, so an empty request is refused as any empty mail is.
-  const raw = text(body,'message'), actor = s.requireActor(), content = options.handover ? text(`${HANDOVER_LINE}\n${raw}`,'message') : raw;
+  const raw = text(body,'message'), actor = s.requireActor();
+  let content = options.handover ? text(`${HANDOVER_LINE}\n${raw}`,'message') : raw;
   // One request asks one generation: never all, never a list.
   check(!options.handover || (recipients !== 'all' && recipients.length === 1), 'A request to hand over names exactly one role (send ROLE --handover TEXT)', 2);
   // T3259 (M12994): --handover sent where a task's holder was to change. A text naming the task hand-off or a holder
@@ -277,6 +279,9 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     if(options.handover){
       const allowed=askerRoles(s,targets[0]);
       check(allowed.includes(actor),`Only these roles may ask ${targets[0]} to hand over: ${allowed.join(', ')}`,3);
+      // T6254: the controller's own request says who reads a refusal, looked up now: a start prompt can be a day old.
+      const told=refusalTo(s,targets[0],actor);
+      if(told)content=text(`${content}\nIf a step of it is refused and you cannot put it right, send the refusal to ${told} by urgent mail, not to ${actor}: ${actor} is a program that reads no mail.`,'message');
     }
     if (options.guard && !s.acts(actor)) {
       const relays = workspaceSettings(s).guard_relays;
