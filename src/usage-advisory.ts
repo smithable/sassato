@@ -214,6 +214,13 @@ function activePaceAdvice(s: Store, provider: Provider): PaceAdvice | undefined 
   return last?.action === 'warned' ? JSON.parse(last.detail) as PaceAdvice : undefined;
 }
 
+/** T6227: 'saving' while a fresh reading confirms the warning that usage runs out before its reset; 'over' when no warning stands; else unknown. */
+export function savingState(s: Store, provider: Provider, now = Date.now()): 'saving' | 'over' | 'unknown' {
+  const advice = activePaceAdvice(s, provider);
+  if (!advice || now >= advice.reset) return 'over';
+  return usagePaceContext(s, now).some(({ id }) => id === provider) ? 'saving' : 'unknown';
+}
+
 export function usagePaceContext(s: Store, now = Date.now()) {
   return providers.flatMap(provider => {
     const advice = activePaceAdvice(s, provider);

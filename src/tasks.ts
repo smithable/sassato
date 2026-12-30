@@ -11,7 +11,8 @@ import { closingNote, closingNotes, evidenceOf, missingPaths, requireLines, veri
 import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
 import { type Store, type Row, type Param } from './storage.js';
-import { AppError, check, text, safe, integer, id, now } from './errors.js';
+import { askEffort, changeFor, settleEffort } from './effort-change.js';
+import { AppError, check, fail, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { checkQuestionNextSteps, humanRole, questionNextSteps } from './humans.js';
 import { once } from './look.js';
@@ -187,7 +188,7 @@ const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NE
 const uiValue = (v: string) => { check(UI_STAGES.includes(v), `--ui takes ${UI_STAGES.join(', ')}, or none to clear it`, 2); return v; };
 const scopeValue = (v: string) => { check(SCOPES.includes(v), `--scope takes ${SCOPES.join(', ')}, or none to clear it`, 2); return v; };
 /** A placement check on the task as the write leaves it; a refusal throws inside the write's transaction, so nothing is written. */
-export function placed(s: Store, task: Row, role: string | null | undefined, act: Act, reason?: string, extra: { pending?: string; allowHumanOverride?: boolean } = {}): Row {
+export function placed(s: Store, task: Row, role: string | null | undefined, act: Act, reason?: string, extra: { pending?: string; ran?: string; allowHumanOverride?: boolean } = {}): Row {
   if (!role) { check(reason === undefined, '--placement-reason applies only when a role is checked', 2); return {}; }
   const { allowHumanOverride, ...input } = extra;
   const result = enforcePlacement(s, { act, role, task, ...input }, reason, allowHumanOverride);
@@ -369,11 +370,17 @@ export function assertTakes(s: Store, row: Row, role: string, hours?: number): {
   unblocked(s, row);
   return { action: 'claimed', patch: claimPatch(role, hours) };
 }
-export function takeTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
-  return s.tx(() => {
+/** `effort`: the level the asking session's own command shows it runs at (T6227). */
+export function takeTask(s: Store, task: string, options: { hours?: number; placementReason?: string; effort?: string } = {}): Row {
+  if (options.effort) s.tx(() => settleEffort(s, s.requireActor(), options.effort));
+  const taken = s.tx(() => {
     const row = s.task(task), actor = s.requireActor(), { action, patch } = assertTakes(s, row, actor, options.hours);
-    return change(s, row, patch, action, withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
+    const placement = placed(s, { ...row, ...patch }, actor, 'take', options.placementReason, { ran: options.effort }), wants = action === 'claimed' ? changeFor(s, actor, row, options.effort) : undefined;
+    // The request is kept and the take is not: refused below, outside this transaction, or nothing would be written.
+    return wants ? askEffort(s, actor, row, wants) : change(s, row, patch, action, withModel(s, placement));
   });
+  if (typeof taken === 'string') fail(taken, 4);
+  return taken;
 }
 export function checkGeminiReviewClaim(s: Store, row: Row, role: string, version: number, authorizeStanding?: () => void) {
   s.requireHuman(authorizeStanding !== undefined);
