@@ -6,13 +6,14 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, backup } from 'node:sqlite';
+import { once } from 'node:events';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask } from '../dist/tasks.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { setHold } from '../dist/install-hold.js';
-import { allowedFrom, judge } from '../scripts/real-db-compare.mjs';
+import { allowedFrom, judge, liveFile } from '../scripts/real-db-compare.mjs';
 import { fixtureConfig } from './fixtures/team.mjs';
 
 const counter = resolve('scripts/query-count.mjs'), compare = resolve('scripts/real-db-compare.mjs');
@@ -74,6 +75,22 @@ test('the inert mode starts, signals, reaches and writes nothing outside its fol
     f.writeFileSync(own + '/w', 'fine'); console.log(f.readFileSync(out + '/kept', 'utf8'), JSON.stringify(allowed)); throw new Error('fails');`, { QUERY_COUNT_INERT: inside });
   assert.equal(stdout.trim(), 'as it was []', stderr);
   assert.equal(status, 1); assert.deepEqual(readdirSync(outside).sort(), ['kept', 'real.db', 'x.db']); assert.equal(readFileSync(join(outside, 'x.db')).length, 0); assert.ok(figures.refused['starting touch'] >= 7, 'the figures come also from a run that fails');
+});
+
+test('a lock of a second on the live file is waited out, when it is opened and when it is copied (T6809)', async (t) => {
+  const dir = folder(t), db = join(dir, 'live.db'), first = new DatabaseSync(db); first.exec('PRAGMA journal_mode=WAL; CREATE TABLE x(a); INSERT INTO x VALUES(1)'); first.close();
+  // Another process holds the whole file, and lets go a second after it said so.
+  const held = async () => {
+    const other = spawn(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite'), d = new DatabaseSync(process.argv[1]);
+      d.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO x VALUES(1)'); process.send('held'); setTimeout(() => { d.exec('COMMIT'); d.close(); process.disconnect(); }, 1000);`, db], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    await once(other, 'message'); return once(other, 'exit');
+  };
+  let free = await held();
+  const plain = new DatabaseSync(db, { readOnly: true }); assert.throws(() => plain.prepare('SELECT a FROM x').all(), /database is locked/, 'the file is locked'); plain.close();
+  const live = liveFile(db); assert.equal(live.prepare('SELECT count(*) n FROM x').get().n, 2);
+  assert.deepEqual(await free, [0, null]);
+  free = await held(); await backup(live, join(dir, 'copy.db'), { rate: 100_000 }); live.close(); assert.deepEqual(await free, [0, null]);
+  const copy = new DatabaseSync(join(dir, 'copy.db')); assert.equal(copy.prepare('SELECT count(*) n FROM x').get().n, 3); copy.close();
 });
 
 /** A small database with a supervisor and some tasks, and a build that is this one, or this one asking more in its pick. */

@@ -1,3 +1,4 @@
+import './fixtures/noon.mjs';
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

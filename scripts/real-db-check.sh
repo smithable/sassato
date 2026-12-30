@@ -50,7 +50,7 @@ START=$(date +%s%N)
 timeout --kill-after=5 300 node --input-type=module -e '
 import { DatabaseSync, backup } from "node:sqlite";
 const [from, to] = process.argv.slice(1);
-const src = new DatabaseSync(from, { readOnly: true });
+const src = new DatabaseSync(from, { readOnly: true, timeout: 30_000 }); // a lock of a moment on the live file is waited out (T6809)
 await backup(src, to); src.close();
 ' "$DB" "$COPY" 2>"$DIR/backup.err" || { echo "FAIL copy ($(wc -l <"$DIR/backup.err") error lines, not shown)"; cleanup; echo "real-db-check FAIL (the copy did not start)"; exit 1; }
 chmod 600 "$COPY"
