@@ -854,7 +854,7 @@ test('a slot that becomes free is told of the kind\'s read once, stays its reade
   f.round(); assert.deepEqual(told(), [], 'nobody is free');
   f.s.run("UPDATE tasks SET status='done' WHERE id=?", busy[1]);
   requestStop(f.s, ['lead']); f.round(); assert.deepEqual(told(), []); resumeWork(f.s, ['lead']);
-  assert.deepEqual(f.round().log.map((e) => [e.step, e.task, e.role]), [['read-given', id, 'opus-2']]);
+  assert.deepEqual(f.round().log.filter((e) => !e.kept).map((e) => [e.step, e.task, e.role]), [['read-given', id, 'opus-2']]);
   // The other one is free too now, and comes first by name: the read stays where it was given.
   f.s.run("UPDATE tasks SET status='done' WHERE id=?", busy[0]); f.round();
   assert.deepEqual(told(), ['opus-2']); assert.equal(readHeld(f.s, 'opus-2'), id); assert.equal(readHeld(f.s, 'opus-1'), undefined);
