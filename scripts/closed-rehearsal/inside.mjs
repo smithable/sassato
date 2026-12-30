@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
-import { endOthers, mustBeClosed } from './closed.mjs';
+import { endOthers, ENVIRONMENT, mustBeClosed } from './closed.mjs';
 import { Rehearsal, words } from './kit.mjs';
 
 const plan = JSON.parse(readFileSync('/opt/plan.json', 'utf8')), candidate = '/rehearsal/candidate';
@@ -41,6 +41,8 @@ function finish(error) {
   if (Number(process.exitCode ?? 0) !== 0) fail(`the steps set the exit code ${process.exitCode}`);
   const left = running(); if (left.length) fail(`the steps left something running: ${left.join(', ')}`);
   if (before) try {
+    // What the candidate wrote in the copy's own home (a cache) is no longer needed; the copy must be as it began.
+    for (const name of readdirSync(ENVIRONMENT.HOME)) rmSync(join(ENVIRONMENT.HOME, name), { recursive: true, force: true });
     endOthers(plan, before, () => process.kill(-1, 'SIGKILL'));
     const still = running(); if (still.length) fail(`what the steps left running cannot be ended: ${still.join(', ')}`);
     if (files(candidate).digest('hex') !== before) fail('the steps changed the candidate itself');
