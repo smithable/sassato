@@ -743,7 +743,8 @@ nothing and is open to every role. The lists the setting replaces are not change
   a time), else the one the role is configured with. It must be the name's own: a folder another agent role is configured
   with, or a checkout another role holds, is refused. The move sets it on the role and records it (event `workers-name`,
   `folder`), and only that record lets the setting start a name with no retired generation; the lists and a configured
-  folder alone do not. A name that has run goes back to its last checkout and takes no `--checkout`. `--back` takes the
+  folder alone do not. On that record the first launch also seeds a missing notification cursor, as on a human's own start
+  request, for the setting's start in that folder only. A name that has run goes back to its last checkout and takes no `--checkout`. `--back` takes the
   name out of none of this.
 - **What it cannot give** refuses the whole move, with everything that is missing named at once, and `--dry-run` names the
   same before a human is asked: an unregistered or shared folder, a repository outside the policy, a Codex role's sandbox or
