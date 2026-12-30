@@ -9,7 +9,7 @@ import type { Row, Store } from './storage.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { effortForTask, effortRange, effortRecord, isCritical, recordedEffort } from './task-effort.js';
 import { EFFORT_RANK as RANK } from './task-levels.js';
-import { usagePace } from './usage-advisory.js';
+import { savingState } from './usage-advisory.js';
 import { busyOf } from './busy.js';
 import { DEFAULT_BUSY_CAP_MINUTES, roleAdvisor, workspaceSettings } from './workspace-settings.js';
 
@@ -69,7 +69,7 @@ export const inHand = (s: Store, role: string): string | undefined => {
 };
 /** Usage is on course to run out before its reset, and a human lets idle sessions of this provider be lowered for it. */
 const saving = (s: Store, provider: string): 'saving' | 'over' | 'unknown' =>
-  workspaceSettings(s).effort_saving?.includes(provider) ? usagePace(s, provider as 'claude' | 'codex') : 'over';
+  workspaceSettings(s).effort_saving?.includes(provider) ? savingState(s, provider as 'claude' | 'codex') : 'over';
 
 interface Wanted { effort: string; source: string }
 /**

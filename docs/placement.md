@@ -27,6 +27,13 @@ The answer holds for the moment it was given: the take asks everything again as 
 it. It does not tell whether the role's own session may write at all (its token, or a supervised session frozen for a
 replacement).
 
+`send` asks the same questions for its reader (T6525). A mail from an agent session to one agent that asks it to take an open,
+unowned task ("please take T1", "next for you: T1", "T1 is yours", or "take it" when T1 is the only open task it names or is
+about) is not sent while that agent's take would be refused (exit 4). The refusal gives the take's reason, and the `update`
+command that places the task by name when that would let it through. A mail that only speaks of a task is not held, nor is one
+from a human, to several roles, to a kind, to a human or a relay, or to yourself. If the mail is right as it is, for work that
+comes later, say, repeat it with `--seen-placement`.
+
 In `pick`, the check comes before any slot or heavy place is counted, so a refused task never hides one that
 fits. A line to a role is checked for that role. A new-worker line is checked for the role asking (a waiter's
 offer), or else for each kind of worker the workspace has for the task's class (family and advisor). It is
