@@ -3,6 +3,7 @@
 // fresh start of the first model in the setting's order that may do it and has a free place, on the lowest free name of that
 // model's family. It grants no new launch authority: the start is the existing start request, checked again at its claim and
 // in the transaction of its launch intent. What a finished worker does next is finishBySetting (workers.ts).
+import { heavyTask } from './task-room.js';
 import { awaited } from './effort-change.js';
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
@@ -137,7 +138,7 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
         const x = readOnce(s, () => wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target, refused) => freeName(s, m, kind, target, blocked, refused) }))?.find((d) => d.kind !== 'finished' && d.start);
         if (!x) return undefined;
         at = x.id;
-        const heavy = !x.read && s.task(x.id).heavy === 1, made = start(s, x);
+        const heavy = !x.read && heavyTask(s.task(x.id)), made = start(s, x);
         heavyGiven ||= heavy;
         return { ...made, reason: x.reason };
       });
@@ -154,9 +155,10 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
   return asked;
 }
 
-/** Why a start the setting asked for waits before it is claimed: the machine has no room for its task now. */
-export const waitsForRoom = (s: Store, asked: Asked, room: Room | undefined): string | undefined =>
-  asked.by === WORKERS_BY ? noRoomNow(s, { ...s.task(asked.task), ...(asked.read ? { category: 'review', heavy: 0 } : {}) }, room) : undefined;
+/** Recheck work chosen by the pick or the workers setting. A legacy finish that delivers an explicit
+ * assignment has no pick and no later round to request it again if a new wait expires. */
+export const waitsForRoom = (s: Store, asked: Asked & { picked?: boolean }, room: Room | undefined): string | undefined =>
+  asked.by === WORKERS_BY || asked.picked ? noRoomNow(s, asked.read ? { category: 'review' } : s.task(asked.task), room) : undefined;
 
 /**
  * At the claim of a start the setting asked for, and again in the transaction of its launch intent: the name is still under
