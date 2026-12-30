@@ -2,6 +2,7 @@
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { inLook, once } from './look.js';
+import { readyRows } from './pick.js';
 import { startsAsked } from './supervisor-placement.js';
 import { onOffer } from './supervisor-workers.js';
 import type { Row, Store } from './storage.js';
@@ -67,17 +68,26 @@ export function estimateReason(s: Store, row: Row): string {
   return details.length ? '; ' + details.join('; ') : '';
 }
 
+function managedOwners(s: Store) {
+  return once(s, ['managed-owners'], () => new Map(s.all(`SELECT w.role,EXISTS
+    (SELECT 1 FROM tasks t WHERE t.workspace_id=w.workspace_id AND t.owner=w.role AND t.status IN ('doing','review')) busy
+    FROM managed_workers w WHERE w.workspace_id=? AND w.state IN ('starting','reconciling','running')`, s.ws)
+    .map(w => [w.role, !!w.busy])));
+}
+
 // The oldest outstanding request goes first even if two estimates were raised after assignment.
 // A refusal frees its reservation. An accepted start keeps it until the worker releases the work.
 function reservedHeavy(s: Store): number | undefined {
   return once(s, ['reserved-heavy'], () => {
     const now = Date.now();
-    const rows = s.all(`SELECT t.id,t.owner,t.status,t.for_kind,w.role FROM tasks t LEFT JOIN managed_workers w
-      ON w.workspace_id=t.workspace_id AND w.role=t.owner AND w.state IN ('starting','reconciling','running')
-      WHERE t.workspace_id=? AND t.kind='work' AND (t.heavy=1 OR t.expected_machine_demand='heavy')
-      AND (t.status='open' OR (t.status='doing' AND t.lease_until>?)) ORDER BY t.id`, s.ws, new Date(now).toISOString());
-    const active = rows.find(row => row.status === 'doing' || row.role);
+    const active = s.get(`SELECT id FROM tasks WHERE workspace_id=? AND kind='work' AND status='doing'
+      AND lease_until>? AND (heavy=1 OR expected_machine_demand='heavy') ORDER BY id LIMIT 1`, s.ws, new Date(now).toISOString());
     if (active) return active.id;
+    // Open is not enough: a delayed task or one waiting on a prerequisite cannot reserve ahead of it.
+    const rows = readyRows(s).rows.filter(heavyTask);
+    const busy = managedOwners(s);
+    const assigned = rows.find(row => busy.get(row.owner) === false);
+    if (assigned) return assigned.id;
     const pending = startsAsked(s).find(start => !start.read && rows.some(row => start.task === `T${row.id}`));
     if (pending) return Number(pending.task.slice(1));
     return rows.find(row => !row.owner && onOffer(s, row, now))?.id;
@@ -91,6 +101,7 @@ export function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven
     if (heavyGiven) return 'a heavy task was given already this round';
     if (high) return 'it is heavy and the load is high';
     if (once(s, ['heavy-running'], () => !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"))) return 'it is heavy and a heavy job runs';
+    if (row.owner && managedOwners(s).get(row.owner)) return `${row.owner} still has work in hand`;
     const held = reservedHeavy(s);
     if (held !== undefined && held !== row.id) return `T${held} already holds the heavy place`;
   }

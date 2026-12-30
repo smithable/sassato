@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { join } from 'node:path';
-import { moved, NEW, ROOM, SOL } from './fixtures/workers.mjs';
+import { fixture, moved, NEW, ROOM, SOL } from './fixtures/workers.mjs';
 import { pick, renderPick } from '../dist/pick.js';
 import { openStart } from '../dist/supervisor-start.js';
 import { waitsForRoom } from '../dist/supervisor-workers.js';
 import { finishBySetting } from '../dist/workers.js';
-import { returnPicked } from '../dist/supervisor-next.js';
+import { addDependency } from '../dist/tasks.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { startNext, returnPicked } from '../dist/supervisor-next.js';
 
 const planned = (minutes, demand = 'light') => ({ category: 'docs', size: 'medium', expectedActiveMinutes: minutes, expectedMachineDemand: demand });
 const tasks = f => pick(f.s, { ...ROOM, slots: 10 }).picked.map(x => x.task);
@@ -120,4 +122,33 @@ test('an outstanding same-files offer holds the heavy place until acknowledged',
   assert.match(f.says()[other], /holds the heavy place/);
   f.s.run("UPDATE receipts SET state='done' WHERE recipient='opus-1'");
   assert.deepEqual([...f.round()], [other + ' opus-2 ' + NEW]);
+});
+
+test('open heavy work cannot hold its own prerequisite or reserve while delayed or queued', t => {
+  for (const wait of ['dependency', 'date', 'busy', 'idle']) {
+    const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+    f.live('opus-1', { model: NEW });
+    const held = f.task('Owned', { ...planned(10, 'heavy'), owner: 'opus-1' });
+    const free = f.task('Ready', planned(20, 'heavy'));
+    if (wait === 'dependency') addDependency(f.s, held, free);
+    if (wait === 'date') f.s.run("UPDATE tasks SET not_before='2099-01-01T00:00:00.000Z' WHERE id=?", number(held));
+    if (wait === 'busy') {
+      const current = f.task('Light work', { owner: 'opus-1' });
+      f.s.run("UPDATE tasks SET status='doing',lease_until='2099-01-01T00:00:00.000Z' WHERE id=?", number(current));
+    }
+    assert.deepEqual(tasks(f), [wait === 'idle' ? held : free], wait);
+    assert.deepEqual([...f.round()], wait === 'idle' ? [] : [free + ' opus-2 ' + NEW], wait);
+  }
+});
+
+test('direct work at retirement preserves the legacy restart even when load would stop a pick', t => {
+  const f = fixture(t), high = { ...ROOM, load: 10000 };
+  setWorkspaceSettings(f.s, { pick_start_roles: ['opus-1'] });
+  const task = f.task('Already directed', { category: 'engine', owner: 'opus-1' });
+  const next = f.as('lead', () => f.s.tx(() => startNext(f.s, 'opus-1', f.checkout, high)));
+  assert.equal(next.task, task, next.reason);
+  const asked = openStart(f.s, 'opus-1');
+  assert.equal(asked.task, task);
+  assert.equal(waitsForRoom(f.s, asked, high), undefined, 'no new wait that can time out after 15 minutes');
+  assert.match(waitsForRoom(f.s, { ...asked, picked: true }, high), /load is high/);
 });

@@ -155,9 +155,10 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
   return asked;
 }
 
-/** Why an automatic start waits before it is claimed: the machine has no room for its task now. */
-export const waitsForRoom = (s: Store, asked: Asked, room: Room | undefined): string | undefined =>
-  noRoomNow(s, asked.read ? { category: 'review' } : s.task(asked.task), room);
+/** Recheck work chosen by the pick or the workers setting. A legacy finish that delivers an explicit
+ * assignment has no pick and no later round to request it again if a new wait expires. */
+export const waitsForRoom = (s: Store, asked: Asked & { picked?: boolean }, room: Room | undefined): string | undefined =>
+  asked.by === WORKERS_BY || asked.picked ? noRoomNow(s, asked.read ? { category: 'review' } : s.task(asked.task), room) : undefined;
 
 /**
  * At the claim of a start the setting asked for, and again in the transaction of its launch intent: the name is still under
