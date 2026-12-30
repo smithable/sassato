@@ -79,18 +79,23 @@ test('the inert mode starts, signals, reaches and writes nothing outside its fol
 
 test('a lock of a second on the live file is waited out, when it is opened and when it is copied (T6809)', async (t) => {
   const dir = folder(t), db = join(dir, 'live.db'), first = new DatabaseSync(db); first.exec('PRAGMA journal_mode=WAL; CREATE TABLE x(a); INSERT INTO x VALUES(1)'); first.close();
-  // Another process holds the whole file, and lets go a second after it said so.
+  // Another process holds the whole file until it is told, and then a second more.
   const held = async () => {
     const other = spawn(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite'), d = new DatabaseSync(process.argv[1]);
-      d.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO x VALUES(1)'); process.send('held'); setTimeout(() => { d.exec('COMMIT'); d.close(); process.disconnect(); }, 1000);`, db], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
-    await once(other, 'message'); return once(other, 'exit');
+      d.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO x VALUES(1)'); process.send('held');
+      process.once('message', () => setTimeout(() => { d.exec('COMMIT'); d.close(); process.disconnect(); }, 1000));`, db], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    const ended = once(other, 'exit'); assert.deepEqual(await Promise.race([once(other, 'message'), ended]).then(([said]) => said), 'held');
+    return { ended, inASecond: () => new Promise((sent) => other.send('go', sent)) };
   };
-  let free = await held();
-  const plain = new DatabaseSync(db, { readOnly: true }); assert.throws(() => plain.prepare('SELECT a FROM x').all(), /database is locked/, 'the file is locked'); plain.close();
-  const live = liveFile(db); assert.equal(live.prepare('SELECT count(*) n FROM x').get().n, 2);
-  assert.deepEqual(await free, [0, null]);
-  free = await held(); await backup(live, join(dir, 'copy.db'), { rate: 100_000 }); live.close(); assert.deepEqual(await free, [0, null]);
-  const copy = new DatabaseSync(join(dir, 'copy.db')); assert.equal(copy.prepare('SELECT count(*) n FROM x').get().n, 3); copy.close();
+  const count = (d) => d.prepare('SELECT count(*) n FROM x').get().n, plain = () => new DatabaseSync(db, { readOnly: true });
+  let lock = await held(), reader = plain();
+  assert.throws(() => count(reader), /database is locked/, 'without a wait it fails'); reader.close();
+  await lock.inASecond(); reader = liveFile(db); assert.equal(count(reader), 2, 'read after the other was done'); reader.close();
+  assert.deepEqual(await lock.ended, [0, null]);
+  lock = await held(); reader = plain(); await assert.rejects(backup(reader, join(dir, 'refused.db'), { rate: 100_000 }), 'without a wait the copy fails'); reader.close();
+  await lock.inASecond(); reader = liveFile(db); await backup(reader, join(dir, 'copy.db'), { rate: 100_000 }); reader.close();
+  assert.deepEqual(await lock.ended, [0, null]);
+  const copy = new DatabaseSync(join(dir, 'copy.db')); assert.equal(count(copy), 3); copy.close();
 });
 
 /** A small database with a supervisor and some tasks, and a build that is this one, or this one asking more in its pick. */
