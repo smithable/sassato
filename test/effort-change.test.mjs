@@ -330,3 +330,15 @@ test('sensitive and core work is not lowered to save usage, also when its level 
     assert.equal(f.take(id, 'high').status, 'doing', JSON.stringify(kind)); assert.deepEqual(f.steps(), []);
   }
 });
+
+test('why a worker is kept is asked for that worker alone, however many roles have the setting', (t) => {
+  const f = live(t), row = () => f.s.get("SELECT * FROM managed_workers WHERE role='w'"), over = f.task();
+  f.s.run("UPDATE tasks SET status='dropped' WHERE id=?", Number(over.slice(1)));
+  f.s.run("UPDATE managed_workers SET context=json_set(context,'$.task_id',?)", over); f.mark('free');
+  const asked = () => { let n = 0; const { get, all } = f.s; f.s.get = (...a) => { n++; return get.apply(f.s, a); }; f.s.all = (...a) => { n++; return all.apply(f.s, a); };
+    try { assert.equal(workBlocker(f.s, row()), undefined); return n; } finally { f.s.get = get; f.s.all = all; } };
+  const one = asked(), more = ['x-1', 'x-2', 'x-3', 'x-4'];
+  for (const role of more) setRole(f.s, role, { kind: 'agent', ...SONNET, reasoning_effort: 'medium' });
+  const all = ['w', ...more]; setWorkspaceSettings(f.s, { supervised_roles: all, replace_roles: all, actuate_roles: all, real_roles: all, effort_roles: all });
+  assert.equal(asked(), one);
+});

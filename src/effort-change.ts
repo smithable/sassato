@@ -139,9 +139,14 @@ function awaits(s: Store, role: string, w: Live, now: number): string | undefine
   return last?.task && last.action !== 'kept' && now - Date.parse(last.at) < EFFORT_WAIT_MS && s.task(last.task).status === 'open' &&
     !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='claimed' AND id>? LIMIT 1", s.ws, last.task, last.id) ? last.task : undefined;
 }
+/** The task this role was told to take again once its effort is changed. */
+export function awaitedBy(s: Store, role: string, now: number): string | undefined {
+  const w = workspaceSettings(s).effort_roles?.includes(role) ? effortWorker(s, role) : undefined;
+  return w && awaits(s, role, w, now);
+}
 /** The tasks a session was told to take again once its effort is changed, and by whom: no other worker is started for one meanwhile. */
 export const awaited = (s: Store, now: number): Map<string, string> => once(s, ['effort-awaited', now], () => new Map((workspaceSettings(s).effort_roles ?? []).flatMap((role) => {
-  const w = effortWorker(s, role), task = w && awaits(s, role, w, now);
+  const task = awaitedBy(s, role, now);
   return task ? [[task, role] as [string, string]] : [];
 })));
 
