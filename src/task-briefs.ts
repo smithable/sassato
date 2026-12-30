@@ -8,6 +8,9 @@ import { assertWorkAllowed } from './control.js';
 import { assertPhysicalIdentity } from './repository-identity.js';
 import { CaptureBudget } from './capture-budget.js';
 import { human, pendingBoundHandoffEvents } from './tasks.js';
+import { upkeepDone } from './standing-grants.js';
+import { sessionsGone } from './supervisor-sessions.js';
+import { blockedRole } from './supervisor-successor.js';
 
 export interface BriefInput {
   version:1; objective:string; acceptance:string[]; decisions:{decision:string;source:string}[];
@@ -108,8 +111,13 @@ export function cancelBoundHandoff(s: Store, task: string, pendingEvent: string,
     check(pending, `${canonicalTask} has no pending bound handoff ${pendingEvent}`, 4);
     check(human(s) || (row.owner === actor && pending.actor === actor),
       'Only the current owner who requested this handoff or a human may cancel it', 3);
+    // T6979: with a standing grant no human looked at this very hand-over. The supervisor's own block says that it is stuck;
+    // one without it is on its way, and the worker has only ended so that it can be retired.
+    if (s.approvedRelay()?.upkeep) check(sessionsGone(s, pending.actor) && blockedRole(s, pending.actor),
+      `A standing grant cancels only a stuck hand-over: ${pending.actor} must have no live session and be blocked by the supervisor. For another one, ask the human`, 4);
     const detail = { pending_event: pendingEvent, reason };
     const event = s.event('task-handoff', canonicalTask, 'cancelled', detail);
+    upkeepDone(s, 'brief cancel-handoff', [pending.actor]);
     return { id: `E${event}`, task_id: canonicalTask, ...detail, state: 'cancelled' };
   });
 }

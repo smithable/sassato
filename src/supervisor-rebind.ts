@@ -9,6 +9,7 @@ import { firstBusyJob } from './jobs.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { assertPhysicalIdentity, checkoutFingerprint, insideCheckout, probeRepositoryIdentity, repositoryFingerprint, type RepositoryIdentity } from './repository-identity.js';
 import type { Store } from './storage.js';
+import { upkeepDone } from './standing-grants.js';
 import { acquireSupervisorLock, requireSupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { RETIRE_WAIT_SECONDS } from './supervisor-retire.js';
@@ -154,6 +155,7 @@ export function rebindCheckout(s: Store, requested: string, approval: Approval, 
           previous_fingerprint: before.checkout.fingerprint, fingerprint };
         const approvalQuestion = s.approvedRelay()?.question;
         const event = s.event(CHECKOUT_REBIND, role, 'rebound', { ...evidence, ...(approvalQuestion ? { approval_question: approvalQuestion } : {}) });
+        upkeepDone(s, 'supervise rebind-checkout', [role]);
         return { role, ...evidence, retirement: approval.retirement, event: `E${event}` };
       });
     } finally { maintenance.close(); }

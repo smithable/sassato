@@ -4,6 +4,7 @@
 // positively gone first: whatever cannot be read is a refusal. What was removed stays in the events.
 import { readFileSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
+import { upkeepDone } from './standing-grants.js';
 import { AppError, check, name, now, text } from './errors.js';
 import { activeStop } from './control.js';
 import { processIdentity } from './coordination.js';
@@ -224,6 +225,7 @@ export function retireHeld(s: Store, role: string, reason: string, io: RetireIo,
     settings = applyNext(s, role, { worker_id: worker.id, retired_generation: worker.generation });
     // The caller's own writes, in the same transaction: a restart's new request is never lost between the two (T2425).
     also?.(handoff);
+    upkeepDone(s, 'supervise retire', [role]);
     return { ...record, ...(handoff ? { handoff } : {}) };
   });
   const entry = { event: 'retired', role, worker_id: removed.worker_id, generation: removed.generation, state: removed.state, ...(removed.handoff ? { handoff: removed.handoff } : {}), ...(by ? { by } : {}), ...(settings ? { settings: { from: settings.from, to: settings.to } } : {}) };

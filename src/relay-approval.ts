@@ -4,7 +4,7 @@ import { permitsSaidLink } from './said.js';
 import { workspaceSettings } from './workspace-settings.js';
 
 const DAY = 24 * 60 * 60 * 1000;
-const RELAY_FLAGS = new Set(['approved-by-human', 'db', 'workspace', 'as', 'json']);
+export const RELAY_FLAGS = new Set(['approved-by-human', 'db', 'workspace', 'as', 'json']);
 const NAMED_TARGET = new Set(['role set', 'supervise unblock', 'supervise rebind-checkout', 'schedule edit', 'schedule pause', 'schedule resume']);
 
 export interface Command {
