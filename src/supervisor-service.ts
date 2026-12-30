@@ -28,6 +28,7 @@ import type { UnitHost } from './supervisor-unit.js';
 import { countBusyJobs, settleOrphans } from './jobs.js';
 import { reapJobBookings } from './job-bookings.js';
 import { currentRetirement } from './supervisor-sessions.js';
+import { actSidecar, lookSidecar, type Watcher } from './supervisor-sidecar.js';
 
 const MINUTE = 60_000;
 /** A role with ready work is asked to save a checkpoint when its last one is older than this, once an hour. */
@@ -158,7 +159,7 @@ function currentWake(s: Store, role: string): ReturnType<typeof observeWake> {
   return anchor === 'unreadable' || wake.event.id <= anchor ? { ...wake, state: 'unknown' } : wake;
 }
 
-export interface RoundIo { clock?: { previous: number; interval: number; deferred?: Map<string, string> }; log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look; units?: UnitHost; room?: Room }
+export interface RoundIo { clock?: { previous: number; interval: number; deferred?: Map<string, string> }; log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look; units?: UnitHost; room?: Room; watcher?: (leader: number) => Watcher }
 
 /** One round: every enrolled role looked at, decided and acted on, inside the same STOP checks the writes make. */
 export function runRound(s: Store, now: number, io: RoundIo): { role: string; decision: Decision }[] {
@@ -225,6 +226,7 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
         const told = late && late !== 'unreadable' ? reportLateHandover(s, role, late) : undefined;
         if (told) io.log({ event: 'handover-late', role, ...told, text: (late as LateHandover).text });
       }
+      const sidecar = lookSidecar(s, role, io.watcher);
       const lines: Row[] = [];
       s.tx(() => {
         lines.length = 0;
@@ -238,6 +240,8 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
         if (before?.verdict !== decision.verdict || before?.reason !== decision.reason)
           s.event('supervisor', role, decision.verdict === 'stand-down' ? 'stand-down' : 'decision', { verdict: decision.verdict, reason: decision.reason, session: look.session, ping: look.ping });
         // Both STOP sources (table and file) are read again inside the write, before each act: none gets in between.
+        const outcome = sidecar && actSidecar(s, role, sidecar, look.quiet);
+        if (outcome) lines.push({ event: 'sidecar', role, generation: sidecar!.generation, outcome });
         for (const act of decision.acts) if (activeStop(s, [role, actor])) { lines.push({ event: 'stand-down', role, act, reason: 'a STOP arrived before the action' }); break; } else lines.push({ event: 'action', role, act, outcome: perform(s, now, role, act, look, decision) });
       });
       for (const line of lines) io.log(line);
