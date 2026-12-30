@@ -21,6 +21,7 @@ import { isRelay } from './said.js';
 import { marksPatch, pendingReassign, settleReassign } from './reassign.js';
 import { mustOf, taskLevels } from './task-levels.js';
 import { assertKeepsLevel, withLevel } from './category-levels.js';
+import { categoryBySigns } from './category-signs.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
@@ -266,7 +267,9 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.notBefore !== undefined) s.run('UPDATE tasks SET not_before=? WHERE workspace_id=? AND id=?', strictInstant(options.notBefore, '--not-before'), s.ws, n);
     if (options.expectedActiveMinutes !== undefined) s.run('UPDATE tasks SET expected_active_minutes=? WHERE workspace_id=? AND id=?', activeEstimate(options.expectedActiveMinutes), s.ws, n);
     if (options.expectedMachineDemand !== undefined) s.run('UPDATE tasks SET expected_machine_demand=? WHERE workspace_id=? AND id=?', demandEstimate(options.expectedMachineDemand), s.ws, n);
-    const row = s.task(`T${n}`), placement = from.unplaced ? {} : kind ? placedKind(s, row, kind, 'route', options.placementReason) : placedTargets(s, row, options.placementReason);
+    const filled = categoryBySigns(s, s.task(`T${n}`));
+    if (filled) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', filled.category, s.ws, n);
+    const row: Row = { ...s.task(`T${n}`), ...filled }, placement = from.unplaced ? {} : kind ? placedKind(s, row, kind, 'route', options.placementReason) : placedTargets(s, row, options.placementReason);
     const named = contextOf(s, row, [row.owner, row.for_role], options.context, 'add');
     s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement, ...named, ...assignmentEstimate(undefined, row) }); indexTask(s, row);
     if (!row.owner && target && /^Feedback/i.test(row.title))
