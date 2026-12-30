@@ -28,7 +28,7 @@ export class Rehearsal {
     const done = this.#spawn(human ? typed(command.map(quote).join(' ')) : [command[0], command.slice(1)], human ? this.env : { ...this.env, SASSATO_ROLE: as }, cwd);
     this.report.steps.push({ as, command: command.join(' '), exit: done.exit, expected: exit, answer: done.answer.slice(0, 6000) });
     assert.equal(done.exit, exit, `${command.join(' ')}: ${done.answer.slice(0, 3000)}`);
-    for (const want of wants) assert.match(done.answer, want, command.join(' '));
+    for (const want of wants) assert.match(done.answer, want, `${command.join(' ')}: its answer lacks ${want}`);
     return done.answer;
   }
   /** A command of an agent's session. */
