@@ -107,9 +107,10 @@ export function waitingBookingRefusal(row: Row, at: number): string | undefined 
 }
 
 function releaseGone(s:Store,row:Row):void {
-  const orphans = row.cgroup && !earlierBoot(row.process_start) ? leftInScope(row.cgroup) : [];
+  // T6686: without a scope the job left word of its launch, which stays: what it started may still run. With no such word nothing was launched.
+  const orphans = earlierBoot(row.process_start) ? null : row.cgroup ? JSON.stringify(leftInScope(row.cgroup)) : row.orphans;
   s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
-    'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
+    'its sassato job run process is gone', orphans === '[]' ? null : orphans, now(), row.id);
   // Admission is machine-wide. Store.event would route this to the admitting
   // workspace. Use only the original job's identity and mark it as bookkeeping.
   s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
@@ -121,7 +122,7 @@ function releaseGone(s:Store,row:Row):void {
  * Recheck under the lock in case admission or completion got there first. */
 export function releaseLostRunners(s:Store):void {
   const role=s.requireActor();
-  const candidates=()=>s.all("SELECT id,pid,process_start,runner_ns,cgroup FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')",s.ws,role);
+  const candidates=()=>s.all("SELECT id,pid,process_start,runner_ns,cgroup,orphans FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')",s.ws,role);
   if(!candidates().some(runnerGone))return;
   s.tx(()=>{
     for(const row of candidates())if(runnerGone(row))releaseGone(s,row);
@@ -185,6 +186,8 @@ function cgroupEmpty(cgroup: string): boolean {
  * one, holds nothing; the list stays in the event. Anything unclear leaves the job as it was.
  */
 const recordedOrphans = "orphans IS NOT NULL AND orphans!='[]'";
+/** Of a job that has ended: one that runs without a scope carries such a record from its launch on (T6686). */
+const leftOrphans = `status NOT IN ('waiting','running') AND ${recordedOrphans}`;
 const countedJobs = `(status IN ('waiting','running') OR (${recordedOrphans}))`;
 
 export function settleOrphans(s: Store, { watcher = false }: { watcher?: boolean } = {}): { settled: string[]; kept: Row[] } {
@@ -280,7 +283,7 @@ export function admit(s: Store, jobId: number, m: Machine): Decision {
   const order = waiting.map(row => ({ row, turns: turns(row) })).sort((a, b) => a.turns - b.turns || a.row.id - b.row.id);
   const first = order[0]?.row;
   if (first && first.id !== jobId) return { start: false, reason: `J${first.id} (${first.kind}, ${first.role}) goes first` };
-  const leftover = s.get(`SELECT id FROM jobs WHERE ${recordedOrphans} ORDER BY id LIMIT 1`);
+  const leftover = s.get(`SELECT id FROM jobs WHERE ${leftOrphans} ORDER BY id LIMIT 1`);
   if (leftover) return { start: false, reason: `J${leftover.id} has leftover processes; wait for verified cleanup` };
   const running = s.all("SELECT * FROM jobs WHERE status='running'");
   const growth = growthOf(running);
@@ -514,16 +517,25 @@ export async function runStartedJob(s: Store, id: number, options: RunOptions, c
   const unit = `sassato-job-${id}-${process.pid}.scope`;
   const cgroup = canScope() ? `${CGROUPS}${systemdUnits.cgroup(unit)}` : null;
   const role = claimedRole ?? s.requireActor();
-  // Publish the exact scope before launching, so admission can still see it if the sampler dies.
-  if (cgroup) await retryBusy(() => withoutBusyWait(s.db, () => s.tx(() => {
+  // Publish the exact scope before launching, so admission can still see it if the sampler dies. Without one, publish that what
+  // the job starts cannot all be followed: only a restart proves it gone, unless this runner sees the job to its end.
+  const untracked: Orphan[] = cgroup ? [] : [{ pid: 0, command: 'processes of a job without a scope, which cannot all be followed', ns: namespaces(), unlisted: true }];
+  const publish = (orphans: Orphan[]) => s.run("UPDATE jobs SET cgroup=?,orphans=? WHERE id=? AND status='running'", cgroup, orphans.length ? JSON.stringify(orphans) : null, id).changes;
+  await retryBusy(() => withoutBusyWait(s.db, () => s.tx(() => {
     assertWorkAllowed(s, role);
-    const reserved = s.run("UPDATE jobs SET cgroup=? WHERE id=? AND status='running'", cgroup, id);
-    check(reserved.changes === 1, `J${id} lost its booking before starting the scope`, 4);
+    check(publish(untracked) === 1, `J${id} lost its booking before its start`, 4);
   })));
-  assertWorkAllowed(s, role);
-  const child: ChildProcess = cgroup
-    ? spawn('systemd-run', ['--user', '--scope', '-q', '--slice=app.slice', `--unit=${unit}`, '--', ...options.command], { stdio: 'inherit' })
-    : spawn(options.command[0], options.command.slice(1), { stdio: 'inherit', detached: true });
+  let child: ChildProcess;
+  try {
+    assertWorkAllowed(s, role);
+    child = cgroup
+      ? spawn('systemd-run', ['--user', '--scope', '-q', '--slice=app.slice', `--unit=${unit}`, '--', ...options.command], { stdio: 'inherit' })
+      : spawn(options.command[0], options.command.slice(1), { stdio: 'inherit', detached: true });
+  } catch (error) {
+    // Nothing was launched, so nothing may be left.
+    if (!cgroup) await retryBusy(() => withoutBusyWait(s.db, () => publish([])));
+    throw error;
+  }
   const exited = new Promise<number>(done => {
     child.once('error', error => { report(`J${id} could not start ${options.command[0]}: ${error.message}`); done(127); });
     child.once('exit', (code, signal) => done(code ?? 128 + (signal ? constants.signals[signal] : 0)));
@@ -537,6 +549,8 @@ export async function runStartedJob(s: Store, id: number, options: RunOptions, c
       return "the job's first process only (the scope refused it)";
     } catch (error) { return `nobody (${error instanceof Error ? error.message : String(error)})`; }
   };
+  // Its first process by name, for whoever looks for what is left. The word above holds without it.
+  if (!cgroup && child.pid) try { const first = listed(child.pid); withoutBusyWait(s.db, () => publish([...untracked, first])); } catch { /* best effort */ }
   const caller = callersOf(process.pid).join(' < ') || '?';
   let signalReason: string | undefined, measuring = true;
   const forward = (signal: NodeJS.Signals) => () => {
@@ -642,9 +656,9 @@ const shown = (row: Row) => ({
 /** Jobs that are still busy on this machine, and the room left for the next one. */
 export function listJobs(s: Store): Row {
   const m = machine();
-  const open = s.all(`SELECT *, (${recordedOrphans}) AS has_orphans FROM jobs WHERE ${countedJobs} ORDER BY status DESC,id`)
-    .filter(row => row.status !== 'running' || row.has_orphans || !runnerGone(row) ||
-      (!earlierBoot(row.process_start) && (!row.cgroup || !cgroupEmpty(row.cgroup))));
+  const open = s.all(`SELECT *, (${leftOrphans}) AS has_orphans FROM jobs WHERE ${countedJobs} ORDER BY status DESC,id`)
+    .filter(row => row.status !== 'running' || !runnerGone(row) ||
+      (!earlierBoot(row.process_start) && (row.cgroup ? !cgroupEmpty(row.cgroup) : !!row.orphans)));
   const growth = growthOf(open.filter(r => r.status === 'running'));
   const jobs = open.map(row => ({ ...shown(row), ...(row.has_orphans ? { leftover_processes: true } : {}) }));
   const at = Date.now();

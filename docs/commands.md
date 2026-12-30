@@ -1296,7 +1296,10 @@ A job that has already started remains registered as busy and retains the existi
   its parent then (pid and program name, never arguments), since the sender itself cannot be read; the
   signal is passed on before the report, which never delays it. A sampler fault or a failure of a job run through the gate
   stops the scope or process group. Processes left after a normal end are named. Bookings with
-  leftover processes hold admission until cleanup is verified. A job whose `job run` process
+  leftover processes hold admission until cleanup is verified. A job without a scope records before
+  its launch that what it starts cannot all be followed (`pid` 0, `unlisted`, and its first process).
+  Its own runner clears that when it sees the job to its end. If the runner is lost, the released job
+  keeps it, and holds admission and its checkout until a restart of the machine (T6686). A job whose `job run` process
   is gone is released by its role's active wake loop (checked every five seconds) or
   the next job admission check. Both checks use the PID and cgroup namespaces recorded when
   the job queued. A missing or reused PID proves the runner is gone only in those same namespaces.

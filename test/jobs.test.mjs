@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { admit, enqueue, needOf, releaseLostRunners, releaseStale, listJobs, jobStats, maintenancePolicy, parentOfStat, REFUSED, settleOrphans, namespaces } from '../dist/jobs.js';
+import { admit, enqueue, needOf, releaseLostRunners, releaseStale, listJobs, jobStats, maintenancePolicy, parentOfStat, REFUSED, runJob, settleOrphans, namespaces } from '../dist/jobs.js';
 import { processIdentity } from '../dist/coordination.js';
 
 test('maintenance uses current policies across workspaces, ignores obsolete corrupt rows and rejects malformed current locks',t=>{
@@ -596,6 +596,51 @@ test('T3767 --no-wait returns the admitted number before the command finishes, w
   assert.equal(before.status,'running');
   assert.equal(r.stdout.trim(),'J'+before.id);
   assert.equal(s.get('SELECT exit_code FROM jobs').exit_code,7);
+});
+
+test('a job without a scope whose runner is lost holds the machine until a restart proves its processes gone (T6686)',{skip:process.platform!=='linux',timeout:30_000},async t=>{
+  const f=fixture(t),s=f.store('a'),env={...f.env,SASSATO_JOB_SCOPE:'0'},pids=f.db+'.pids';
+  // One process stays in the job's group, one leaves it for a session of its own: no look at the group or the tree finds that one.
+  const runner=spawn(process.execPath,[bin,'--db',f.db,'--workspace','team','--as','a','job','run','--kind','other','--','bash','-c',
+    'setsid sleep 60 & echo $! >>"$0"; echo $$ >>"$0"; exec sleep 60',pids],{env,stdio:'ignore'});
+  const started=()=>existsSync(pids)?readFileSync(pids,'utf8').trim().split('\n').map(Number):[];
+  const end=pid=>{try{process.kill(pid,'SIGKILL');}catch{/* gone */}};
+  t.after(()=>started().forEach(end));
+  const row=()=>s.get('SELECT * FROM jobs ORDER BY id LIMIT 1'),left=()=>JSON.parse(row().orphans);
+  for(let i=0;i<200&&!(started().length===2&&row()?.orphans&&left().length===2);i++)await new Promise(done=>setTimeout(done,50));
+  const [away,first]=started();
+  assert.deepEqual(left().map(o=>[o.pid,!!o.unlisted]),[[0,true],[first,false]]);
+  // While its runner lives it is a running job like any other, and another may start beside it.
+  assert.deepEqual(listJobs(s).jobs.map(j=>[j.status,j.leftover_processes]),[['running',undefined]]);
+  const next=enqueue(s,'other',['true'],f.m(16_000));assert.equal(admit(s,next,f.m(16_000)).start,true);
+  runner.kill('SIGKILL');await new Promise(done=>runner.once('exit',done));
+  assert.ok(processIdentity(away)&&processIdentity(first),'the job outlived its runner');
+  const held=what=>{releaseStale(s);assert.equal(row().status,'released',what);assert.deepEqual(admit(s,next,f.m(16_000)),{start:false,reason:'J1 has leftover processes; wait for verified cleanup'},what);assert.equal(listJobs(s).jobs.find(j=>j.id==='J1')?.leftover_processes,true,what);};
+  held('both live');
+  end(first);for(let i=0;i<100&&processIdentity(first);i++)await new Promise(done=>setTimeout(done,20));
+  held('its first process is gone, the other lives');
+  const pid=JSON.stringify([left()[0],{...left()[1],pid:process.pid}]);set(s,1,{orphans:pid});held('the first process\'s number is another\'s now');
+  end(away);held('all are gone, which nothing here proves');
+  const earlier='00000000-0000-0000-0000-000000000000:1';set(s,1,{process_start:earlier,orphans:JSON.stringify(left().map(o=>o.start?{...o,start:earlier}:o))});
+  assert.deepEqual(settleOrphans(s).settled,['J1'],'a restart of the machine does');
+  assert.equal(admit(s,next,f.m(16_000)).start,true);
+});
+
+test('a job without a scope that never launched, or that its runner saw to its end, leaves nothing behind (T6686)',{skip:process.platform!=='linux'},async t=>{
+  const f=fixture(t),s=f.store('a'),dead=spawnSync('true').pid;
+  const boot=processIdentity(process.pid).split(':')[0],lost=enqueue(s,'other',['true'],f.m(16_000));
+  set(s,lost,{status:'running',pid:dead,process_start:`${boot}:1`});
+  assert.deepEqual(listJobs(s).jobs,[],'the runner was lost before the launch');
+  assert.equal(releaseStale(s).length,1);assert.equal(s.get('SELECT orphans FROM jobs WHERE id=?',lost).orphans,null);
+  f.env.SASSATO_JOB_SCOPE='0';
+  assert.equal(f.cli('a',['job','run','--kind','other','--','true']).status,0);
+  assert.equal(f.cli('a',['job','run','--kind','other','--','no-such-program-here']).status,127);
+  const before=Object.fromEntries(['SASSATO_JOB_SCOPE','SASSATO_JOB_MEMINFO','SASSATO_JOB_RESERVE_MB'].map(k=>[k,process.env[k]]));
+  t.after(()=>{for(const [k,v] of Object.entries(before))if(v===undefined)delete process.env[k];else process.env[k]=v;});
+  for(const k of Object.keys(before))if(f.env[k]!==undefined)process.env[k]=f.env[k];
+  // Refused by Node before any process is made; this runner lives on, so its word must not stay.
+  await assert.rejects(runJob(s,{kind:'other',command:['true','a\0b'],wait:false,estimate:{},log(){}}),/null bytes/);
+  assert.deepEqual(s.all('SELECT status,orphans FROM jobs ORDER BY id').map(r=>[r.status,r.orphans]),[['released',null],['done',null],['done',null],['running',null]]);
 });
 
 test('T3767 a killed detached runner wakes only its original workspace and role once on release', async t => {
