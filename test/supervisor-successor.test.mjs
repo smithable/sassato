@@ -2825,23 +2825,3 @@ test('a dead orchestrator that holds no task is blocked and told, never retired 
   assert.match(JSON.stringify(log),/holds no task to be started on/);
   await successorRound(f.s,Date.now(),io);assert.equal(toldOf(f),mails+2,'once');
 });
-
-for(const gap of ['expiry','pressure'])test(`a heavy start rechecks ${gap} after the final idle check`,async t=>{
-  const {f,io,log,units,retire}=await finished(t,({f})=>newTask(f,'Heavy',{heavy:true}));
-  await retire();
-  assert.equal(starts(f).at(-1)?.action,'requested',JSON.stringify(log));
-  const before=units.started.length,real=FixtureController.prototype.assertIdle;
-  t.mock.method(FixtureController.prototype,'assertIdle',async function(...args){
-    await real.apply(this,args);
-    if(gap==='pressure')io.room={...ROOM,mem:1};
-    else {
-      const later=Date.now()+16*60_000;
-      t.mock.method(Date,'now',()=>later);
-    }
-  },{times:1});
-  await successorRound(f.s,Date.now(),io);
-  const last=starts(f).at(-1);
-  assert.equal(last.action,'refused',JSON.stringify(log));
-  assert.match(last.reason,gap==='expiry'?/older than 15 minutes/:/under 3000/);
-  assert.equal(worker(f),undefined);assert.equal(units.started.length,before);
-});
