@@ -1,6 +1,7 @@
 // The sidecar of a supervised Codex generation (supervised-watch.ts) is its only watcher. Every way it ends by itself is
 // recorded or ends the window with it, except a SIGKILL (T2484): the observation round reads the window's own children and
-// tells HA when the sidecar is gone. It signals and ends nothing.
+// tells HA when the sidecar is gone. It signals and ends nothing. A watch that ended on a STOP is not started again when the
+// STOP is lifted, so such a generation is told too; while the STOP holds, the round does nothing.
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { Row, Store } from './storage.js';
@@ -37,30 +38,21 @@ function running(s: Store, role: string): Row | undefined {
   return w.pid && w.process_start && processIdentity(w.pid as number) === w.process_start ? w : undefined;
 }
 
-/** A watch that closed its own enrollment (a STOP, a handover, a person) ended cleanly, and only for its own generation. */
-function closedCleanly(s: Store, role: string, w: Row): boolean {
-  const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
-  if (last?.action !== 'closed') return false;
-  const opened = s.get('SELECT detail FROM events_all WHERE workspace_id=? AND id=?', s.ws, JSON.parse(last.detail).epoch);
-  const target = opened ? JSON.parse(opened.detail).target : undefined;
-  return target?.worker_id === w.id && target?.generation === w.generation;
-}
-
 /** The read, outside any transaction: it walks the process table. Nothing for a role it does not concern. */
 export function lookSidecar(s: Store, role: string, watcher: (leader: number) => Watcher = watcherOf): SidecarLook | undefined {
   const w = running(s, role);
-  if (!w || closedCleanly(s, role, w)) return undefined;
+  if (!w) return undefined;
   return { worker_id: w.id as string, generation: w.generation as number, pid: w.pid as number, watcher: watcher(w.pid as number) };
 }
 
 /**
- * Inside the round's write: the record, the window and the enrollment are read again. A gone sidecar is told only when two
+ * Inside the round's write: the record and the window are read again. A gone sidecar is told only when two
  * rounds in a row found it gone (the first moments of a generation have none yet), once per generation.
  */
 export function actSidecar(s: Store, role: string, seen: SidecarLook, quiet: boolean): string | undefined {
   if (seen.watcher === 'unknown') return 'the processes could not be read';
   const w = running(s, role);
-  if (!w || w.id !== seen.worker_id || w.generation !== seen.generation || closedCleanly(s, role, w)) return undefined;
+  if (!w || w.id !== seen.worker_id || w.generation !== seen.generation) return undefined;
   const own = "workspace_id=? AND entity='supervisor' AND entity_id=? AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=?";
   const of = [s.ws, role, seen.worker_id, seen.generation] as const, detail = { worker_id: seen.worker_id, generation: seen.generation };
   const before = s.get(`SELECT action FROM events WHERE ${own} AND action IN ('sidecar-missing','sidecar-seen') ORDER BY id DESC LIMIT 1`, ...of)?.action;

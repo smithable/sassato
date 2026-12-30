@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { inbox, processIdentity, setRole } from '../dist/coordination.js';
-import { requestStop } from '../dist/control.js';
+import { requestStop, resumeWork } from '../dist/control.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
 import { watcherOf } from '../dist/supervisor-sidecar.js';
@@ -51,10 +51,8 @@ async function fixture(t, over = {}) {
     return entries.find((e) => e.event === 'sidecar')?.outcome;
   };
   const mail = () => as('hassist', () => inbox(s, { peek: true })).filter((m) => m.body.includes('sidecar of Codex generation'));
-  const enroll = (generation) => as('c', () => s.event('wake-enrollment', 'b', 'opened', { target: { worker_id: w.id, generation } }));
-  const close = (epoch) => as('c', () => s.event('wake-enrollment', 'b', 'closed', { epoch }));
   const marks = () => s.all("SELECT action FROM events WHERE entity='supervisor' AND action LIKE 'sidecar-%' ORDER BY id").map((e) => e.action);
-  return { s, win, round, mail, enroll, close, marks, as };
+  return { s, win, round, mail, marks };
 }
 
 test('a zombie sidecar is missing, a live one present, an unreadable table unknown (T2484)', linux, async (t) => {
@@ -69,7 +67,6 @@ test('a zombie sidecar is missing, a live one present, an unreadable table unkno
 
 test('a killed sidecar is told to HA on the second round, once per generation, and nothing is ended (T2484)', linux, async (t) => {
   const f = await fixture(t);
-  f.enroll(1);
   assert.equal(f.round(), undefined, 'a live sidecar says nothing');
   await f.win.kill();
   assert.equal(f.round(), 'held one round');
@@ -83,18 +80,6 @@ test('a killed sidecar is told to HA on the second round, once per generation, a
   // The next generation of the same record is its own case.
   f.s.run("UPDATE managed_workers SET generation=2 WHERE role='b'");
   assert.equal(f.round(), 'held one round');
-  assert.match(f.round(), /^told hassist/);
-});
-
-test('a watch that closed its own enrollment is clean, an older generation\'s close is not (T2484)', linux, async (t) => {
-  const f = await fixture(t);
-  await f.win.kill();
-  f.close(f.enroll(1));
-  assert.equal(f.round(), undefined);
-  assert.equal(f.round(), undefined);
-  assert.deepEqual(f.marks(), []);
-  f.s.run("UPDATE managed_workers SET generation=2 WHERE role='b'");
-  assert.equal(f.round(), 'held one round', 'no enrollment of its own yet');
   assert.match(f.round(), /^told hassist/);
 });
 
@@ -119,6 +104,13 @@ test('an unreadable read writes and tells nothing (T2484)', linux, async (t) => 
   assert.equal(f.mail().length, 0);
 });
 
+test('a read that throws leaves the role its ordinary round (T2484)', linux, async (t) => {
+  const f = await fixture(t);
+  assert.equal(f.round({ watcher: () => { throw new Error('boom'); } }), 'could not be read');
+  assert.ok(f.s.get("SELECT 1 FROM events WHERE entity='supervisor' AND entity_id='b' AND action IN ('decision','stand-down')"), 'the decision is still recorded');
+  assert.deepEqual(f.marks(), []);
+});
+
 test('a STOP writes and tells nothing (T2484)', linux, async (t) => {
   const f = await fixture(t);
   await f.win.kill();
@@ -127,6 +119,9 @@ test('a STOP writes and tells nothing (T2484)', linux, async (t) => {
   assert.equal(f.round(), undefined);
   assert.equal(f.round(), undefined);
   assert.equal(f.mail().length, 0);
+  // The watch that ended on the STOP does not come back when it is lifted.
+  resumeWork(f.s, ['b']);
+  assert.match(f.round(), /^told hassist/);
 });
 
 for (const [name, over] of [['a Claude worker', { provider: 'claude' }], ['another kind of generation', { kind: 'attended' }],
