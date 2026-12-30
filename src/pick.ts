@@ -10,7 +10,7 @@ import { classesFor, roleClasses, roleRuns, newWorkerKinds, placementCheck, type
 import { isFableScope, isModelTier, isUiSpecialistWork, MODEL_TIERS } from './model-needs.js';
 import { mustOf } from './task-levels.js';
 import { settingRefusal, wouldDecide } from './workers.js';
-import { delayText, type TaskDelay } from './task-readiness.js';
+import { DEPENDENCIES_DONE_SQL, delayText, type TaskDelay } from './task-readiness.js';
 import { now } from './errors.js';
 import type { Recommendation } from './model-recommendation.js';
 import type { PlacementAdvice } from './placement-advice.js';
@@ -164,14 +164,14 @@ export function readyRows(s: Store): { rows: Row[]; barred: string[]; deferred: 
     AND (t.owner IS NULL OR t.owner NOT IN (${out})) AND (t.for_role IS NULL OR t.for_role NOT IN (${out})) AND (t.owner IS NULL OR t.for_role IS NULL OR t.owner=t.for_role)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
-    AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
+    AND ${DEPENDENCIES_DONE_SQL}
     ORDER BY t.priority DESC,t.id`, s.ws, ...barred, ...barred);
   const at = now(), ready: Row[] = [], deferred: Row[] = [];
   for (const row of rows) (row.not_before && row.not_before > at ? deferred : ready).push(row);
   return { rows: orderReady(s, ready, at), barred, deferred };
 }
 
-function placedFor(s: Store, row: Row, role: string | undefined, starting = false): Finding[] | undefined {
+export function placedFor(s: Store, row: Row, role: string | undefined, starting = false): Finding[] | undefined {
   const refused = (f: Finding[]) => f.some(x => x.level === 'refuse');
   const kind = row.for_kind && !row.owner ? String(row.for_kind) : undefined;
   if (role) { if (kind && kindRefusal(s, row, role)) return undefined; const f = placementCheck(s, { act: 'take', role, task: row, starting }); return refused(f) ? undefined : f; }

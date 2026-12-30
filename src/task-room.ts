@@ -2,7 +2,9 @@
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { inLook, once } from './look.js';
-import { readyRows } from './pick.js';
+import { activeStop } from './control.js';
+import { DEPENDENCIES_DONE_SQL } from './task-readiness.js';
+import { placedFor, readyRows } from './pick.js';
 import { startsAsked } from './supervisor-placement.js';
 import { onOffer } from './supervisor-workers.js';
 import type { Row, Store } from './storage.js';
@@ -75,18 +77,21 @@ function managedOwners(s: Store) {
     .map(w => [w.role, !!w.busy])));
 }
 
+const stopped = (s: Store, role: string) => once(s, ['stop', role], () => activeStop(s, [role]));
+
 // The oldest outstanding request goes first even if two estimates were raised after assignment.
 // A refusal frees its reservation. An accepted start keeps it until the worker releases the work.
 function reservedHeavy(s: Store): number | undefined {
   return once(s, ['reserved-heavy'], () => {
     const now = Date.now();
-    const active = s.get(`SELECT id FROM tasks WHERE workspace_id=? AND kind='work' AND status='doing'
+    const active = s.get(`SELECT id FROM tasks t WHERE workspace_id=? AND kind='work' AND status='doing'
+      AND ${DEPENDENCIES_DONE_SQL}
       AND lease_until>? AND (heavy=1 OR expected_machine_demand='heavy') ORDER BY id LIMIT 1`, s.ws, new Date(now).toISOString());
     if (active) return active.id;
     // Open is not enough: a delayed task or one waiting on a prerequisite cannot reserve ahead of it.
     const rows = readyRows(s).rows.filter(heavyTask);
     const busy = managedOwners(s);
-    const assigned = rows.find(row => busy.get(row.owner) === false);
+    const assigned = rows.find(row => busy.get(row.owner) === false && !stopped(s, row.owner) && placedFor(s, row, row.owner));
     if (assigned) return assigned.id;
     const pending = startsAsked(s).find(start => !start.read && rows.some(row => start.task === `T${row.id}`));
     if (pending) return Number(pending.task.slice(1));
@@ -101,6 +106,7 @@ export function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven
     if (heavyGiven) return 'a heavy task was given already this round';
     if (high) return 'it is heavy and the load is high';
     if (once(s, ['heavy-running'], () => !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"))) return 'it is heavy and a heavy job runs';
+    if (row.owner && stopped(s, row.owner)) return `a STOP is active for ${row.owner}`;
     if (row.owner && managedOwners(s).get(row.owner)) return `${row.owner} still has work in hand`;
     const held = reservedHeavy(s);
     if (held !== undefined && held !== row.id) return `T${held} already holds the heavy place`;

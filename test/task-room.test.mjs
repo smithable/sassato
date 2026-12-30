@@ -8,7 +8,8 @@ import { pick, renderPick } from '../dist/pick.js';
 import { openStart } from '../dist/supervisor-start.js';
 import { waitsForRoom } from '../dist/supervisor-workers.js';
 import { finishBySetting } from '../dist/workers.js';
-import { addDependency } from '../dist/tasks.js';
+import { requestStop } from '../dist/control.js';
+import { addDependency, takeTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { startNext, returnPicked } from '../dist/supervisor-next.js';
 
@@ -139,6 +140,31 @@ test('open heavy work cannot hold its own prerequisite or reserve while delayed 
     assert.deepEqual(tasks(f), [wait === 'idle' ? held : free], wait);
     assert.deepEqual([...f.round()], wait === 'idle' ? [] : [free + ' opus-2 ' + NEW], wait);
   }
+});
+
+test('a stopped or ineligible owner cannot reserve ahead of other heavy work', t => {
+  for (const owner of ['opus-1', 'sonnet-opus-1']) {
+    const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+    const stopped = owner === 'opus-1';
+    f.live(owner, stopped ? { model: NEW } : { model: 'claude-sonnet-5-6', advisor: NEW });
+    f.task('Owned', { ...planned(10, 'heavy'), owner });
+    const free = f.task('Ready', planned(20, 'heavy'));
+    if (stopped) requestStop(f.s, [owner]);
+    assert.deepEqual(tasks(f), [free], owner);
+    assert.deepEqual([...f.round()], [free + (stopped ? ' opus-2 ' : ' opus-1 ') + NEW], owner);
+  }
+});
+
+test('a live heavy lease releases the place when it needs another heavy task first', t => {
+  const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+  const held = f.task('In hand', { heavy: true });
+  f.as('opus-1', () => takeTask(f.s, held));
+  const free = f.task('Prerequisite', planned(20, 'heavy'));
+  assert.deepEqual(tasks(f), []);
+  f.as('opus-1', () => addDependency(f.s, held, free));
+  f.live('opus-1', { model: NEW });
+  assert.deepEqual(tasks(f), [free]);
+  assert.deepEqual([...f.round()], [free + ' opus-2 ' + NEW]);
 });
 
 test('direct work at retirement preserves the legacy restart even when load would stop a pick', t => {

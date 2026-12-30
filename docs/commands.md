@@ -1369,8 +1369,8 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
   every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
 - Heavy: either `--heavy` or an estimated demand of `heavy` counts. At most one per round, none while a heavy
   job runs. Outstanding starts, offers and ready assignments to idle workers hold the heavy place across rounds.
-  Work waiting for a dependency, a date or a busy owner does not reserve it. Active heavy work holds it through
-  its lease. The legacy restart for work already directed to a retiring role keeps its original start checks. The job booking checks still apply. A request to review the work stays light.
+  An assignment to a busy, stopped or ineligible owner does not reserve it. Work delayed until a date or waiting
+  for a prerequisite does not reserve it either, even if the prerequisite was added during a heavy lease. The legacy restart for work already directed to a retiring role keeps its original start checks. The job booking checks still apply. A request to review the work stays light.
 - Room: when available memory is under 3000 MB, one line says nothing is picked and why. When the one-minute
   load is at or above the core count, only a task whose category is research, review, design or docs and that is
   not heavy and has no normal demand estimate is given (T3220, T6238). A light estimate alone never qualifies another category. A first line says the load limited the pick, and each line's why says so; with none
