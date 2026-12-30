@@ -1072,7 +1072,7 @@ test('a launch refused before its start leaves the open build task at its versio
   assert.equal(start().status, 4);
   profile.toolPolicy.cli.bundleDigest = bundleDigest;
   requestStop(f.s, ['gemini-worker']);
-  assert.match(start().stderr, /STOP or an install hold/);
+  assert.match(start().stderr, /Stop requested for gemini-worker/);
   assert.equal(f.s.task(task).version, taskVersion);
   assert.equal(f.s.task(task).status, 'open');
   assert.deepEqual([...events('gemini-worker-claimed'), ...events('consumed')], []);
