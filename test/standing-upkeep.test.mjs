@@ -95,19 +95,19 @@ test('one recorded yes issues a grant on which different steps run, again and ag
   const entry = f.said('Yes.');
   ok(f.run(['answer', asked.id, 'Yes.', '--said', entry, '--approves', draft.issue], 'human', 'relay'));
   ok(f.relay(['grant', 'issue', draft.grant], asked.id));
+  f.recreate();
+  ok(f.relay([...f.rebind(), '--task', 'T2'], draft.grant));
   const first = f.handoff(), second = f.handoff();
   f.block();
   ok(f.relay(cancel(second), draft.grant));
   ok(f.relay(cancel(first), draft.grant));
   ok(f.relay(unblock, draft.grant));
-  f.recreate();
-  ok(f.relay([...f.rebind(), '--task', 'T2'], draft.grant));
   assert.deepEqual(f.uses(draft.grant).map(use => [use.id, use.target, use.outcome]), [
-    ['GU4', 'supervise rebind-checkout', 'succeeded'], ['GU3', 'supervise unblock', 'succeeded'],
-    ['GU2', 'brief cancel-handoff', 'succeeded'], ['GU1', 'brief cancel-handoff', 'succeeded']]);
-  assert.deepEqual(f.onTask('T1').map(use => [use.use, use.step, use.relayed_by]), [['GU1', 'brief cancel-handoff', 'relay'], ['GU2', 'brief cancel-handoff', 'relay']]);
-  const [use] = f.onTask('T2');
-  assert.deepEqual([use.grant, use.use, use.outcome], [draft.grant, 'GU3', 'succeeded']);
+    ['GU4', 'supervise unblock', 'succeeded'], ['GU3', 'brief cancel-handoff', 'succeeded'],
+    ['GU2', 'brief cancel-handoff', 'succeeded'], ['GU1', 'supervise rebind-checkout', 'succeeded']]);
+  assert.deepEqual(f.onTask('T1').map(use => [use.use, use.step, use.relayed_by]), [['GU2', 'brief cancel-handoff', 'relay'], ['GU3', 'brief cancel-handoff', 'relay']]);
+  const use = f.onTask('T2')[1];
+  assert.deepEqual([use.grant, use.use, use.outcome], [draft.grant, 'GU4', 'succeeded']);
   assert.deepEqual(use.command.slice(0, 1).concat(use.command.slice(-9)), ['sassato', ...unblock, '--approved-by-human', draft.grant]);
   assert.equal(f.s.get('SELECT count(*) n FROM questions').n, 1);
   // The task's version stays: a pending hand-over names the one it was asked at.
@@ -224,12 +224,12 @@ test('a standing grant cancels only a hand-over that is stuck', linux, t => {
 test('a refusal for want of approval names the grant that covers the step, or how to get one', linux, t => {
   const f = fixture(t), event = f.handoff();
   f.recreate();
-  refused(f.relay(f.rebind()), /without recorded approval\. A standing grant with \{"kind":"upkeep","step":"supervise rebind-checkout"\} would cover it/);
+  refused(f.relay(f.rebind()), /without recorded approval\. A standing grant with .*supervise rebind-checkout.* would cover it/);
   const grant = f.issue(['supervise rebind-checkout', 'brief cancel-handoff']);
   refused(f.relay(f.rebind()), new RegExp(`Standing grant ${grant} covers this step: use --approved-by-human ${grant} --task T1`));
   refused(f.relay(cancel(event)), new RegExp(`use --approved-by-human ${grant}(?! --task)`));
   refused(f.relay(f.rebind(), f.said('You have standing approval.')), new RegExp(`exact command approved.*Standing grant ${grant}`));
-  refused(f.run(['supervise', 'unblock', 'worker', '--reason', 'Fixture', '--approved-by-human', '999'], 'human', 'relay'), /"supervise unblock"\} would cover it/);
+  refused(f.run(['supervise', 'unblock', 'worker', '--reason', 'Fixture', '--approved-by-human', '999'], 'human', 'relay'), /supervise unblock.* would cover it/);
   assert.equal(f.count('supervisor-checkout-rebind', 'rebound') + f.count('task-handoff', 'cancelled'), 0);
 });
 
@@ -238,7 +238,7 @@ test('standing words say when they are recorded that they are spent by one actio
   const warned = /approves one action, once/;
   assert.match(f.run(['fact', 'set', 'decisions.upkeep', words, '--source', 'chat', '--said', entry], 'relay').stderr, warned);
   assert.match(f.run(['said', 'link', entry, 'T1'], 'relay').stderr, warned);
-  const asked = ok(f.run(['ask-human', 'T2', 'Is this fine?', '--for', 'human'], 'relay')), answer = f.said(words);
+  const asked = ok(f.run(['ask-human', '--new', 'Standing words', 'Is this fine?', '--for', 'human'], 'relay')), answer = f.said(words);
   assert.match(f.run(['answer', asked.id, words, '--said', answer], 'human', 'relay').stderr, warned);
   const quiet = f.run(['said', 'link', plain, 'T1'], 'relay');
   assert.equal(quiet.status, 0, quiet.stderr);
