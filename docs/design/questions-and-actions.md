@@ -4,6 +4,8 @@ Proposal only. Keep the local view read-only. Start by showing the same ordered
 queue on Questions that the person gets from `sassato humans --for HUMAN`.
 Answering belongs on the [server](../server.md). Enabling it is a separate decision.
 
+Later: [Answering on the page with one database](answers-on-one-computer.md) proposes how to answer without moving to a server.
+
 ## What already works
 
 At 1e1f32e, [Now](../../web/README.md) shows questions and human tasks.
