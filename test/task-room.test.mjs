@@ -7,6 +7,7 @@ import { moved, NEW, ROOM, SOL } from './fixtures/workers.mjs';
 import { pick, renderPick } from '../dist/pick.js';
 import { openStart } from '../dist/supervisor-start.js';
 import { waitsForRoom } from '../dist/supervisor-workers.js';
+import { finishBySetting } from '../dist/workers.js';
 import { returnPicked } from '../dist/supervisor-next.js';
 
 const planned = (minutes, demand = 'light') => ({ category: 'docs', size: 'medium', expectedActiveMinutes: minutes, expectedMachineDemand: demand });
@@ -89,6 +90,10 @@ test('simultaneous supervisor picks reserve once, release on refusal, and rechec
   threads.forEach(w => w.postMessage('start'));
   assert.deepEqual((await Promise.all(answers)).flat(2), [one]);
   assert.equal(f.round().length, 0);
+  const next = pick(f.s, ROOM);
+  assert.deepEqual(next.picked, []);
+  assert.match(renderPick(next), /a start is already requested/);
+  assert.match(renderPick(next), /already holds the heavy place/);
   assert.match(f.says()[two], /already holds the heavy place/);
   const asked = openStart(f.s, 'sol-1');
   assert.equal(waitsForRoom(f.s, asked, ROOM), undefined);
@@ -100,4 +105,19 @@ test('simultaneous supervisor picks reserve once, release on refusal, and rechec
   }));
   f.s.run("UPDATE tasks SET status='blocked' WHERE id=?", number(one));
   assert.deepEqual([...f.round()], [two + ' sol-1 ' + SOL]);
+});
+
+test('an outstanding same-files offer holds the heavy place until acknowledged', t => {
+  const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+  f.done('opus-1', 'studio');
+  f.live('opus-1', { model: NEW });
+  const near = f.task('Offer', { area: 'studio', ...planned(20, 'heavy') });
+  const other = f.task('Other', planned(10, 'heavy'));
+  const worker = f.s.get("SELECT * FROM managed_workers WHERE role='opus-1'");
+  const offer = f.as('lead', () => f.s.tx(() => finishBySetting(f.s, worker, { room: ROOM })));
+  assert.equal(offer.setting, 'offer ' + near);
+  assert.equal(f.round().length, 0);
+  assert.match(f.says()[other], /holds the heavy place/);
+  f.s.run("UPDATE receipts SET state='done' WHERE recipient='opus-1'");
+  assert.deepEqual([...f.round()], [other + ' opus-2 ' + NEW]);
 });

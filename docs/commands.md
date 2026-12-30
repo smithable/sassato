@@ -1368,7 +1368,7 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
 - Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable, hassist or the configured orchestrator are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
   every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
 - Heavy: either `--heavy` or an estimated demand of `heavy` counts. At most one per round, none while a heavy
-  job runs. An outstanding start also holds the heavy place across rounds until refused or taken up. Active heavy
+  job runs. Outstanding starts and offers also hold the heavy place across rounds. Active heavy
   work holds it through its lease. The job booking checks still apply. A request to review the work stays light.
 - Room: when available memory is under 3000 MB, one line says nothing is picked and why. When the one-minute
   load is at or above the core count, only a task whose category is research, review, design or docs and that is

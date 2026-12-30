@@ -2,6 +2,8 @@
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { inLook, once } from './look.js';
+import { startsAsked } from './supervisor-placement.js';
+import { onOffer } from './supervisor-workers.js';
 import type { Row, Store } from './storage.js';
 
 export const PICK_MIN_MB = 3000;
@@ -32,10 +34,10 @@ function recentTimes(s: Store): Map<string, number[]> {
 const AGE_MS = 30 * 60_000;
 function duration(s: Store, row: Row): { minutes: number; why: string } {
   const planned = row.expected_active_minutes;
-  const samples = row.category ? recentTimes(s).get(comparable(row)) : undefined;
-  const median = samples?.length ? [...samples].sort((a, b) => a - b)[Math.floor(samples.length / 2)] : 0;
+  const samples = (row.category && recentTimes(s).get(comparable(row))) || [];
+  const median = samples.length ? [...samples].sort((a, b) => a - b)[Math.floor(samples.length / 2)] : 0;
   const minutes = Math.max(planned, median);
-  return { minutes, why: `estimated ${planned} min${minutes > planned ? `, raised to ${minutes} min by ${samples!.length} comparable completions` : ''}` };
+  return { minutes, why: `estimated ${planned} min${minutes > planned ? `, raised to ${minutes} min by ${samples.length} comparable completion${samples.length === 1 ? '' : 's'}` : ''}` };
 }
 
 /** Priority first. A shorter estimate can pass only other fresh, timed tasks at the same priority.
@@ -69,16 +71,16 @@ export function estimateReason(s: Store, row: Row): string {
 // A refusal frees its reservation. An accepted start keeps it until the worker releases the work.
 function reservedHeavy(s: Store): number | undefined {
   return once(s, ['reserved-heavy'], () => {
-    const held = s.get(`WITH starts AS (
-        SELECT id,json_extract(detail,'$.task') task FROM events WHERE id IN
-        (SELECT max(id) FROM events WHERE workspace_id=? AND entity='supervisor-start' GROUP BY entity_id)
-        AND action='requested' AND json_extract(detail,'$.read') IS NULL)
-      SELECT t.id FROM tasks t LEFT JOIN starts r ON r.task='T'||t.id
+    const now = Date.now();
+    const rows = s.all(`SELECT t.id,t.owner,t.status,t.for_kind,w.role FROM tasks t LEFT JOIN managed_workers w
+      ON w.workspace_id=t.workspace_id AND w.role=t.owner AND w.state IN ('starting','reconciling','running')
       WHERE t.workspace_id=? AND t.kind='work' AND (t.heavy=1 OR t.expected_machine_demand='heavy')
-      AND ((t.status='doing' AND t.lease_until>?) OR (t.status='open' AND (r.id IS NOT NULL OR EXISTS
-        (SELECT 1 FROM managed_workers w WHERE w.workspace_id=t.workspace_id AND w.role=t.owner AND w.state IN ('starting','reconciling','running')))))
-      ORDER BY r.id,t.id LIMIT 1`, s.ws, s.ws, new Date().toISOString());
-    return held?.id;
+      AND (t.status='open' OR (t.status='doing' AND t.lease_until>?)) ORDER BY t.id`, s.ws, new Date(now).toISOString());
+    const active = rows.find(row => row.status === 'doing' || row.role);
+    if (active) return active.id;
+    const pending = startsAsked(s).find(start => !start.read && rows.some(row => start.task === `T${row.id}`));
+    if (pending) return Number(pending.task.slice(1));
+    return rows.find(row => !row.owner && onOffer(s, row, now))?.id;
   });
 }
 

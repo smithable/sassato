@@ -165,7 +165,7 @@ function planAmong(s: Store, row: Row, first: string[], now: number, fresh: (rol
     .filter((c) => c.worker && c.evidence && !queuedFor(s, c.role))
     .sort((a, b) => String(b.evidence!.at).localeCompare(String(a.evidence!.at)) || a.role.localeCompare(b.role))[0];
   if (matched) {
-    const busy = busyWith(s, matched.role), full = busy ? undefined : noRoomNow(s, row, round.room, round.heavyGiven);
+    const busy = busyWith(s, matched.role), full = busy && !heavyTask(row) ? undefined : noRoomNow(s, row, round.room, round.heavyGiven);
     if (full) return { outcome: 'waiting', reason: `${matched.role} has context in ${matched.evidence!.task} but cannot take it up now: ${full}` };
     return { outcome: busy ? 'queued-next' : 'assigned', reason: `context in ${matched.evidence!.task}`, role: matched.role, worker: matched.worker, evidence: matched.evidence };
   }
@@ -298,6 +298,10 @@ function planKind(s: Store, row: Row, now: number, round: Round, start: (role: s
     return { outcome: 'assigned', reason: `context in ${idle.evidence!.task}`, role: idle.role, worker: idle.worker, evidence: idle.evidence, kind };
   }
   const busy = live.filter((c) => busyWith(s, c.role)).map((c) => ({ ...c, evidence: contextOf(s, c.role, row, now, c.worker, true) })).filter((c) => c.evidence).sort(newest)[0];
+  if (busy && heavyTask(row)) {
+    const full = noRoomNow(s, row, round.room, round.heavyGiven);
+    if (full) return wait(full);
+  }
   if (busy) return { outcome: 'queued-next', reason: `strong context in ${busy.evidence!.task}`, role: busy.role, worker: busy.worker, evidence: busy.evidence, kind };
   const standing = standingOfferOf(s, task, now);
   if (standing) return wait(`offered to ${standing.role} until ${new Date(Number(standing.until)).toISOString()}`);
@@ -352,7 +356,7 @@ export function endUnclaimedHolds(s: Store, now: number, recovering: Set<string>
 
 /** The start requests with no outcome yet, the oldest first: which role for which task. */
 export const startsAsked = (s: Store): Row[] =>
-  once(s, ['asked'], () => s.all(`SELECT entity_id role,json_extract(detail,'$.task') task FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
+  once(s, ['asked'], () => s.all(`SELECT entity_id role,json_extract(detail,'$.task') task,json_extract(detail,'$.read') AS read FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
     AND action='requested' ORDER BY id`, s.ws, START));
 /** A start request with no outcome yet names the task. */
 export const startAskedFor = (s: Store, task: string): boolean => startsAsked(s).some((r) => r.task === task);

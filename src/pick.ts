@@ -16,7 +16,7 @@ import type { Recommendation } from './model-recommendation.js';
 import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
 import { inLook } from './look.js';
-
+import { startAskedFor } from './supervisor-placement.js';
 import { estimateReason, heavyTask, noRoomNow, orderReady, PICK_MIN_MB } from './task-room.js';
 export { LIGHT_CATEGORIES, PICK_MIN_MB } from './task-room.js';
 // Daily feedback stays in task listings. Explicit ownership, or routing it to a kind of worker, turns it into work.
@@ -83,7 +83,7 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
     // A task owned by or for a role goes only to that role, never to a new worker.
     const target = (row.owner ?? row.for_role) as string | null;
     const heavy = heavyTask(row);
-    const full = noRoomNow(s, row, { load, mem }, heavyShown, m);
+    const full = heavy && startAskedFor(s, `T${row.id}`) ? 'a start is already requested' : noRoomNow(s, row, { load, mem }, heavyShown, m);
     if (full) {
       if (!options.plain && waiting.length < 3 && (row.expected_machine_demand || row.expected_active_minutes || heavy))
         waiting.push(`T${row.id} waits: ${full}${estimateReason(s, row)}`);
