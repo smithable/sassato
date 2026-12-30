@@ -1,6 +1,7 @@
 // T7025: a human's setting gives a kind of work (a task's category) a lowest level. A task of that category with no MUST, or a
 // lower one, counts as having the category's level wherever it is judged: pick, a supervised start, a take, a route and a
 // reassignment. The stored task is not changed, so a workspace without the setting works as before.
+import { hasWord } from './category-signs.js';
 import { check, name } from './errors.js';
 import { once } from './look.js';
 import { isModelTier } from './model-needs.js';
@@ -73,14 +74,13 @@ export function withLevel<T extends Row | undefined>(s: Store, row: T): T {
   return excepted(s, row) ? row : { ...row, needs: least.tier, must_effort: least.effort, level_from: least.category };
 }
 
-const named = (text: string, word: string): boolean => new RegExp(`(^|[^a-z0-9])${word}($|[^a-z0-9])`, 'i').test(text);
 /** `placement levels`: the setting, the open tasks with no category that by title or a named repository are plainly of a category with a level, and the exceptions that stand. Writes nothing. */
 export function levelList(s: Store, limit: number): Row {
   return s.snapshot(() => {
     const own = setting(s), kinds = Object.keys(own?.levels ?? {}).filter((c) => c !== NO_CATEGORY);
     const rows = own ? s.all("SELECT * FROM tasks WHERE workspace_id=? AND kind='work' AND human_only=0 AND status NOT IN ('done','dropped') ORDER BY priority DESC,id", s.ws).filter(ruled) : [];
     const repositories = Object.values(workspaceSettings(s).pull_repositories).map(String);
-    const plainly = (row: Row): string | undefined => kinds.find((c) => named(String(row.title), c) || repositories.some((r) => r.split('/').at(-1) === c && String(row.body ?? '').toLowerCase().includes(r.toLowerCase())));
+    const plainly = (row: Row): string | undefined => kinds.find((c) => hasWord(String(row.title), c) || repositories.some((r) => r.split('/').at(-1) === c && String(row.body ?? '').toLowerCase().includes(r.toLowerCase())));
     const unsorted = rows.filter((row) => !row.category), found = unsorted.flatMap((row) => { const looks = plainly(row); return looks ? [{ task: `T${row.id}`, title: row.title, looks, status: row.status, owner: row.owner ?? null }] : []; });
     const lower = rows.filter((row) => row.category && categoryLevel(s, row) && !withLevel(s, row).level_from && mustOf(row) && !meets(mustOf(row), categoryLevel(s, row)!));
     return { setting: own ?? null, no_category: unsorted.length, found: found.length, omitted: Math.max(0, found.length - limit), tasks: found.slice(0, limit),
@@ -93,5 +93,5 @@ export function levelSaid(row: Row): string {
   if (!row.level_from) return '';
   return row.level_from === NO_CATEGORY
     ? `: it has no category, and until it has one the workspace's ${SETTING} holds it at that level. ${row.owner ?? [...new Set([row.creator, row.for_role].filter(Boolean))].join(', ')} or a human gives it one: sassato update T${row.id} --category NAME --expect ${row.version}`
-    : ` (the workspace's ${SETTING} asks it of category ${row.level_from})`;
+    : ` (the workspace's ${SETTING} asks it of category ${row.level_from}${row.category_from ? `, filled in from its ${row.category_from}; --category NAME gives it another` : ''})`;
 }

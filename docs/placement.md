@@ -152,6 +152,23 @@ any placement refusal.
 with a level (its name in the title, or its repository from `pull_repositories` in the text), and the exceptions that stand. It
 writes nothing and sets no category.
 
+`except` holds role names. When another role takes over as orchestrator, a human changes the list with it.
+
+## A category filled in
+
+A human can give each category its words (T6660):
+
+```
+sassato workspace set --category-signs '[{"category":"docs","title":["handbook"],"text":["owner/handbook"]}]' --as HUMAN
+```
+
+A work task that is made without `--category` then gets the first category, in the order of the setting, with one of its `title`
+words in the title. If there is none, it gets the first with one of its `text` words in the title or the body, such as a repository's name.
+Words are whole words, in any case. The answer of `add` says which word decided, in `category_from`, and the task's history
+keeps it. It is a guess, and `sassato update T1 --category NAME --expect V` corrects it. A category given by hand is kept. When no word
+fits the task has none, and nothing is refused for that here. Human-only tasks and notes titled Feedback are left out, and
+tasks from before are not touched. A category filled in counts like one given by hand, so its lowest level holds from the start.
+
 ## Rules
 
 A placement rule is a sassato rule whose key starts with `placement.`. It is a step rule for all
