@@ -2713,7 +2713,7 @@ test('a silent generation is not ended outside end_silent_roles, nor while its p
     ['not in end_silent_roles',async t=>{const run=await runningGeneration(t,{silentEnd:false});run.io.look=silentLook(run.f);return run;}],
     ['ping pending',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{ping:'pending'});return run;}],
     ['one unanswered ping',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{missed:1});return run;}],
-    ['a ping no wake has given it',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{missed:0,unseen:true});return run;}],
+    ['a ping no wake has given it',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{missed:0,unseen:new Date().toISOString()});return run;}],
     ['wrote within half an hour',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{last_write:new Date().toISOString()});return run;}],
     ['a held gate lock',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f);
       const holder=spawn('flock',['--exclusive',run.io.locks[0],process.execPath,'-e','process.stdout.write("held");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore'],detached:true});

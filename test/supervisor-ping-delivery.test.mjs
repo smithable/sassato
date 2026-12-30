@@ -55,15 +55,15 @@ test('wake itself records the delivery and shows the deadline that holds', async
 
 test('one that was let pass is asked again, a third is not; one that was never given is no miss', (t) => {
   const f = fixture(t), first = f.ask(), pace = 16 * MIN;
-  let look = f.look(pace); assert.deepEqual([look.ping, look.missed, look.unseen], ['overdue', 0, true]);
+  let look = f.look(pace); assert.deepEqual([look.ping, look.missed, look.unseen], ['overdue', 0, first.requested_at]);
   let said = decide({ ...RUNNING, ...{ ping: look.ping, missed: look.missed, unseen: look.unseen } }, 15);
-  assert.equal(said.verdict, 'unanswered'); assert.match(said.reason, /no wake has given the session its ping yet/); assert.deepEqual(said.acts, ['report']);
+  assert.equal(said.verdict, 'unanswered'); assert.ok(said.reason.startsWith(`no wake has given the session the ping asked at ${first.requested_at.slice(0, 16)}Z`)); assert.match(said.reason, /will not end it for this/); assert.deepEqual(said.acts, ['report']);
   f.give(first, pace); look = f.look(pace + 3 * MIN); assert.deepEqual([look.ping, look.missed], ['overdue', 1]);
   assert.deepEqual(decide({ ...RUNNING, ping: 'overdue', missed: 1 }, 15).acts, ['report', 'ping']);
   const second = f.ask(20 * MIN); assert.notEqual(second.id, first.id);
   look = f.look(21 * MIN); assert.deepEqual([look.ping, look.missed], ['pending', 1]);
   assert.equal(decide({ ...RUNNING, ping: 'pending', missed: 1, stalled_task: 'T7' }, 15).verdict, 'pending', 'it is not called responsive meanwhile');
-  look = f.look(36 * MIN); assert.deepEqual([look.ping, look.missed, look.unseen], ['overdue', 1, true], 'the second was not given');
+  look = f.look(36 * MIN); assert.deepEqual([look.ping, look.missed, look.unseen], ['overdue', 1, second.requested_at], 'the second was not given');
   f.give(second, 36 * MIN); look = f.look(39 * MIN); assert.deepEqual([look.ping, look.missed], ['overdue', 2]);
   said = decide({ ...RUNNING, ping: 'overdue', missed: 2 }, 15); assert.match(said.reason, /^2 pings passed their deadlines unanswered/); assert.deepEqual(said.acts, ['report']);
 });
@@ -104,4 +104,12 @@ test('a start that failed names the step it failed in', (t) => {
   assert.equal(said(seed), ' at the app server (last: seed ended, exit 0)'); assert.equal(said(seed, { step: 'app server not ready' }), ' at the app server (last: app server not ready)');
   assert.equal(said(seed, { step: 'children started' }), ' at the registration (last: children started)');
   assert.equal(said({ step: 'seed started', generation: 2 }), '', 'another generation\'s'); assert.equal(endedIn('builder', 'other', 1), '');
+});
+
+test('a ping that was never given is reported once a day on its own, beside a report of a passed one', (t) => {
+  const f = fixture(t); f.s.actor = 'human'; setWorkspaceSettings(f.s, { supervised_roles: ['builder'], nudge_escalate: 'reviewer' });
+  const told = () => f.s.all("SELECT body FROM messages WHERE body LIKE 'Standing still%'").map((x) => x.body), base = f.look(0);
+  const round = (at, more) => runRound(f.s, f.now + at, { look: () => ({ ...base, ...RUNNING, role: 'builder', ping: 'overdue', ...more }), locks: [], log() {} });
+  round(0, { missed: 2 }); round(MIN, { missed: 0, unseen: new Date(f.now).toISOString() }); round(2 * MIN, { missed: 0, unseen: new Date(f.now).toISOString() });
+  assert.equal(told().length, 2, told().join('\n')); assert.match(told()[1], /no wake has given the session the ping asked at .*somebody has to look at it/s);
 });

@@ -879,8 +879,8 @@ A resume between observation and action cannot trigger a silent restart on the d
 has not declared ready) lets the round end a live generation that is silent: running, released half an hour or more ago,
 no write of its own for half an hour, and the observation's verdict `unanswered` (ready work, alive, no job) with two pings
 that a wake gave the session and it let pass. The first of them is reported and a second is asked; there is no third. A ping
-that no wake has given it yet (a long turn, or no waiter) is reported too, and ends nothing, however old: such workers have
-come back (T5985). Anything unreadable is not silent. Under both supervisor locks, with STOP clear and no protected lock held
+that no wake has given it yet (a long turn, or no waiter) is reported too, on its own, and ends nothing, however old: such workers
+have come back. The report says when the ping was asked and that somebody has to look (T5985). Anything unreadable is not silent. Under both supervisor locks, with STOP clear and no protected lock held
 (else it stands down, logged): its tree must be its own (Codex's three helpers proven as for retirement, T3159); the
 record is moved from running to retiring in one transaction, only from the state, generation and process just read; the
 process helper signals TERM through every guard of the planned replacement, read again just before it (STOP, jobs, busy

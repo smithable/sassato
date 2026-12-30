@@ -41,8 +41,8 @@ export interface Look extends StalledWork {
   last_write: string | null; checkpoint_minutes: number | null;
   tasks: number; unread: number; ready: number; jobs: number;
   ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
-  /** T5985: pings the session was given and let pass since its last write; and whether no wake has given it the current one yet. */
-  missed?: number; unseen?: boolean;
+  /** T5985: pings the session was given and let pass since its last write; and when the current one was asked, while no wake has given it. */
+  missed?: number; unseen?: string;
   nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
   /** T4192: the role's record was retired on purpose and nothing of it has started since. Absent means not retired. */
   retired?: boolean;
@@ -88,7 +88,7 @@ function decideSession(look: Look): Decision {
     case 'pending': return { verdict: 'pending', reason: 'a ping waits for its deadline', acts: [] };
     case 'overdue': {
       const alive = 'the process is alive, so this is not proof of death', missed = look.missed ?? 0;
-      if (look.unseen) return { verdict: 'unanswered', reason: `no wake has given the session its ping yet (a long turn, or no waiter); ${alive}`, acts: ['report'] };
+      if (look.unseen) return { verdict: 'unanswered', reason: `no wake has given the session the ping asked at ${look.unseen.slice(0, 16)}Z (a long turn, or no waiter); ${alive}. The supervisor will not end it for this, however long it lasts: somebody has to look at it`, acts: ['report'] };
       // One can be passed over by a session at work: a second is asked, never a third (T5985).
       return { verdict: 'unanswered', reason: `${missed > 1 ? `${missed} pings passed their deadlines` : 'the ping passed its deadline'} unanswered; ${alive}`, acts: missed === 1 ? ['report', 'ping'] : ['report'] };
     }
@@ -138,7 +138,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     ready: (nudgeWork(s, role)?.tasks.length ?? 0) + Number(mail.actionable),
     jobs: countBusyJobs(s, role),
     ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= until(pinged) ? 'acknowledged' : 'late') : now > until(pinged) ? 'overdue' : 'pending',
-    ...(pinged && !pinged.acknowledged_at ? { missed: missedPings(s, pinged, since, (p) => now > until(p)), unseen: !pingDelivered(s, pinged) } : {}),
+    ...(pinged && !pinged.acknowledged_at ? { missed: missedPings(s, pinged, since, (p) => now > until(p)), ...(pingDelivered(s, pinged) ? {} : { unseen: String(pinged.requested_at) }) } : {}),
     nudged: roleNudged(settings, role), stop: activeStop(s, [role]), quiet: quiet(now),
     silent_enough: pace > 0 && lasted(written, now, pace, quiet),
     locks,
@@ -290,7 +290,7 @@ function perform(s: Store, now: number, role: string, act: Act, look: Look, deci
     s.event('supervisor', role, 'asked-checkpoint', { mail: Number(mail.id.slice(1)) });
     return `mail ${mail.id}`;
   }
-  const to = reportStall(s, now, { key: `supervisor:${role}:${decision.verdict}`, text: `${role}: ${decision.reason} (session ${look.session}, waiter ${look.waiter}, last write ${look.last_write ?? 'never'}, checkpoint ${look.checkpoint_minutes ?? 'none'} min). The supervisor starts and ends no session.` });
+  const to = reportStall(s, now, { key: `supervisor:${role}:${decision.verdict}${decision.verdict === 'unanswered' && look.unseen ? '-unseen' : ''}`, text: `${role}: ${decision.reason} (session ${look.session}, waiter ${look.waiter}, last write ${look.last_write ?? 'never'}, checkpoint ${look.checkpoint_minutes ?? 'none'} min). The supervisor starts and ends no session.` });
   return to ? `told ${to}` : 'not told (told within a day, quiet hours, STOP or nobody in the chain)';
 }
 
