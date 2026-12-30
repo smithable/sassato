@@ -56,7 +56,7 @@ async function main(): Promise<void> {
     const cache = compileCacheFolder();
     if (cache) process.env.NODE_COMPILE_CACHE = cache;
     log({ ...base, step: 'compile cache', folder: cache ?? 'none: the shared folder is not usable' });
-    thread = await seedThread(configuration0.executable, configuration0.cwd, args, childEnvironment(), join(directory, 'codex-seed.log'), log, base);
+    thread = await seedThread(configuration0.executable, configuration0.cwd, args, childEnvironment(), join(directory, 'codex-seed.log'), log, base, undefined, { again: own });
     children = await startChildren({ codex: configuration0.executable, args, cwd: configuration0.cwd, directory, thread, env: childEnvironment(), log, base });
     log({ ...base, step: 'children started', thread, app_server: children.server.pid, sidecar: children.sidecar.pid });
   }

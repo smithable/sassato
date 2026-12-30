@@ -71,7 +71,8 @@ export function successorKit(role){
     if(!keepLocks){f.maintenance.close();f.lock.close();}
     const log=[],units=fakeUnits(t);return {log,units,io:{log:entry=>log.push(entry),locks:[protectedLock],units}};
   }
-  function supervise(t,f,{provider='claude'}={}){
+  // seedFails: how many of a generation's first seed calls fail; stopOnSeedFailure: a STOP appears as the first one does.
+  function supervise(t,f,{provider='claude',seedFails=0,stopOnSeedFailure=false}={}){
     const bin=mkdtempSync(join(tmpdir(),'sassato-provider-')),seen=join(bin,'seen.json'),path=process.env.PATH;
     const state=process.env.XDG_STATE_HOME, fixtureState=join(f.dir,'state');
     const codexCalls=join(bin,'codex-calls.jsonl'),codexThread=generation=>`00000000-0000-4000-8000-${String(generation).padStart(12,'0')}`;
@@ -80,6 +81,8 @@ const args=process.argv.slice(2),generation=process.env.SASSATO_WORKER_GENERATIO
 const fs=require('node:fs');
 if(args[0]==='exec'){
   fs.appendFileSync(${JSON.stringify(codexCalls)},JSON.stringify({generation,args})+'\\n');
+  const tried=fs.readFileSync(${JSON.stringify(codexCalls)},'utf8').trim().split('\\n').map(line=>JSON.parse(line)).filter(call=>call.generation===generation&&call.args[0]==='exec').length;
+  if(tried<=${seedFails}){${stopOnSeedFailure?`fs.writeFileSync(${JSON.stringify(join(f.dir,'stop'))},'');`:''}process.exit(3);}
   console.log(JSON.stringify({type:'thread.started',thread_id:'00000000-0000-4000-8000-'+generation.padStart(12,'0')}));
   process.exit(0);
 }

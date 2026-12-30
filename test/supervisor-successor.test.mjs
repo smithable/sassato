@@ -1377,6 +1377,25 @@ test('an inert Codex critical read starts and hands over at recorded Astra high 
   assert.equal(approved.reviewed_by, role);
 });
 
+// T2487: the real bootstrap with an inert Codex whose seed turn fails.
+for (const [name, options, execs, registered] of [
+  ['a Codex seed that fails once is tried again and the generation comes up', { seedFails: 1 }, 2, true],
+  ['a Codex seed that fails twice blocks the role before it registers', { seedFails: 2 }, 2, false],
+  ['a STOP that appears as the Codex seed fails stops the second attempt', { seedFails: 1, stopOnSeedFailure: true }, 1, false],
+]) test(name, async t => {
+  const role = 'builder', kit = successorKit(role), f = fixture(t);
+  const fake = kit.supervise(t, f, { provider: 'codex', ...options }), { io, log } = kit.service(t, f);
+  fake.real();
+  asHuman(f, () => setWorkspaceSettings(f.s, { ...workspaceSettings(f.s), default_human: 'human' }));
+  asHuman(f, () => requestStart(f.s, role, f.task.id, f.checkout.checkout_id));
+  await successorRound(f.s, Date.now(), io);
+  assert.equal(fake.codexCalls().filter(call => call.args[0] === 'exec').length, execs, JSON.stringify(log));
+  assert.equal(!!f.s.get("SELECT 1 FROM events WHERE entity='managed-transition' AND action='bootstrap-registered'"), registered);
+  assert.equal(blockedRole(f.s, role), !registered, JSON.stringify(log));
+  assert.equal(fake.codexCalls().filter(call => call.args[0] === 'app-server').length, registered ? 1 : 0);
+  if (registered) await until(() => existsSync(fake.seen), 'the window started');
+});
+
 test('a worker whose recorded effort no longer fits its task is replaced by one that fits', async t => {
   const { f, fake, io, log } = unstarted(t, fixture(t, false, { openTask: true }));
   asHuman(f, () => {
