@@ -8,6 +8,7 @@ import { pick, renderPick } from '../dist/pick.js';
 import { openStart } from '../dist/supervisor-start.js';
 import { waitsForRoom } from '../dist/supervisor-workers.js';
 import { finishBySetting } from '../dist/workers.js';
+import { roleRuns } from '../dist/placement.js';
 import { recordEffort, startEffort } from '../dist/task-effort.js';
 import { requestStop } from '../dist/control.js';
 import { addDependency, takeTask } from '../dist/tasks.js';
@@ -111,12 +112,19 @@ test('simultaneous supervisor picks reserve once, release on refusal, and rechec
   assert.deepEqual([...f.round()], [two + ' sol-1 ' + SOL]);
 });
 
-for (const state of ['starting', 'reconciling']) test(`a tier-1 heavy start holds its place while ${state}`, t => {
+for (const state of ['starting', 'reconciling']) for (const reused of [false, true]) test(`a tier-1 heavy start holds its place while ${state} on a ${reused ? 'reused' : 'new'} name`, t => {
   const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
   const work = { needs: 'tier-1', category: 'engine', heavy: true };
   const first = f.task('First', work), second = f.task('Second', work);
   assert.deepEqual([...f.round()], [first + ' opus-1 ' + NEW]);
   const role = 'opus-1';
+  if (reused) {
+    // Reconciliation replaces the old session only when the new generation becomes running.
+    const then = '2020-01-01T00:00:00.000Z';
+    f.s.run('INSERT INTO sessions(workspace_id,role,provider,external_id,pid,process_start,started_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)',
+      f.s.ws, role, 'claude', 'old', 999999, 'gone', then, then);
+    assert.equal(roleRuns(f.s, role), true, 'an open session alone still counts');
+  }
   f.live(role, { state, model: NEW, launch: first });
   if (state === 'reconciling') f.as('lead', () => f.s.tx(() =>
     recordEffort(f.s, role, { worker_id: 'w-opus-1', generation: 1 }, startEffort(f.s, role, first))));
@@ -124,6 +132,8 @@ for (const state of ['starting', 'reconciling']) test(`a tier-1 heavy start hold
   assert.match(f.says()[second], new RegExp(first + ' already holds the heavy place'));
   assert.deepEqual([...f.round()], []);
   assert.deepEqual(tasks(f), [first]);
+  f.s.run("UPDATE managed_workers SET state='running' WHERE role=?", role);
+  assert.equal(roleRuns(f.s, role), true);
 });
 
 test('an outstanding same-files offer holds the heavy place until acknowledged', t => {
