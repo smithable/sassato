@@ -1500,8 +1500,9 @@ a Gemini worker assignment as a human operator. The version 1 profile records
 `purpose` (`builder` or `reviewer`), `workspace`, `role`, `task`, `taskVersion`,
 `worktree` (absolute path), `checkout` (registered ID), `head` (full commit), `model`,
 `expiresAt` (Unix milliseconds), and `runtimeMode` (`sandbox` or `plain`). Use the
-SHA-256 of the complete profile file. The builder needs a current lease. The
-reviewer needs a current submission and must pass ordinary review placement.
+SHA-256 of the complete profile file. The builder needs a current lease, or an
+open task and `claimOpen` in its profile (below). The reviewer needs a current
+submission and must pass ordinary review placement.
 Both need a clean linked worktree at the specified commit. The result reports the
 assignment and required source access mode. The dry run starts no worker and
 leaves the worktree and launch reservations untouched.
@@ -1512,6 +1513,19 @@ and private Vertex scope. The launcher consumes the profile once before
 starting the worker, then stops the process when the task or profile loses
 authority. It records the reconciled completion report in task history with
 the profile digest after releasing the session and checkout binding.
+
+Set `claimOpen` to `true` in a builder's profile when nobody holds its task yet,
+and `taskVersion` to the version of the open task. The task must be free to take
+by the ordinary task and placement rules, and be for this role or for no role. One
+for no role is named for this role by the claim. The launcher claims the task and
+consumes the profile in the transaction that starts the worker; a refusal before
+that leaves the task as it was. When the launch or the run fails, the launcher
+returns the task to its earlier open assignment, with whatever the worker wrote
+still in the worktree. The profile remains consumed and the task version advances,
+so a retry needs a clean worktree and a new approved profile. A task that was
+changed meanwhile keeps its own state. After a completed run the worker's role
+still holds the task, for up to four hours from the claim. Leave `claimOpen` out
+when the role already holds the task.
 
 Reviewer reports include a verdict and bounded findings. Findings use
 reviewed worktree paths when a location is available. The launcher records
