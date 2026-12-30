@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initWorkspace } from '../dist/admin.js';
 import { ServerState } from '../dist/server-state.js';
+import { proposeRule } from '../dist/rules.js';
 import { startServer } from '../dist/server.js';
 import { verifiedBy } from '../dist/signed-writes.js';
 import { Store } from '../dist/storage.js';
@@ -155,6 +156,61 @@ try {
   await other.getByRole('link', { name: 'Show what still waits for you' }).click();
   await page.getByText('No question or task waits for you.').waitFor();
   console.log('answered once, also when the reply was lost');
+
+  // A 200 that cannot be read, or that does not say it plainly, is neither a yes nor a no.
+  const { id: third } = askHuman(s, task, { question: 'Tell the team?', options: ['Yes', 'No'], forRole: 'alice' });
+  const { id: fourth } = askHuman(s, task, { question: 'Tell everyone?', options: ['Yes', 'No'], forRole: 'alice' });
+  await page.goto(`${origin}/questions`);
+  const garbled = (body) => (route) => route.fulfill({ status: 200, contentType: 'application/json', body });
+  const answer = async (within) => {
+    await within.locator('input[name=choice][value="1"]').check();
+    await button('Review my answer', within).click();
+    await button('Answer with my passkey', within).click();
+  };
+  const unsure = (within) => within.locator('[role=status]').getByText(/not certain whether your answer was saved/).waitFor();
+  const thirdCard = page.locator(`#${third}`), fourthCard = page.locator(`#${fourth}`);
+  // Saved, but the reply is cut off, and so are the first replies about it.
+  await page.route('**/write/finish', async (route) => { await route.fetch(); return garbled('{"id":"H')(route); });
+  await page.route('**/write/settle', garbled('{"saved":fal'));
+  await answer(thirdCard);
+  await unsure(thirdCard);
+  assert.equal(row(third).status, 'answered');
+  for (const body of ['', 'null', '{}', '{"saved":"no"}', '{"saved":0}']) {
+    await page.unroute('**/write/settle');
+    await page.route('**/write/settle', garbled(body));
+    await button('Check whether it was saved', thirdCard).click();
+    await unsure(thirdCard);
+  }
+  await page.unroute('**/write/settle');
+  await button('Check whether it was saved', thirdCard).click();
+  await thirdCard.getByText(/is saved and signed/).waitFor();
+  // Not saved, though the reply is a 200: it is not taken for a save without the question's number and proof.
+  for (const body of ['{}', `{"id":"${fourth}"}`, `{"id":"${third}","proof":"E1"}`]) {
+    await page.unroute('**/write/finish');
+    await page.route('**/write/finish', garbled(body));
+    await answer(fourthCard);
+    await fourthCard.locator('[role=status]').getByText(/did not answer as expected.*Nothing was saved/).waitFor();
+    assert.deepEqual(row(fourth), waits);
+  }
+  await page.unroute('**/write/finish');
+  await answer(fourthCard);
+  await fourthCard.getByText(/is saved and signed/).waitFor();
+  console.log('claimed neither a save nor its absence from a reply it could not read');
+
+  // Any answer to a rule proposal closes its task, and the review says so before it is signed.
+  const { question_id: rule, task_id: ruleTask } = proposeRule(s, 'team.lunch', 'Lunch is at noon', { forHuman: 'alice' });
+  await page.goto(`${origin}/questions`);
+  const proposal = page.locator(`#${rule}`);
+  await proposal.locator('input[name=choice][value="2"]').check();
+  assert.equal(await proposal.locator('[name=close]').count(), 0, 'no choice where there is none');
+  assert.match(await proposal.innerText(), new RegExp(`either answer closes ${ruleTask}`));
+  await button('Review my answer', proposal).click();
+  await button('Answer with my passkey', proposal).waitFor();
+  assert.equal((await read(proposal)).close, `${ruleTask} is closed, as always when a rule proposal is answered`);
+  await button('Answer with my passkey', proposal).click();
+  await proposal.getByText(/is saved and signed/).waitFor();
+  assert.equal(s.task(ruleTask).status, 'done');
+  console.log('told that a rule proposal closes its task');
 
   await page.goto(`${origin}/write`);
   await page.fill('form[data-action=message] [name=to]', 'builder');

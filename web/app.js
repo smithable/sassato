@@ -6,8 +6,9 @@ const text = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).re
 
 async function post(path, value, signal) {
   const reply = await fetch(path, { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
-  const said = await reply.json().catch(() => ({}));
-  if (!reply.ok) throw Object.assign(new Error(said.error ?? "The server did not answer as expected"), { code: said.code });
+  const said = await reply.json().catch(() => undefined), read = said !== null && typeof said === "object";
+  // `replied` tells a server that answered from one that never heard. A reply that cannot be read says nothing, a 200 too.
+  if (!reply.ok || !read) throw Object.assign(new Error(read && said.error || "The server did not answer as expected"), { code: read ? said.code : undefined, replied: true });
   return said;
 }
 const list = (keys) => keys?.map((key) => ({ ...key, id: bytes(key.id) }));
@@ -88,7 +89,7 @@ async function signedText(publicKey, payload) {
   const [, , workspace, human, , , action, decision] = JSON.parse(payload);
   return { workspace, human, card: { id: action.question, task: decision.task.slice(1), title: decision.title ?? "Not shown: it may hold a password or key", askedBy: decision.asked_by,
     question: decision.question, options: decision.options, recommendation: decision.recommendation, command: decision.command,
-    choice: action.choice ?? null, answer: decision.answer, close: action.close === true } };
+    choice: action.choice ?? null, answer: decision.answer, close: decision.closes, closesAlways: decision.closes && action.close !== true } };
 }
 
 /** How long a save may take before the page asks what became of it. */
@@ -128,15 +129,21 @@ function answering(form) {
       try { assertion = await sign(publicKey); }
       catch (error) { confirm.disabled = leave.disabled = false; return say(`${wrong(error)} Nothing was saved.`); }
       status.textContent = "Saving…";
-      try { await post("/write/finish", { challenge, assertion }, AbortSignal.timeout(REPLY_MS)); } catch (error) { return find(error); }
+      try {
+        const done = await post("/write/finish", { challenge, assertion }, AbortSignal.timeout(REPLY_MS));
+        if (done.id !== question || !/^E\d+$/.test(done.proof)) throw Object.assign(new Error("The server did not answer as expected"), { replied: true });
+      } catch (error) { return find(error); }
       saved();
     }
     /** After a save that did not say it worked: never send it again, but ask what became of it. That also ends it. */
     async function find(error) {
       status.textContent = "Checking whether your answer was saved…";
       try {
-        if ((await settle()).saved) return saved();
-        back(error, `${error.code === undefined ? "Your answer did not reach the server" : error.message}. Nothing was saved. What you filled in is still here.`);
+        const known = (await settle()).saved;
+        if (known === true) return saved();
+        // Only a plain no is a no.
+        if (known !== false) throw new Error("The server did not answer as expected");
+        back(error, `${error.replied ? error.message : "Your answer did not reach the server"}. Nothing was saved. What you filled in is still here.`);
       } catch (still) {
         buttons.replaceChildren(button("Check whether it was saved", () => find(error)));
         say(`It is not certain whether your answer was saved (${still.message}). Check before you answer again. If you were signed out, sign in and open Questions: an answer that was saved no longer waits there.`);

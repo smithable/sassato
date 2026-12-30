@@ -25,9 +25,10 @@ function questionCard(row: Row, human: string, commands: boolean): Row {
 
 /** Names a question exactly as the server's page showed it to this human, so that an answer to other words is refused. */
 const shownMark = (s: Store, human: string, card: Row): string => createHash('sha256')
-  .update(JSON.stringify([s.workspace, human, card.id, card.task_id, card.title, card.asked_by, card.question, card.options, card.recommendation, card.command])).digest('base64url');
+  .update(JSON.stringify([s.workspace, human, card.id, card.task_id, card.title, card.asked_by, card.question, card.options, card.recommendation, card.command, card.rule])).digest('base64url');
 
-const answerCard = (s: Store, row: Row, human: string): Row => { const card = questionCard(row, human, true); return { ...card, shown: shownMark(s, human, card) }; };
+/** `rule`: it decides a rule proposal, whose task any answer closes (tasks.ts). */
+const answerCard = (s: Store, row: Row, human: string): Row => { const card = { ...questionCard(row, human, true), rule: !!s.get('SELECT 1 FROM rule_proposals WHERE workspace_id=? AND question_id=?', s.ws, Number(String(row.id).slice(1))) }; return { ...card, shown: shownMark(s, human, card) }; };
 
 /** One pending question of this human, as the server's page shows it now. */
 export function questionFor(s: Store, human: string, ref: string): Row | undefined {

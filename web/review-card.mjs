@@ -36,6 +36,6 @@ export function reviewCard(row, index) {
   field(card, 'Command', 'command', row.command);
   if (row.command && row.commandStatus !== undefined) field(card, 'Decision', 'consent', restriction(row) ??
     (row.commandTick ? 'Approval ticked' : 'No approval'));
-  if (row.close !== undefined) field(card, 'The task afterwards', 'close', 'T' + row.task + (row.close ? ' is closed' : ' stays open'));
+  if (row.close !== undefined) field(card, 'The task afterwards', 'close', 'T' + row.task + (row.closesAlways ? ' is closed, as always when a rule proposal is answered' : row.close ? ' is closed' : ' stays open'));
   return card;
 }

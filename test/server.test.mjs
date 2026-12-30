@@ -13,6 +13,7 @@ import { runsHere } from '../dist/server-client.js';
 import { planCommand } from '../dist/server-commands.js';
 import { serverStatePath, ServerState } from '../dist/server-state.js';
 import { send } from '../dist/coordination.js';
+import { proposeRule } from '../dist/rules.js';
 import { startServer } from '../dist/server.js';
 import { SignedWrites, verifiedBy } from '../dist/signed-writes.js';
 import { Store } from '../dist/storage.js';
@@ -263,6 +264,20 @@ test('an answer signed in the web app shows agents that it is the human\'s, unti
   assert.match(empty.text, /Choose an option or write a note/);
 });
 
+test('a rule proposal\'s task is signed as closed, since any answer to it closes it', async (t) => {
+  const f = await asked(t), { question_id: question, task_id: task } = proposeRule(f.seed, 'team.lunch', 'Lunch is at noon', { forHuman: 'alice' });
+  const decisionOf = async (action) => JSON.parse((await f.begin(action)).json().payload)[7];
+  assert.equal((await decisionOf(await f.answer(f.cookie, f.question, { choice: 1 }))).closes, false);
+  const action = await f.answer(f.cookie, question, { choice: 2 }), otherwise = await f.begin({ ...action, close: false });
+  assert.equal(otherwise.status, 400);
+  assert.match(otherwise.text, /always closes its task/);
+  const begun = (await f.begin(action)).json();
+  assert.equal(JSON.parse(begun.payload)[7].closes, true);
+  assert.equal((await f.finish(begun.publicKey.challenge)).status, 200);
+  assert.equal(f.seed.task(task).status, 'done');
+  assert.equal(verifiedBy(f.seed, question).valid, true);
+});
+
 /** Alice signed in, with one question that has everything a card can show. */
 async function asked(t, options) {
   const f = await fixture(t, options), { device } = await f.enrol(), { cookie } = await f.signIn(device);
@@ -283,7 +298,7 @@ test('the passkey signs the decision as the page showed it: every part, for this
   const [format, origin, workspace, human, , , signed, decision] = JSON.parse(begun.payload);
   assert.deepEqual([format, origin, workspace, human], ['sassato-signed-write-v1', f.origin, 'team', 'alice']);
   assert.deepEqual(signed, action);
-  assert.deepEqual(decision, { task: f.task, title: 'Release', asked_by: 'builder', question: 'Ship version four?', options: ['Yes', 'No'], recommendation: 'Yes', command: 'sassato note T1 Shipped', answer: '1: Yes\nAfter lunch' });
+  assert.deepEqual(decision, { task: f.task, title: 'Release', asked_by: 'builder', question: 'Ship version four?', options: ['Yes', 'No'], recommendation: 'Yes', command: 'sassato note T1 Shipped', answer: '1: Yes\nAfter lunch', closes: true });
   assert.equal((await f.finish(begun.publicKey.challenge)).status, 200);
   assert.equal(f.seed.get('SELECT status FROM tasks').status, 'done', 'closed, as signed');
   assert.equal(JSON.parse(f.seed.get("SELECT detail FROM events WHERE entity='signed-write'").detail).payload, begun.payload);

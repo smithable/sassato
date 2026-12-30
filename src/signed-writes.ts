@@ -74,7 +74,8 @@ function bound(s: Store, human: string, action: Action): unknown {
     check(card.shown === action.shown, CHANGED, 4);
     const options = JSON.parse(q.options) as string[];
     check([q.question, q.recommendation, q.command, ...options].every((part) => part === null || plain(part) === part && !mayHoldSecret(part)), 'The question has text the page cannot show as it is; answer it in a terminal', 3);
-    return { task: card.task_id, title: card.title, asked_by: card.asked_by, question: q.question, options, recommendation: q.recommendation, command: q.command, answer: answerOf(options, action) };
+    check(!card.rule || action.close !== false, 'An answer to a rule proposal always closes its task');
+    return { task: card.task_id, title: card.title, asked_by: card.asked_by, question: q.question, options, recommendation: q.recommendation, command: q.command, answer: answerOf(options, action), closes: card.rule || action.close === true };
   }
   if (action.type === 'key-add') { keyRole(s, action.role); if (action.days !== undefined) integer(action.days, 'days', 1, 3650); }
   return null;

@@ -41,7 +41,7 @@ function answerForm(item) {
   const choices = item.options.map((option, index) => `<label class="row"><input type="radio" name="choice" value="${index + 1}">${index + 1}. ${escape(option)}</label>`).join("");
   // The answer names the words it was given to (shown), so other words are refused. A reload must not put old choices beside a new question.
   return `<p class="caption subtle">Asked by ${escape(item.asked_by)}</p>${command}<form class="write" data-action="answer" autocomplete="off"><div class="fields"><input type="hidden" name="question" value="${escape(item.id)}"><input type="hidden" name="shown" value="${escape(item.shown)}">${choices ? `<fieldset><legend>Your choice</legend>${choices}</fieldset>` : ""}
-<label>${choices ? "Notes (optional)" : "Your answer"}<textarea name="notes" rows="2"></textarea></label><label class="row"><input type="checkbox" name="close">Also close the task</label><button>Review my answer</button></div>${status}</form>`;
+<label>${choices ? "Notes (optional)" : "Your answer"}<textarea name="notes" rows="2"></textarea></label>${item.rule ? `<p class="caption">This decides a rule proposal: either answer closes ${escape(item.task_id)}.</p>` : '<label class="row"><input type="checkbox" name="close">Also close the task</label>'}<button>Review my answer</button></div>${status}</form>`;
 }
 export const questions = (items) => questionsPage({ at: Date.now(), value: items }, { form: answerForm, lead: "You read each answer once more before your passkey signs it, so agents can see it came from you." });
 
