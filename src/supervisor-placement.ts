@@ -55,7 +55,7 @@ export const liveWorker = (s: Store, role: string): Row | undefined => once(s, [
 });
 
 /** A task the role works on now: doing or in review. */
-const busyWith = (s: Store, role: string): Row | undefined => once(s, ['busy', role], () =>
+export const busyWith = (s: Store, role: string): Row | undefined => once(s, ['busy', role], () =>
   s.get("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') ORDER BY +id LIMIT 1", s.ws, role));
 
 /** Work this step gave or queued for the role that is still open and still the role's: at most one at a time. Only the
@@ -356,7 +356,7 @@ export function endUnclaimedHolds(s: Store, now: number, recovering: Set<string>
 
 /** The start requests with no outcome yet, the oldest first: which role for which task. */
 export const startsAsked = (s: Store): Row[] =>
-  once(s, ['asked'], () => s.all(`SELECT entity_id role,json_extract(detail,'$.task') task,json_extract(detail,'$.read') AS read FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
+  once(s, ['asked'], () => s.all(`SELECT entity_id role,created_at,json_extract(detail,'$.task') task,json_extract(detail,'$.read') AS read FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
     AND action='requested' ORDER BY id`, s.ws, START));
 /** A start request with no outcome yet names the task. */
 export const startAskedFor = (s: Store, task: string): boolean => startsAsked(s).some((r) => r.task === task);
@@ -472,7 +472,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (no) return no;
     const policy = getSupervisorPolicy(s)!, used = placesTaken(s).size;
     const slots = policy.maximum_workers - used, needs = classesOf(s, role);
-    const room = once(s, ['pick', slots, needs], () => pick(s, { ...io.room, slots, needs, noKinds: true, plain: true }));
+    const room = once(s, ['pick', slots, needs], () => pick(s, { ...io.room, slots, needs, noKinds: true, plain: true, fits: (_, holder) => !holder }));
     return room.picked.some((p) => p.task === task && p.to === 'new worker') ? undefined : `no room: ${room.reason ?? 'the pick does not give it to a new worker now'}`;
   };
   // T4240: a kind task's start is counted by the round itself, not by pick (which leaves kinds out): only a start actually

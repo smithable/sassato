@@ -3,7 +3,7 @@
 // fresh start of the first model in the setting's order that may do it and has a free place, on the lowest free name of that
 // model's family. It grants no new launch authority: the start is the existing start request, checked again at its claim and
 // in the transaction of its launch intent. What a finished worker does next is finishBySetting (workers.ts).
-import { heavyTask } from './task-room.js';
+import { heavyTask, heavyUnavailable } from './task-room.js';
 import { awaited } from './effort-change.js';
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
@@ -54,7 +54,7 @@ export function freeName(s: Store, m: Model, kind: string | null, target: string
 
 /** The task is on offer to a worker that has not answered yet: on the same files, or as a fresh slot of its kind. */
 export const onOffer = (s: Store, row: Row, now: number): boolean => allOnOffer(s, now).has(`T${row.id}`)
-  || once(s, ['running'], () => s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws)).some((w) => standingOffer(s, row, String(w.role), w));
+  || once(s, ['running'], () => s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws)).some((w) => standingOffer(s, row, String(w.role), w) && (!heavyTask(row) || !heavyUnavailable(s, w.role)));
 
 /** Two starts for the task that were refused since the task or the settings last changed, in a day: no third (T4268's rule). */
 function refusedTwice(s: Store, task: string, now: number): boolean {

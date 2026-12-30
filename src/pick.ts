@@ -17,7 +17,7 @@ import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
 import { inLook } from './look.js';
 import { startAskedFor } from './supervisor-placement.js';
-import { estimateReason, heavyTask, noRoomNow, orderReady, PICK_MIN_MB } from './task-room.js';
+import { estimateReason, hasGeneration, heavyTask, heavyUnavailable, noRoomNow, orderReady, PICK_MIN_MB } from './task-room.js';
 export { LIGHT_CATEGORIES, PICK_MIN_MB } from './task-room.js';
 // Daily feedback stays in task listings. Explicit ownership, or routing it to a kind of worker, turns it into work.
 export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.for_kind IS NOT NULL OR t.title NOT LIKE 'Feedback%')";
@@ -45,7 +45,8 @@ export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'loa
   try { capacity = machine(); } catch { return; }
   // T4154: an offer the placement check refuses for this role is passed over; the pick offers nothing new.
   // T4154: the placement check of this very role is applied in the pick, before any slot is counted.
-  return pickWithCapacity(s, { ...room, needs, candidate: role, plain: true }, capacity, ready).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
+  return pickWithCapacity(s, { ...room, needs, candidate: role, plain: true,
+    fits: (row, holder) => (!holder || holder === role) && (!heavyTask(row) || !heavyUnavailable(s, role)) }, capacity, ready).picked[0]?.task;
 }
 
 export function pick(s: Store, options: PickOptions = {}): PickResult {
@@ -76,6 +77,7 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
   let used = 0, heavyShown = false;
   // T4727: with names under the workers setting, why it starts no worker for a task now.
   const waits = new Map(!options.plain && workspaceSettings(s).workers_names?.length ? (wouldDecide(s, { room: { load, mem } }) ?? []).filter((x) => x.kind === 'ready' && x.setting === 'wait').map((x) => [Number(x.id.slice(1)), x.reason]) : []);
+  let starts: Set<string> | undefined;
   const given = new Set<string>(); // one line per existing role: it takes one task at a time
   for (const row of rows) {
     if (ready && !ready(`T${row.id}`)) continue;
@@ -114,6 +116,14 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
     if (!findings) continue;
     if (options.fits && !options.fits(row, holder ?? undefined)) continue;
     if (!holder && used >= slots) continue;
+    // Affinity with a busy worker is a queue, never a heavy start. An absent named worker
+    // needs an actual start on that name under the workers setting.
+    if (heavy && near) continue;
+    if (heavy && target && !hasGeneration(s, target) && target !== options.candidate) {
+      starts ??= new Set((wouldDecide(s, { acting: true, room: { load, mem } }) ?? [])
+        .filter(x => x.kind === 'ready' && x.start).map(x => x.id));
+      if (!starts.has(`T${row.id}`)) continue;
+    }
     if (holder) given.add(holder);
     const why = [`priority ${row.priority}`, `open since ${String(row.created_at).slice(0, 10)}`];
     if (near) why.push(`${near.owner} holds work in ${areas(near).filter(a => mine.includes(a)).join(',')}`);
