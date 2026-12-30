@@ -270,9 +270,10 @@ const fits = (e: Entry, who: Who & { role: string }, f: Facts): boolean =>
 /** `canStart`: for a choice of a fresh start, which other ready tasks could be started now; tier-1 among them goes first. */
 export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who; starting?: boolean; canStart?: (row: Row) => boolean; /** The level the asking session's own command shows (T6227). */ ran?: string }
 
-/** A running generation or a session: else the role is judged by its next start (T6615). */
+/** Judge a launching worker by its planned start. Until it reconciles, an open session belongs to its predecessor. */
 export const roleRuns = (s: Store, role: string): boolean => once(s, ['runs', role], () => !!s.get(`SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'
-  UNION ALL SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL`, s.ws, role, s.ws, role));
+  UNION ALL SELECT 1 FROM sessions x WHERE x.workspace_id=? AND x.role=? AND x.ended_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM managed_workers w WHERE w.workspace_id=x.workspace_id AND w.role=x.role AND w.state IN ('starting','reconciling'))`, s.ws, role, s.ws, role));
 
 export function startSubject(s: Store, role: string, task: Row, read = false): Who {
   const r = once(s, ['role', role], () => s.role(role));

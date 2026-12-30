@@ -2,10 +2,13 @@
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { inLook, once } from './look.js';
+import { roleRuns } from './placement.js';
 import { activeStop } from './control.js';
 import { DEPENDENCIES_DONE_SQL } from './task-readiness.js';
 import { placedFor, readyRows } from './pick.js';
-import { startsAsked } from './supervisor-placement.js';
+import { positivelyGone } from './supervisor-monitor.js';
+import { START_FRESH_MS } from './supervisor-start.js';
+import { busyWith, startsAsked } from './supervisor-placement.js';
 import { onOffer } from './supervisor-workers.js';
 import type { Row, Store } from './storage.js';
 
@@ -70,32 +73,52 @@ export function estimateReason(s: Store, row: Row): string {
   return details.length ? '; ' + details.join('; ') : '';
 }
 
-function managedOwners(s: Store) {
-  return once(s, ['managed-owners'], () => new Map(s.all(`SELECT w.role,EXISTS
-    (SELECT 1 FROM tasks t WHERE t.workspace_id=w.workspace_id AND t.owner=w.role AND t.status IN ('doing','review')) busy
-    FROM managed_workers w WHERE w.workspace_id=? AND w.state IN ('starting','reconciling','running')`, s.ws)
-    .map(w => [w.role, !!w.busy])));
+function managedOwners(s: Store): Map<string, Row> {
+  return once(s, ['managed-owners'], () => new Map(s.all(`SELECT w.role,w.pid,w.process_start,
+    json_extract(w.context,'$.task_id') task, json_extract(w.context,'$.read') AS read,
+    (SELECT min(t.created_at) FROM managed_transitions t WHERE t.worker_id=w.id AND t.generation=w.generation) born
+    FROM managed_workers w WHERE w.workspace_id=? AND w.state IN ('starting','reconciling','running')
+    ORDER BY born,w.role`, s.ws).map(w => [w.role, { ...w,
+      gone: !!w.pid && !!w.process_start && positivelyGone(Number(w.pid), String(w.process_start)) }])));
 }
 
-const stopped = (s: Store, role: string) => once(s, ['stop', role], () => activeStop(s, [role]));
+export const hasGeneration = (s: Store, role: string): boolean => managedOwners(s).has(role);
 
-// The oldest outstanding request goes first even if two estimates were raised after assignment.
-// A refusal frees its reservation. An accepted start keeps it until the worker releases the work.
+// A missing PID during launch, or an uncertain process, is not proof of exit.
+export function heavyUnavailable(s: Store, role: string): string | undefined {
+  if (once(s, ['stop', role], () => activeStop(s, [role]))) return `a STOP is active for ${role}`;
+  if (managedOwners(s).get(role)?.gone) return `${role}'s process is gone`;
+  if (busyWith(s, role)) return `${role} still has work in hand`;
+}
+
+// Preserve a start across rounds and through reconciliation. Ready order (including a changed
+// estimate) breaks ties only between assignments that have no request, launch or offer yet.
 function reservedHeavy(s: Store): number | undefined {
   return once(s, ['reserved-heavy'], () => {
-    const now = Date.now();
-    const active = s.get(`SELECT id FROM tasks t WHERE workspace_id=? AND kind='work' AND status='doing'
+    const now = Date.now(), workers = managedOwners(s);
+    const active = s.all(`SELECT id,owner FROM tasks t WHERE workspace_id=? AND kind='work' AND status='doing'
       AND ${DEPENDENCIES_DONE_SQL}
-      AND lease_until>? AND (heavy=1 OR expected_machine_demand='heavy') ORDER BY id LIMIT 1`, s.ws, new Date(now).toISOString());
+      AND lease_until>? AND (heavy=1 OR expected_machine_demand='heavy') ORDER BY id`, s.ws, new Date(now).toISOString())
+      .find(row => !workers.get(row.owner)?.gone);
     if (active) return active.id;
     // Open is not enough: a delayed task or one waiting on a prerequisite cannot reserve ahead of it.
     const rows = readyRows(s).rows.filter(heavyTask);
-    const busy = managedOwners(s);
-    const assigned = rows.find(row => busy.get(row.owner) === false && !stopped(s, row.owner) && placedFor(s, row, row.owner));
-    if (assigned) return assigned.id;
-    const pending = startsAsked(s).find(start => !start.read && rows.some(row => start.task === `T${row.id}`));
-    if (pending) return Number(pending.task.slice(1));
-    return rows.find(row => !row.owner && onOffer(s, row, now))?.id;
+    const ready = new Map(rows.map(row => [`T${row.id}`, row]));
+    for (const w of workers.values()) {
+      const row = ready.get(w.task);
+      if (!w.read && row && (row.owner ?? row.for_role) === w.role && !heavyUnavailable(s, w.role)) return row.id;
+    }
+    for (const start of startsAsked(s)) {
+      if (start.read || now - Date.parse(start.created_at) > START_FRESH_MS) continue;
+      const row = ready.get(start.task);
+      if (row && (row.owner ?? row.for_role ?? start.role) === start.role && !heavyUnavailable(s, start.role)) return row.id;
+    }
+    const offered = rows.find(row => !row.owner && onOffer(s, row, now));
+    if (offered) return offered.id;
+    return rows.find(row => {
+      const role = row.owner ?? row.for_role;
+      return role && workers.has(role) && !heavyUnavailable(s, role) && placedFor(s, row, role, !roleRuns(s, role));
+    })?.id;
   });
 }
 
@@ -106,8 +129,8 @@ export function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven
     if (heavyGiven) return 'a heavy task was given already this round';
     if (high) return 'it is heavy and the load is high';
     if (once(s, ['heavy-running'], () => !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"))) return 'it is heavy and a heavy job runs';
-    if (row.owner && stopped(s, row.owner)) return `a STOP is active for ${row.owner}`;
-    if (row.owner && managedOwners(s).get(row.owner)) return `${row.owner} still has work in hand`;
+    const role = row.owner ?? row.for_role, unavailable = role && heavyUnavailable(s, role);
+    if (unavailable) return unavailable;
     const held = reservedHeavy(s);
     if (held !== undefined && held !== row.id) return `T${held} already holds the heavy place`;
   }

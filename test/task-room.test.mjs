@@ -4,10 +4,12 @@ import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { fixture, moved, NEW, ROOM, SOL } from './fixtures/workers.mjs';
-import { pick, renderPick } from '../dist/pick.js';
+import { offeredTask, pick, renderPick } from '../dist/pick.js';
 import { openStart } from '../dist/supervisor-start.js';
 import { waitsForRoom } from '../dist/supervisor-workers.js';
 import { finishBySetting } from '../dist/workers.js';
+import { roleRuns } from '../dist/placement.js';
+import { recordEffort, startEffort } from '../dist/task-effort.js';
 import { requestStop } from '../dist/control.js';
 import { addDependency, takeTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
@@ -110,6 +112,30 @@ test('simultaneous supervisor picks reserve once, release on refusal, and rechec
   assert.deepEqual([...f.round()], [two + ' sol-1 ' + SOL]);
 });
 
+for (const state of ['starting', 'reconciling']) for (const reused of [false, true]) test(`a tier-1 heavy start holds its place while ${state} on a ${reused ? 'reused' : 'new'} name`, t => {
+  const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+  const work = { needs: 'tier-1', category: 'engine', heavy: true };
+  const first = f.task('First', work), second = f.task('Second', work);
+  assert.deepEqual([...f.round()], [first + ' opus-1 ' + NEW]);
+  const role = 'opus-1';
+  if (reused) {
+    // Reconciliation replaces the old session only when the new generation becomes running.
+    const then = '2020-01-01T00:00:00.000Z';
+    f.s.run('INSERT INTO sessions(workspace_id,role,provider,external_id,pid,process_start,started_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)',
+      f.s.ws, role, 'claude', 'old', 999999, 'gone', then, then);
+    assert.equal(roleRuns(f.s, role), true, 'an open session alone still counts');
+  }
+  f.live(role, { state, model: NEW, launch: first });
+  if (state === 'reconciling') f.as('lead', () => f.s.tx(() =>
+    recordEffort(f.s, role, { worker_id: 'w-opus-1', generation: 1 }, startEffort(f.s, role, first))));
+  f.s.event('supervisor-start', role, 'launched', { task: first });
+  assert.match(f.says()[second], new RegExp(first + ' already holds the heavy place'));
+  assert.deepEqual([...f.round()], []);
+  assert.deepEqual(tasks(f), [first]);
+  f.s.run("UPDATE managed_workers SET state='running' WHERE role=?", role);
+  assert.equal(roleRuns(f.s, role), true);
+});
+
 test('an outstanding same-files offer holds the heavy place until acknowledged', t => {
   const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
   f.done('opus-1', 'studio');
@@ -177,4 +203,87 @@ test('direct work at retirement preserves the legacy restart even when load woul
   assert.equal(asked.task, task);
   assert.equal(waitsForRoom(f.s, asked, high), undefined, 'no new wait that can time out after 15 minutes');
   assert.match(waitsForRoom(f.s, { ...asked, picked: true }, high), /load is high/);
+});
+
+for (const state of ['idle', 'busy', 'stopped', 'gone', 'gone while reconciling', 'uncertain']) {
+  test(`a heavy route and the workers round agree when the worker is ${state}`, t => {
+    const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+    const role = 'opus-1', held = f.task('Named', { forRole: role, ...planned(10, 'heavy') });
+    const free = f.task('Free', { heavy: true });
+    if (state === 'busy') { const current = f.task('Other', { owner: role }); f.as(role, () => takeTask(f.s, current)); }
+    f.live(role, { model: NEW, state: state.includes('reconciling') ? 'reconciling' : 'running', launch: held });
+    if (state === 'stopped') requestStop(f.s, [role]);
+    if (state.startsWith('gone')) {
+      f.s.run('UPDATE tasks SET owner=? WHERE id=?', role, number(held));
+      f.s.run("UPDATE managed_workers SET process_start='another process' WHERE role=?", role);
+    }
+    if (state === 'uncertain') f.s.run('UPDATE managed_workers SET pid=NULL,process_start=NULL WHERE role=?', role);
+    const keeps = state === 'idle' || state === 'uncertain';
+    const picked = tasks(f), offered = offeredTask(f.s, 'opus-2', ROOM), starts = [...f.round()];
+    assert.deepEqual({ picked, offered, starts }, { picked: [keeps ? held : free], offered: keeps ? undefined : free,
+      starts: keeps ? [] : [free + ' opus-2 ' + NEW] });
+  });
+}
+
+test('a named heavy start needs a free place on its own model', t => {
+  const f = moved(t, NEW + '=1,' + SOL + '=1', ['opus-1', 'opus-2', 'sol-1']);
+  f.live('opus-2', { model: NEW });
+  const held = f.task('Opus', { owner: 'opus-1', heavy: true });
+  const free = f.task('Either', { heavy: true });
+  assert.deepEqual(tasks(f), [free]);
+  assert.deepEqual([...f.round()], [free + ' sol-1 ' + SOL]);
+  assert.equal(f.s.task(held).owner, 'opus-1');
+});
+
+for (const state of ['requested', 'starting', 'reconciling', 'running']) {
+  test(`the ${state} heavy start keeps its turn when another assignment becomes ready`, t => {
+    const f = moved(t, NEW + '=3', ['opus-1', 'opus-2', 'opus-3']);
+    const first = f.task('Requested', planned(20, 'heavy'));
+    assert.deepEqual([...f.round()], [first + ' opus-1 ' + NEW]);
+    const asked = openStart(f.s, 'opus-1');
+    if (state !== 'requested') {
+      f.live('opus-1', { state, model: NEW, launch: first });
+      f.s.event('supervisor-start', 'opus-1', 'started', { request: asked.id });
+    }
+    f.live('opus-2', { model: NEW });
+    const other = f.task('New assignment', { owner: 'opus-2', ...planned(30, 'heavy'), category: 'engine' });
+    const sample = f.task('History', planned(10, 'heavy'));
+    const at = new Date().toISOString();
+    f.s.run("UPDATE tasks SET status='done', completed_at=? WHERE id=?", at, number(sample));
+    f.s.run('INSERT INTO task_runtime_attempts(workspace_id,task_id,owner,ended_at,active_ms) VALUES(?,?,?,?,?)',
+      f.s.ws, number(sample), 'opus-2', at, 40 * 60_000);
+    assert.equal(waitsForRoom(f.s, asked, ROOM), undefined);
+    assert.deepEqual(tasks(f), state === 'requested' ? [] : [first]);
+    assert.match(renderPick(pick(f.s, ROOM)), new RegExp(other + ' waits: ' + first + ' already holds'));
+    assert.deepEqual([...f.round()], []);
+  });
+}
+
+test('an expired request with no launch releases the heavy place', t => {
+  const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+  const held = f.task('Requested', { heavy: true }), free = f.task('Free', { heavy: true });
+  assert.deepEqual([...f.round()], [held + ' opus-1 ' + NEW]);
+  const later = Date.now() + 16 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  assert.deepEqual([...f.round()], [free + ' opus-2 ' + NEW]);
+});
+
+test('a named heavy task can still start on a free worker of its model', t => {
+  const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+  const named = f.task('For the second name', { forRole: 'opus-2', heavy: true });
+  f.task('Other', { heavy: true });
+  assert.deepEqual(tasks(f), [named]);
+  assert.deepEqual([...f.round()], [named + ' opus-2 ' + NEW]);
+});
+
+test('a dead generation cannot keep a heavy place with a same-files offer', t => {
+  const f = moved(t, NEW + '=2', ['opus-1', 'opus-2']);
+  f.done('opus-1', 'studio');
+  f.live('opus-1', { model: NEW });
+  const held = f.task('Offer', { area: 'studio', heavy: true });
+  const worker = f.s.get("SELECT * FROM managed_workers WHERE role='opus-1'");
+  assert.equal(f.as('lead', () => f.s.tx(() => finishBySetting(f.s, worker, { room: ROOM }))).setting, 'offer ' + held);
+  f.s.run("UPDATE managed_workers SET process_start='another process' WHERE role='opus-1'");
+  const next = f.task('Other', { heavy: true, priority: 80 });
+  assert.deepEqual([...f.round()], [next + ' opus-2 ' + NEW]);
 });

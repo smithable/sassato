@@ -1369,7 +1369,11 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
   every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
 - Heavy: either `--heavy` or an estimated demand of `heavy` counts. At most one per round, none while a heavy
   job runs. Outstanding starts, offers and ready assignments to idle workers hold the heavy place across rounds.
-  An assignment to a busy, stopped or ineligible owner does not reserve it. Work delayed until a date or waiting
+  A requested or launched start comes before later assignments, even when estimates change. The supervisor
+  checks room again before recording a heavy launch. An expired request without a launch releases the place.
+  An owner or named recipient who is busy, stopped, ineligible or known to have exited holds no place.
+  A worker still starting or reconciling keeps it while its process is uncertain. A busy worker with related
+  work can queue a heavy task without taking the place. Work delayed until a date or waiting
   for a prerequisite does not reserve it either, even if the prerequisite was added during a heavy lease. The legacy restart for work already directed to a retiring role keeps its original start checks. The job booking checks still apply. A request to review the work stays light.
 - Room: when available memory is under 3000 MB, one line says nothing is picked and why. When the one-minute
   load is at or above the core count, only a task whose category is research, review, design or docs and that is

@@ -18,7 +18,7 @@ import { placementRound, PLACEMENT } from '../dist/supervisor-placement.js';
 import { idleBlocker, idleAlreadyAsked, IDLE_RETRY_MS } from '../dist/supervisor-idle.js';
 import { offerSameFiles, startNext, assertFinishStart, returnPicked } from '../dist/supervisor-next.js';
 import { openStart } from '../dist/supervisor-start.js';
-import { placementWarning } from '../dist/pick.js';
+import { offeredTask, pick, placementWarning } from '../dist/pick.js';
 
 // T4227: the placement step, in synthetic rounds. Workers are managed records whose recorded process is this test's own,
 // so they count as live; nothing is launched and no provider runs.
@@ -541,3 +541,21 @@ test('ineligible diagnostics recheck state and deduplication in the write transa
     assert.equal(f.log.filter((e) => e.step === 'not finished').length, 0);
   });
 });
+
+for (const why of ['offline owner', 'offline route', 'busy affinity', 'busy route', 'stopped route']) {
+  test(`an unavailable heavy task leaves room for a fresh start and an offer (${why})`, t => {
+    const f = fixture(t, { start: ['b'] });
+    f.retired('b');
+    if (why.startsWith('busy')) f.doing('a', 'Current', 'studio');
+    if (!why.startsWith('offline')) f.live('a');
+    if (why === 'stopped route') requestStop(f.s, ['a']);
+    const route = why === 'offline owner' ? { owner: 'a' } : why === 'busy affinity' ? { area: 'studio' } : { forRole: 'a' };
+    const first = f.task('Cannot start', { ...route, expectedMachineDemand: 'heavy' });
+    const next = f.task('Ready', { area: 'spec', heavy: true });
+    const room = { load: 0, mem: 64000 };
+    const picked = pick(f.s, room).picked.map(x => x.task), offered = offeredTask(f.s, 'b', room);
+    const starts = f.round().filter(x => x.outcome === 'fresh-start').map(x => x.task);
+    assert.deepEqual({ picked, offered, starts }, { picked: [next], offered: next, starts: [next] });
+    assert.equal(f.s.task(first).owner, route.owner ?? (why === 'busy affinity' ? 'a' : null));
+  });
+}
