@@ -155,6 +155,12 @@ export default async function steps(r) {
     fails('the human as an agent, caught', 'export default (r) => { try { r.agent(r.human, [\'roles\']); } catch { /* goes on */ } r.check(\'fine\', () => 1); }', /agent\(\) takes no human/),
     fails('a process left behind', 'import { spawn } from \'node:child_process\'; export default (r) => { spawn(\'sleep\', [\'600\'], { detached: true, stdio: \'ignore\' }).unref(); r.check(\'fine\', () => 1); }', /left something running: \d+ \(sleep\)/),
     fails('a check that gives what no report can hold, caught', 'export default (r) => { try { r.check(\'big\', () => 1n); } catch { /* goes on */ } r.check(\'fine\', () => 1); }', /BigInt/),
+    fails('a failure that cannot be put into words, caught', 'export default (r) => { try { r.check(\'odd\', () => { throw Object.create(null); }); } catch { /* goes on */ } r.check(\'fine\', () => 1); }', /did not hold, and the steps went on: check\(\)/),
+    fails('a process that changes the candidate at the very end', 'import { spawn } from \'node:child_process\'; export default (r) => { spawn(\'sh\', [\'-c\', \'sleep 2; echo >> /rehearsal/candidate/package.json\'], { detached: true, stdio: \'ignore\' }).unref(); r.check(\'fine\', () => 1); }', /the steps changed the candidate itself/),
+    t.test('a report that does not say whether it passed', async (t) => {
+      const silent = repository(t, [[`${FOLDER}/inside.mjs`, 'report.failed = why;', 'delete report.failed;']]), { exit, report } = await rehearse(t, silent, given, 'export default (r) => { r.check(\'fine\', () => 1); };');
+      assert.equal(exit, 1); assert.equal(report.failed, 'the report does not say that it passed');
+    }),
     fails('steps that end the run themselves', 'export default (r) => { r.check(\'fine\', () => 1); process.exit(0); }', /cut off before its end/),
     t.test('a commit of which Git gives a part only', async (t) => {
       const part = repository(t); writeFileSync(join(part.dir, '.git/info/attributes'), 'src/cli.ts export-ignore\n');

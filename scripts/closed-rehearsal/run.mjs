@@ -55,6 +55,7 @@ async function closedCopy({ tool, commit, settings, steps = '', seconds, check =
   clearTimeout(late); child.stdin.destroy();
   let report;
   try { report = JSON.parse(Buffer.concat(out).toString('utf8')); } catch { report = { rehearsal: true, commit, tree: plan.tree, closed: [], steps: [], failed: 'the copy ended without a report' }; }
+  if (report.failed !== null && typeof report.failed !== 'string') report.failed = 'the report does not say that it passed';
   if (exit !== 0) report.failed ??= `the copy ended with ${exit}`;
   if (Buffer.concat(log).length >= LOG_LIMIT) report.failed ??= 'the log is longer than what is kept of it';
   return { exit, report, log: Buffer.concat(log).toString('utf8') };
@@ -68,7 +69,7 @@ async function main() {
   const folder = 'scripts/closed-rehearsal', tool = line('rev-parse', '--verify', `HEAD:${folder}`);
   if (check) {
     const { report, log } = await closedCopy({ tool, commit, seconds, check });
-    console.log(report.failed ? `FAILED: ${report.failed}\n${log}` : `closed:\n- ${report.closed.join('\n- ')}`); process.exitCode = report.failed ? 1 : 0; return;
+    console.log(report.failed !== null ? `FAILED: ${report.failed}\n${log}` : `closed:\n- ${report.closed.join('\n- ')}`); process.exitCode = report.failed === null ? 0 : 1; return;
   }
   if (!values.steps || !values.out) stop('--steps FILE and --out NEW_FOLDER, or --check');
   const out = resolve(values.out), steps = readFileSync(values.steps);
@@ -83,7 +84,7 @@ async function main() {
   for (const [name, data] of [['rehearsal.json', `${JSON.stringify(report, null, 1)}\n`], ['rehearsal.log', log], ['steps.mjs', steps]]) writeFileSync(join(out, name), data, { flag: 'wx' });
   console.log([`commit ${report.commit} tree ${report.tree} build ${report.build}`, `settings ${live}, in the copy ${report.configurationFingerprint}`,
     ...report.steps.map((step) => step.check ? `check: ${step.check}` : `${step.command} (exit ${step.exit})`),
-    `not covered: ${report.uncovered?.length ? report.uncovered.join('; ') : 'nothing named by the steps'}`, report.failed ? `FAILED: ${report.failed}` : 'all as expected', `kept in ${out}`].join('\n'));
-  process.exitCode = report.failed ? 1 : 0;
+    `not covered: ${report.uncovered?.length ? report.uncovered.join('; ') : 'nothing named by the steps'}`, report.failed !== null ? `FAILED: ${report.failed}` : 'all as expected', `kept in ${out}`].join('\n'));
+  process.exitCode = report.failed === null ? 0 : 1;
 }
 main().catch((error) => { console.error(`closed rehearsal: ${error.message}`); process.exitCode = 2; });

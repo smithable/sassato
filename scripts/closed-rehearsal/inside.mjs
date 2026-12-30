@@ -5,19 +5,19 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync,
 import { join } from 'node:path';
 import { inspect } from 'node:util';
 import { mustBeClosed } from './closed.mjs';
-import { Rehearsal } from './kit.mjs';
+import { Rehearsal, words } from './kit.mjs';
 
 const plan = JSON.parse(readFileSync('/opt/plan.json', 'utf8')), candidate = '/rehearsal/candidate';
-const report = { rehearsal: true, commit: plan.commit, tree: plan.tree, closed: [], build: null, configurationFingerprint: null, guard: [], steps: [], failures: [], calls: [], uncovered: [], failed: null };
-const OUT = '/rehearsal/out', CALLS = `${OUT}/calls.jsonl`, fail = (error, what = '') => { report.failed ??= (what + String(error?.stack ?? error)).slice(0, 8000) || 'a failure without a word'; };
-let ended = false, before;
+const report = { rehearsal: true, commit: plan.commit, tree: plan.tree, closed: [], build: null, configurationFingerprint: null, guard: [], steps: [], failures: [], calls: [], uncovered: [], failed: 'the run was cut off before its end' };
+const OUT = '/rehearsal/out', CALLS = `${OUT}/calls.jsonl`, fail = (error, what = '') => { why ??= `${what}${words(error)}`.slice(0, 8000) || 'a failure without a word'; };
+// The report says failed from its first word on; only the last lines of finish() make it passed, when nothing was found against it.
+let ended = false, why = null, before;
 /** Puts the report in place whole, whatever the steps left there. It is kept after every step, so a run that is cut off still shows how far it came. */
 function write(now) {
-  let text; try { text = JSON.stringify(now); } catch (error) { text = JSON.stringify({ ...now, steps: now.steps.map((step) => inspect(step)), failed: now.failed ?? `the report held what cannot be written: ${error}` }); }
+  let text; try { text = JSON.stringify(now); } catch (error) { text = JSON.stringify({ ...now, steps: now.steps.map((step) => inspect(step)), failed: why ?? `the report held what cannot be written: ${error}` }); }
   for (const name of ['next', 'report.json']) if (name === 'next' || !lstatSync(`${OUT}/${name}`, { throwIfNoEntry: false })?.isFile()) rmSync(`${OUT}/${name}`, { recursive: true, force: true });
   writeFileSync(`${OUT}/next`, text, { flag: 'wx' }); renameSync(`${OUT}/next`, `${OUT}/report.json`);
 }
-const keep = () => write({ ...report, failed: 'the run was cut off before its end' });
 /** The stand-ins' calls; what is no plain file is no record. */
 function calls() {
   const found = lstatSync(CALLS, { throwIfNoEntry: false }); if (!found) return;
@@ -35,14 +35,15 @@ function running() {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
 }
-/** Writes the report, once, with all that is known by then. */
+/** The end, once: nobody is left running, then the candidate is compared, then what was found is read and written. */
 function finish(error) {
   if (error !== undefined) fail(error);
-  if (report.failures.length) fail(`did not hold, and the steps went on: ${report.failures.join('; ')}`);
+  const left = running(); if (left.length) fail(`the steps left something running: ${left.join(', ')}`);
   if (before) try { if (files(candidate).digest('hex') !== before) fail('the steps changed the candidate itself'); } catch (gone) { fail(gone, 'the candidate cannot be read any more: '); }
-  if (!report.failed) { const left = running(); if (left.length) fail(`the steps left something running: ${left.join(', ')}`); }
-  calls(); write(report);
-  process.exit(report.failed ? 1 : 0);
+  calls();
+  if (report.failures.length) fail(`did not hold, and the steps went on: ${report.failures.map((each) => `${each.did}: ${each.why}`).join('; ')}`);
+  report.failed = why; write(report);
+  process.exit(why === null ? 0 : 1);
 }
 /** Every file of a tree is there as Git has it. */
 function whole(folder, entries) {
@@ -77,7 +78,7 @@ try {
     report.build = build();
     before = files(candidate).digest('hex');
     mustBeClosed(plan);
-    const rehearsal = new Rehearsal(plan, report, keep);
+    const rehearsal = new Rehearsal(plan, report, () => write(report));
     await rehearsal.setUp();
     rehearsal.guarded();
     const own = report.steps.length;

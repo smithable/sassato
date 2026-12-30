@@ -3,11 +3,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { inspect } from 'node:util';
 import { ENVIRONMENT } from './closed.mjs';
 
 const quote = (arg) => `'${arg.replaceAll("'", "'\"'\"'")}'`, typed = (words) => ['script', ['-qec', words, '/dev/null']];
 /** The options whose words stay in a record: each says that this is a rehearsal. */
 const WORDS = ['--reason', '--note', '--body', '--text', '--context', '--evidence'];
+
+/** Whatever was thrown, as text. */
+export const words = (error) => { try { return String(error?.stack ?? error); } catch { return inspect(error); } };
 
 export class Rehearsal {
   constructor(plan, report, keep) {
@@ -19,9 +23,10 @@ export class Rehearsal {
     const done = spawnSync(program, args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
     return { exit: done.status, answer: (done.stdout + done.stderr).replaceAll('\r\n', '\n') };
   }
-  /** What does not hold stays in the report, so that steps which catch it do not pass. */
-  #holds(look) {
-    try { return look(); } catch (error) { this.report.failures.push(String(error?.message ?? error).slice(0, 3000) || 'without a word'); throw error; } finally { this.keep(); }
+  /** Each thing done stands in the report as failed from before it begins, and is taken out only when it held: steps that catch a failure do not pass. */
+  #holds(did, look) {
+    const { failures } = this.report, begun = { did, why: 'it began and did not hold' }; failures.push(begun);
+    try { const seen = look(); failures.splice(failures.indexOf(begun), 1); return seen; } catch (error) { begun.why = words(error).slice(0, 3000); throw error; } finally { this.keep(); }
   }
   #command(as, argv, { exit = 0, wants = [], cwd } = {}) {
     for (const [at, arg] of argv.entries()) if (WORDS.includes(arg)) assert.match(argv[at + 1] ?? '', /rehearsal/i, `${arg} must say that this is a rehearsal`);
@@ -33,12 +38,12 @@ export class Rehearsal {
     return done.answer;
   }
   /** A command of an agent's session. */
-  agent(role, argv, options) { return this.#holds(() => { assert.notEqual(role, this.human, 'agent() takes no human'); return this.#command(role, argv, options); }); }
+  agent(role, argv, options) { return this.#holds('agent()', () => { assert.notEqual(role, this.human, 'agent() takes no human'); return this.#command(role, argv, options); }); }
   /** A command of the human, typed in a terminal of their own. */
-  asHuman(argv, options) { return this.#holds(() => this.#command(this.human, argv, options)); }
+  asHuman(argv, options) { return this.#holds('asHuman()', () => this.#command(this.human, argv, options)); }
   /** Something looked at between two commands: it throws or gives false when it does not hold, and is waited for by the steps, not here. */
   check(name, look) {
-    return this.#holds(() => {
+    return this.#holds('check()', () => {
       const seen = look();
       assert.ok(typeof seen?.then !== 'function', `"${name}" gave a promise: await it first, then check`); assert.notEqual(seen, false, `"${name}" does not hold`);
       this.report.steps.push({ check: String(name), seen: seen === undefined ? 'holds' : JSON.parse(JSON.stringify(seen) ?? '"holds"') }); return seen;
@@ -52,7 +57,7 @@ export class Rehearsal {
   module(name) { return import(`/rehearsal/candidate/dist/${name}.js`); }
   /** A worktree of one invented repository, as the workers' folders are. */
   folder(name) {
-    return this.#holds(() => {
+    return this.#holds('folder()', () => {
       const git = (...args) => { const done = this.#spawn(['git', ['-c', 'user.name=Rehearsal', '-c', 'user.email=rehearsal@example.test', ...args]], this.env); assert.equal(done.exit, 0, done.answer); };
       const base = '/rehearsal/repository', path = `/rehearsal/folders/${name}`;
       if (!this.based) { git('init', '-q', '-b', 'main', base); git('-C', base, 'commit', '-q', '--allow-empty', '-m', 'Rehearsal'); this.based = true; }
