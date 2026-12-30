@@ -2,6 +2,7 @@
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { inLook, once } from './look.js';
+import { roleRuns } from './placement.js';
 import { activeStop } from './control.js';
 import { DEPENDENCIES_DONE_SQL } from './task-readiness.js';
 import { placedFor, readyRows } from './pick.js';
@@ -91,7 +92,9 @@ function reservedHeavy(s: Store): number | undefined {
     // Open is not enough: a delayed task or one waiting on a prerequisite cannot reserve ahead of it.
     const rows = readyRows(s).rows.filter(heavyTask);
     const busy = managedOwners(s);
-    const assigned = rows.find(row => busy.get(row.owner) === false && !stopped(s, row.owner) && placedFor(s, row, row.owner));
+    // As in pick, judge a launching owner at the effort it will start with until its session runs.
+    const assigned = rows.find(row => busy.get(row.owner) === false && !stopped(s, row.owner)
+      && placedFor(s, row, row.owner, !roleRuns(s, row.owner)));
     if (assigned) return assigned.id;
     const pending = startsAsked(s).find(start => !start.read && rows.some(row => start.task === `T${row.id}`));
     if (pending) return Number(pending.task.slice(1));
