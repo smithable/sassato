@@ -15,9 +15,12 @@ const { createServer } = require('node:net');
 const args = process.argv.slice(2), mode = process.env.FAKE_CODEX ?? 'ok';
 require('node:fs').appendFileSync(${JSON.stringify(join(dir, 'calls'))}, JSON.stringify(args) + '\\n');
 if (args[0] === 'exec') {
+  const tries = require('node:fs').readFileSync(${JSON.stringify(join(dir, 'calls'))}, 'utf8').split('\\n').filter((line) => line.startsWith('["exec"')).length;
   if (mode === 'seed-fails') process.exit(3);
-  if (mode !== 'no-thread') console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thread-seeded' }));
-  process.exit(0);
+  if (mode === 'seed-hangs') return setInterval(() => {}, 1000);
+  if (mode !== 'no-thread') console.log(JSON.stringify({ type: 'thread.started', thread_id: tries > 1 ? 'thread-second' : 'thread-seeded' }));
+  process.exitCode = mode === 'fails-once' && tries === 1 ? 3 : 0;
+  return;
 }
 if (args[0] === 'app-server') {
   if (mode === 'no-socket') setInterval(() => {}, 1000);
@@ -46,9 +49,38 @@ test('the seed is one fixed line, run with the role settings, and its thread is 
 
 for (const mode of ['seed-fails', 'no-thread']) test(`a seed that ${mode === 'seed-fails' ? 'exits non-zero' : 'leaves no thread line'} ends the generation before it registers (T2425)`, async t => {
   const f = fake(t), { out, log } = entries();
-  await assert.rejects(seedThread(f.codex, f.dir, [], { ...process.env, FAKE_CODEX: mode }, join(f.dir, 'seed.log'), log, { role: 'x' }), /The seed turn ended with/);
+  await assert.rejects(seedThread(f.codex, f.dir, [], { ...process.env, FAKE_CODEX: mode }, join(f.dir, 'seed.log'), log, { role: 'x' }, 30_000, { pauseMs: 0 }), /The seed turn ended with .* after 2 attempt/);
+  assert.equal(f.calls().length, 2, 'tried once more, and no more than that');
   assert.equal(out.at(-1).step, 'seed ended', 'the end is logged with its code and thread');
   assert.equal(out.at(-1).thread, null);
+});
+
+test('a seed that fails once is tried again, and only the thread of the attempt that ended well is kept (T2487)', async t => {
+  const f = fake(t), { out, log } = entries();
+  let asked = 0;
+  const thread = await seedThread(f.codex, f.dir, [], { ...process.env, FAKE_CODEX: 'fails-once' }, join(f.dir, 'seed.log'), log, { role: 'x' }, 30_000, { pauseMs: 0, again: () => { asked++; } });
+  assert.equal(thread, 'thread-second');
+  assert.equal(asked, 1);
+  assert.equal(f.calls().length, 2);
+  assert.deepEqual(out.map((entry) => [entry.step, entry.attempt]), [['seed started', 1], ['seed ended', 1], ['seed started', 2], ['seed ended', 2]]);
+});
+
+test('no second seed call is made when the check before it refuses, as under a STOP (T2487)', async t => {
+  const f = fake(t), { log } = entries();
+  await assert.rejects(seedThread(f.codex, f.dir, [], { ...process.env, FAKE_CODEX: 'fails-once' }, join(f.dir, 'seed.log'), log, { role: 'x' }, 30_000, { pauseMs: 0, again: () => { throw new Error('STOP prevents the bootstrap'); } }), /STOP prevents/);
+  assert.equal(f.calls().length, 1);
+});
+
+test('a seed that runs out the budget is not tried again (T2487)', async t => {
+  const f = fake(t), { out, log } = entries();
+  await assert.rejects(seedThread(f.codex, f.dir, [], { ...process.env, FAKE_CODEX: 'seed-hangs' }, join(f.dir, 'seed.log'), log, { role: 'x' }, 2000, { pauseMs: 0, minMs: 500 }), /a timeout and no thread after 1 attempt/);
+  assert.deepEqual(out.map((entry) => entry.step), ['seed started', 'seed ended']);
+});
+
+test('a fast failure with too little of the budget left for another attempt is not tried again (T2487)', async t => {
+  const f = fake(t), { log } = entries();
+  await assert.rejects(seedThread(f.codex, f.dir, [], { ...process.env, FAKE_CODEX: 'seed-fails' }, join(f.dir, 'seed.log'), log, { role: 'x' }, 10_000), /after 1 attempt/);
+  assert.equal(f.calls().length, 1);
 });
 
 test('the app server opens its socket in the generation folder and the sidecar is started with the thread (T2425)', async t => {
