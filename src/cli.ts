@@ -375,6 +375,7 @@ Server:     serve --origin https://NAME [--host ADDRESS] [--port 8400] [--backup
             snapshot key NEW_FILE | snapshot download s3://BUCKET/FOLDER NEW_DIR --backup-key FILE [--at ID]
             With SASSATO_SERVER and SASSATO_API_KEY_FILE set, commands run on that server.
 Maintenance: migrate | doctor | backup NEW_FILE --as HUMAN | restore BACKUP --db NEW_FILE
+            (a backup leaves out a server's keys and passkeys: snapshot take DIR holds both files)
              machine (system load only)
              version [--latest] (--latest asks GitHub for the newest release; nothing else asks for it)
              web [--port N] (the read-only page for this computer, at http://localhost:8300/ unless N is given)
