@@ -30,7 +30,9 @@ async function fixture(t, options = {}) {
   initWorkspace(seed, 'team', undefined, ['alice', 'bob']);
   seed.actor = 'builder';
   const running = await startServer({ database, workspace: 'team', origin, port, ...options }), state = new ServerState(database);
-  t.after(async () => { state.close(); seed.close(); await running.close(); rmSync(dir, { recursive: true, force: true }); });
+  let stopped;
+  const stop = () => stopped ??= running.close();
+  t.after(async () => { state.close(); seed.close(); await stop(); rmSync(dir, { recursive: true, force: true }); });
   const key = (role = 'builder', more) => state.addKey('team', role, 'alice', { machine: 'laptop', ...more });
   const env = (secret, more = {}) => ({ PATH: process.env.PATH, HOME: dir, SASSATO_SERVER: `http://127.0.0.1:${port}`, SASSATO_API_KEY_FILE: keyFile(dir, secret), SASSATO_OFFLINE: 'off', ...more });
   const start = (secret, args, more) => {
@@ -44,7 +46,7 @@ async function fixture(t, options = {}) {
   const cli = (secret, args, more) => start(secret, args, more).done;
   const json = async (secret, ...args) => { const r = await cli(secret, [...args, '--json']); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
   const http = (method, path, value, headers = {}) => new Promise((done, fail) => {
-    const req = request({ host: '127.0.0.1', port, method, path, headers: { Host: `localhost:${port}`, ...(method === 'POST' ? { Origin: origin, 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => {
+    const req = request({ host: '127.0.0.1', port, method, path, agent: false, headers: { Host: `localhost:${port}`, ...(method === 'POST' ? { Origin: origin, 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => {
       let text = '';
       res.on('data', (part) => { text += part; });
       res.on('end', () => done({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) }));
@@ -74,7 +76,7 @@ async function fixture(t, options = {}) {
     const { challenge } = begun.json().publicKey, sent = { challenge, assertion: device.assert(challenge, origin, given) };
     return Object.assign(await http('POST', '/write/finish', sent, { Cookie: cookie }), { sent });
   }
-  return { dir, database, port, origin, seed, state, key, cli, start, json, http, enrol, signIn, write, shown, answer, stop: running.close };
+  return { dir, database, port, origin, seed, state, key, cli, start, json, http, enrol, signIn, write, shown, answer, stop };
 }
 const until = async (ready, what) => { for (let i = 0; i < 200; i++) { if (await ready()) return; await new Promise((r) => setTimeout(r, 50)); } assert.fail(`timed out: ${what}`); };
 

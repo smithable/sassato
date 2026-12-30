@@ -8,7 +8,7 @@ form.write .row{display:flex;gap:.5rem;align-items:baseline}form.write :is(texta
 button{font:inherit;font-weight:650;padding:.55rem 1rem;border:0;border-radius:.45rem;background:#146653;color:#fff;cursor:pointer;justify-self:start}button:disabled{opacity:.55;cursor:default}
 button.plain{background:none;color:inherit;border:1px solid currentColor;padding:.3rem .7rem}[role=status]{min-height:1.5rem;overflow-wrap:anywhere}
 pre.secret{white-space:pre-wrap;overflow-wrap:anywhere;padding:.8rem;border:1px solid var(--line);border-radius:.4rem;background:var(--paper)}section{margin-top:2rem}[hidden]{display:none!important}form.write .fields{display:grid;gap:.7rem}
-.review{margin:0}.review article{padding:1rem;border:1px solid var(--line);border-radius:.4rem;background:var(--paper)}.review [data-field],.review li{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:.6rem}.review [data-field=answer]{border-left:.3rem solid #146653;padding-left:.6rem}
+.review{display:grid;gap:.7rem;margin:0}.review p{margin:0}.review article{padding:1rem;border:1px solid var(--line);border-radius:.4rem;background:var(--paper)}.review [data-field],.review li{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:.6rem}.review [data-field=answer]{border-left:.3rem solid #146653;padding-left:.6rem}
 header nav{flex-wrap:wrap}
 </style>`;
 const script = '<script type="module" src="/app.js"></script>';
