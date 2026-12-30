@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -85,7 +85,8 @@ export async function serving(t, f, database, { port, device } = {}) {
     const env = { HOME: home, SASSATO_SERVER: `http://127.0.0.1:${port}`, SASSATO_API_KEY_FILE: file, SASSATO_WORKSPACE: WORKSPACE, SASSATO_ROLE: role, ...more };
     const start = (...args) => { const each = begin(args, env, f.dir); f.children.push(each); return each; }, run = (...args) => start(...args).done;
     const json = async (...args) => { const r = await run(...args, '--json'); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`); return JSON.parse(r.stdout); };
-    return { env, home, start, run, json, copies: () => existsSync(join(home, '.local/share/sassato/servers')) };
+    return { env, home, start, run, json, copies: () => existsSync(join(home, '.local/share/sassato/servers')),
+      copied: () => existsSync(join(home, '.local/share/sassato/servers')) && readdirSync(join(home, '.local/share/sassato/servers'), { recursive: true }).some((name) => name.endsWith('copy.json')) };
   }
   return { database, port, origin, state, http, person, agent, up, down };
 }
@@ -130,10 +131,11 @@ export function differences(before, after) {
 }
 
 /** Another process that writes to the database for this long, so that every other write waits behind it; `ended` when it is done. */
-export async function writing(database, ms) {
+export async function writing(f, database, ms) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `import { DatabaseSync } from 'node:sqlite';
     const db = new DatabaseSync(process.argv[1]); db.exec('PRAGMA busy_timeout=10000; BEGIN IMMEDIATE'); console.log('writing');
     setTimeout(() => { db.exec('COMMIT'); db.close(); }, Number(process.argv[2]));`, database, String(ms)], { stdio: ['ignore', 'pipe', 'inherit'] });
+  f.children.push({ child });
   await once(child.stdout, 'data');
   return { ended: once(child, 'close') };
 }

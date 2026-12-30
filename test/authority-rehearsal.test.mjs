@@ -74,6 +74,8 @@ gap('old-copy-writable', 'nothing marks the database that was moved, so both cop
   assert.equal(JSON.parse(here.stdout).id, there.id, 'two different tasks have the same number');
   // Told to use the server, a command still writes to a file it is given.
   assert.equal((await builder.run('add', 'Past the server', '--db', f.old)).status, 0);
+  const past = (path) => { const s = f.as('alice', path), n = s.all("SELECT 1 FROM tasks WHERE title='Past the server'").length; s.close(); return n; };
+  assert.deepEqual([past(f.old), past(server)], [1, 0]);
   // A second server starts on the same database, and one on the old copy.
   for (const database of [server, f.old]) {
     const port = await freePort(), second = await startServer({ database, workspace: WORKSPACE, origin: `http://localhost:${port}`, port });
@@ -82,8 +84,10 @@ gap('old-copy-writable', 'nothing marks the database that was moved, so both cop
   // Taking away the right to write does not hold: the first command that is refused gives the file its right back, and then
   // only the side file that SQLite left behind is still in the way.
   chmodSync(f.old, 0o400);
-  if (process.getuid() !== 0) refused(await begin(['add', 'Refused'], local, f.dir).done, 1, /readonly/);
-  assert.equal(statSync(f.old).mode & 0o777, 0o600);
+  if (process.getuid() !== 0) {
+    refused(await begin(['add', 'Refused'], local, f.dir).done, 1, /readonly/);
+    assert.equal(statSync(f.old).mode & 0o777, 0o600);
+  }
   for (const end of ['-wal', '-shm']) rmSync(f.old + end, { force: true });
   const again = await begin(['add', 'And taken again'], local, f.dir).done;
   assert.equal(again.status, 0, again.stderr);
@@ -143,6 +147,8 @@ gap('supervised-workers', 'a supervised worker cannot work through the server, n
   json(await fake.ask(2, 'supervise', 'reconcile', '--session-id', 'conversation-2'));
   const human = new Store(f.db, 'human'); human.use('demo'); t.after(() => human.close());
   const [stop] = requestStop(human, ['builder']);
+  const read = await remote('show', f.task.id);
+  assert.equal(read.status, 0, read.stderr);
   // Reconciled and running, it still writes nothing there: the server does not pass its generation and token on.
   for (const args of [['note', f.task.id, 'Through the server'], ['checkpoint', 'save', '--current', 'a', '--next', 'b', '--notes', 'c'], ['stopped', stop.id], ['wake', '--settle', '0', '--timeout', '5']])
     refused(await remote(...args), 4, /Managed worker generation is missing or stale/);
@@ -203,7 +209,7 @@ test('STOP during a save: each save is whole or refused, nothing starts after it
   const answer = await alice.ask({ type: 'answer', question: ids.question, shown: await alice.shown(ids.question), choice: 1, close: false });
   assert.equal(answer.status, 200, answer.text);
   // Another process holds the database, so that all of these are under way, and STOP lands among them.
-  const held = await writing(w.database, 1500), saves = notes.map((note) => builder.start('note', ids.doing, note)), takes = tasks.map((task) => builder.start('take', task));
+  const held = await writing(f, w.database, 1500), saves = notes.map((note) => builder.start('note', ids.doing, note)), takes = tasks.map((task) => builder.start('take', task));
   await new Promise((r) => setTimeout(r, 400));
   assert.ok([...saves, ...takes].every((each) => each.status === undefined), 'all of it still under way');
   assert.equal((await alice.write({ type: 'machine-stop', machine: 'laptop' })).status, 200);
@@ -267,10 +273,11 @@ gap('offline-hours-default', 'a new key may work four hours without the server u
   assert.equal(hours, 4);
   const secret = w.state.addKey(WORKSPACE, (addRole(f, w), 'helper'), 'alice', { machine: 'tablet' }).secret, helper = w.agent('helper', secret);
   await helper.json('add', 'Its first command');
-  await until(() => helper.copies(), 'a copy of the workspace on a machine nobody had decided about');
+  await until(() => helper.copied(), 'a copy of the workspace on a machine nobody had decided about');
   // The machine can refuse it by itself too.
   const own = w.agent('builder', w.state.addKey(WORKSPACE, 'builder', 'alice', { machine: 'laptop' }).secret, { SASSATO_OFFLINE: 'off' });
   await own.json('add', 'With no copy');
+  await new Promise((r) => setTimeout(r, 1000));
   assert.equal(own.copies(), false);
 });
 const addRole = (f, w) => { const s = f.as('alice', w.database); setRole(s, 'helper', { kind: 'agent', provider: 'claude' }); s.close(); };
@@ -352,14 +359,18 @@ gap('backup-without-access', 'a plain backup leaves out keys and passkeys withou
   const { f, ids, w, alice, human } = await twoMachines(t), back = join(f.dir, 'back', 'state.db');
   assert.equal((await alice.write({ type: 'answer', question: ids.question, shown: await alice.shown(ids.question), choice: 1, close: false })).status, 200);
   const last = await freeze(f, w, human);
-  await move(f, w.database, back);
+  const local = { HOME: f.home, SASSATO_WORKSPACE: WORKSPACE }, file = join(f.dir, 'plain.db');
+  const made = await begin(['backup', file, '--db', w.database, '--as', 'alice'], local, f.dir).done;
+  assert.equal(made.status, 0, made.stderr);
+  assert.doesNotMatch(made.stdout + made.stderr, /passkey|\bkeys?\b|state-server/i);
+  await restoreDatabase(file, back);
   assert.deepEqual(last.proofs, [`${ids.question} true`]);
   assert.deepEqual([ledger(back).proofs, ledger(back).access], [[`${ids.question} null`], null]);
 });
 
 gap('older-snapshot', 'a snapshot from before a STOP and a revoked key brings back neither, and nothing says so', async (t) => {
   const { f, w, human, builder, secrets } = await twoMachines(t), folder = join(f.dir, 'snapshots');
-  const { id } = await builder.json('add', 'Work for later', '--for', 'builder');
+  const { id } = await builder.json('add', 'Work for later', '--for', 'builder'), now = await builder.json('add', 'Work for now', '--for', 'builder');
   const taken = await takeSnapshot([w.database, serverStatePath(w.database)], folder);
   w.state.revokeKey(WORKSPACE, w.state.keys(WORKSPACE).find((key) => key.role === 'reviewer').id);
   await freeze(f, w, human);
@@ -368,6 +379,9 @@ gap('older-snapshot', 'a snapshot from before a STOP and a revoked key brings ba
   state.close();
   const person = f.as('alice', old);
   assert.equal(stopStatus(person).length, 0);
+  const served = await serving(t, f, old);
+  for (const [role, ...args] of [['reviewer', 'tasks'], ['builder', 'take', now.id]]) { const r = await served.agent(role, secrets[role]).run(...args); assert.equal(r.status, 0, r.stderr); }
+  await served.down();
   // What holds today: the person stops every role in the restored file before anything serves it.
   requestStop(person, [], { all: true });
   const again = await serving(t, f, old);
