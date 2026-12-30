@@ -1,4 +1,5 @@
 // What waits on one human, for a local page that a viewer role reads (T3787).
+import { createHash } from 'node:crypto';
 import { type Store, type Row } from './storage.js';
 import { check } from './errors.js';
 import { shellCommands } from './relay-approval.js';
@@ -22,6 +23,19 @@ function questionCard(row: Row, human: string, commands: boolean): Row {
   };
 }
 
+/** Names a question exactly as the server's page showed it to this human, so that an answer to other words is refused. */
+const shownMark = (s: Store, human: string, card: Row): string => createHash('sha256')
+  .update(JSON.stringify([s.workspace, human, card.id, card.task_id, card.title, card.asked_by, card.question, card.options, card.recommendation, card.command, card.rule])).digest('base64url');
+
+/** `rule`: it decides a rule proposal, whose task any answer closes (tasks.ts). */
+const answerCard = (s: Store, row: Row, human: string): Row => { const card = { ...questionCard(row, human, true), rule: !!s.get('SELECT 1 FROM rule_proposals WHERE workspace_id=? AND question_id=?', s.ws, Number(String(row.id).slice(1))) }; return { ...card, shown: shownMark(s, human, card) }; };
+
+/** One pending question of this human, as the server's page shows it now. */
+export function questionFor(s: Store, human: string, ref: string): Row | undefined {
+  const row = humanQueue(s, { forRole: human }).find((each) => each.kind === 'question' && each.id === ref);
+  return row && answerCard(s, row, human);
+}
+
 export function questionsFor(s: Store, human: string): Row[] {
   return humanQueue(s, { forRole: human }).filter((row) => row.kind === 'question').map((row) => questionCard(row, human, false));
 }
@@ -29,7 +43,7 @@ export function questionsFor(s: Store, human: string): Row[] {
 /** Match the Tasks page's work-only visibility. Expose just the title and ID of a human's work. */
 export function questionQueueFor(s: Store, human: string, commands = false): Row[] {
   return humanQueue(s, { forRole: human, workTasksOnly: true }).map((row) => row.kind === 'question'
-    ? { kind: 'question', ...questionCard(row, human, commands) }
+    ? { kind: 'question', ...(commands ? answerCard(s, row, human) : questionCard(row, human, false)) }
     : { kind: 'task', id: row.id, title: shown(row.title).text });
 }
 

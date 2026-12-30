@@ -21,6 +21,7 @@
     "web/markdown.mjs",
     "web/server-pages.mjs",
     "web/app.js",
+    "web/review-card.mjs",
     "web/README.md",
     "scripts/install.sh",
     "scripts/finish-supervisor-install.mjs",

@@ -66,7 +66,7 @@ refresh if needed. The task list shows titles, statuses, owners and update times
 searches titles and IDs. Session cards show checkpoint summaries and task IDs.
 Treat the page as local operational data. Keep it off reverse proxies and public bindings.
 For use from elsewhere there is `sassato serve`, with a passkey to sign in ([docs/server.md](../docs/server.md)):
-`server-pages.mjs` and `app.js` belong to it and are no part of this view.
+`server-pages.mjs`, `app.js` and `review-card.mjs` belong to it and are no part of this view.
 
 ## Check
 

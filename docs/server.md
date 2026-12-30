@@ -70,15 +70,22 @@ The first page is *Now*, as in the local web view, and questions are answered un
 
 ## What the signature proves
 
-Each answer, message, task, key and passkey change in the web app asks for your passkey. The device signs the
-exact content, including the question as you saw it; if the question changed meanwhile, the answer is refused.
+Each answer, message, task, key and passkey change in the web app asks for your passkey. The device signs the exact content.
+
+An answer is read once more before it is signed: the question, its choices, recommendation and command, your answer in full and whether
+the task is closed, word for word as they will be signed, for you in this workspace. Any answer to a rule proposal closes its task: the page says so and offers no choice. *Go back* saves nothing. If any of it changed since the page
+was opened, the answer is refused and you read the new question. Only the person a question waits for can answer it here. An answer runs no command.
+
+If the reply to a save is lost, the page does not send it again. It asks the server, which ends that confirmation and says whether
+the answer was saved. A reply that the page cannot read counts as lost: it then says neither that the answer was saved nor that it was not.
+
 The signature is stored with the record. `sassato show H12` checks it again and gives:
 
 ```json
 "verified": { "valid": true, "by": "alice", "method": "passkey", "passkey": "P1", "at": "…", "proof": "E345" }
 ```
 
-`valid` is false when the record no longer says what was signed, or when the passkey is not one the server registered for that
+`valid` is false when the record no longer says what was signed (for an answer: also its question, choices, recommendation or command), or when the passkey is not one the server registered for that
 human. A task that was edited later has `"edited": true` as well: that is ordinary, but what it says now is not signed.
 `inbox` and wake text show the same. No agent can make such a record through the API.
 

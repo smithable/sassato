@@ -13,7 +13,9 @@ import { runsHere } from '../dist/server-client.js';
 import { planCommand } from '../dist/server-commands.js';
 import { serverStatePath, ServerState } from '../dist/server-state.js';
 import { send } from '../dist/coordination.js';
+import { proposeRule } from '../dist/rules.js';
 import { startServer } from '../dist/server.js';
+import { SignedWrites, verifiedBy } from '../dist/signed-writes.js';
 import { Store } from '../dist/storage.js';
 import { addTask, askHuman } from '../dist/tasks.js';
 import { relyingParty, verifyAssertion, verifyRegistration } from '../dist/webauthn.js';
@@ -29,7 +31,9 @@ async function fixture(t, options = {}) {
   initWorkspace(seed, 'team', undefined, ['alice', 'bob']);
   seed.actor = 'builder';
   const running = await startServer({ database, workspace: 'team', origin, port, ...options }), state = new ServerState(database);
-  t.after(async () => { state.close(); seed.close(); await running.close(); rmSync(dir, { recursive: true, force: true }); });
+  let stopped;
+  const stop = () => stopped ??= running.close();
+  t.after(async () => { state.close(); seed.close(); await stop(); rmSync(dir, { recursive: true, force: true }); });
   const key = (role = 'builder', more) => state.addKey('team', role, 'alice', { machine: 'laptop', ...more });
   const env = (secret, more = {}) => ({ PATH: process.env.PATH, HOME: dir, SASSATO_SERVER: `http://127.0.0.1:${port}`, SASSATO_API_KEY_FILE: keyFile(dir, secret), SASSATO_OFFLINE: 'off', ...more });
   const start = (secret, args, more) => {
@@ -43,7 +47,7 @@ async function fixture(t, options = {}) {
   const cli = (secret, args, more) => start(secret, args, more).done;
   const json = async (secret, ...args) => { const r = await cli(secret, [...args, '--json']); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
   const http = (method, path, value, headers = {}) => new Promise((done, fail) => {
-    const req = request({ host: '127.0.0.1', port, method, path, headers: { Host: `localhost:${port}`, ...(method === 'POST' ? { Origin: origin, 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => {
+    const req = request({ host: '127.0.0.1', port, method, path, agent: false, headers: { Host: `localhost:${port}`, ...(method === 'POST' ? { Origin: origin, 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => {
       let text = '';
       res.on('data', (part) => { text += part; });
       res.on('end', () => done({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) }));
@@ -61,13 +65,19 @@ async function fixture(t, options = {}) {
     const reply = await http('POST', '/login/finish', { challenge, assertion });
     return { reply, challenge, assertion, cookie: reply.headers['set-cookie']?.[0].split(';')[0] };
   }
+  /** The mark of a question as the page shows it to this person now. */
+  async function shown(cookie, question) {
+    const page = (await http('GET', '/questions', undefined, { Cookie: cookie })).text;
+    return new RegExp(`name="question" value="${question}"><input type="hidden" name="shown" value="([\\w-]{43})"`).exec(page)?.[1];
+  }
+  const answer = async (cookie, question, more) => ({ type: 'answer', question, shown: await shown(cookie, question), ...more });
   async function write(device, cookie, action, given = {}) {
     const begun = await http('POST', '/write/begin', { action }, { Cookie: cookie });
     if (begun.status !== 200) return begun;
     const { challenge } = begun.json().publicKey, sent = { challenge, assertion: device.assert(challenge, origin, given) };
     return Object.assign(await http('POST', '/write/finish', sent, { Cookie: cookie }), { sent });
   }
-  return { dir, database, port, origin, seed, state, key, cli, start, json, http, enrol, signIn, write };
+  return { dir, database, port, origin, seed, state, key, cli, start, json, http, enrol, signIn, write, shown, answer, stop };
 }
 const until = async (ready, what) => { for (let i = 0; i < 200; i++) { if (await ready()) return; await new Promise((r) => setTimeout(r, 50)); } assert.fail(`timed out: ${what}`); };
 
@@ -228,7 +238,7 @@ test('an answer signed in the web app shows agents that it is the human\'s, unti
   const now = (await f.http('GET', '/', undefined, { Cookie: cookie })).text;
   assert.match(now, /with your passkey[\s\S]*Ship version four\?/);
   assert.doesNotMatch(now, /sassato answer/, 'no command where a passkey signs the answer');
-  const done = await f.write(device, cookie, { type: 'answer', question: first, choice: 1, notes: 'After lunch' });
+  const done = await f.write(device, cookie, await f.answer(cookie, first, { choice: 1, notes: 'After lunch' }));
   assert.equal(done.status, 200, done.text);
   const shown = await f.json(secret, 'show', first);
   assert.equal(shown.answer, '1: Yes\nAfter lunch');
@@ -239,7 +249,7 @@ test('an answer signed in the web app shows agents that it is the human\'s, unti
   f.seed.db.prepare('UPDATE questions SET answer=? WHERE id=?').run('2: No', Number(first.slice(1)));
   assert.equal((await f.json(secret, 'show', first)).verified.valid, false);
 
-  const second = ask('Delete the old bucket?'), begun = (await f.http('POST', '/write/begin', { action: { type: 'answer', question: second, choice: 1 } }, { Cookie: cookie })).json().publicKey;
+  const second = ask('Delete the old bucket?'), begun = (await f.http('POST', '/write/begin', { action: await f.answer(cookie, second, { choice: 1 }) }, { Cookie: cookie })).json().publicKey;
   f.seed.db.prepare('UPDATE questions SET question=? WHERE id=?').run('Delete every bucket?', Number(second.slice(1)));
   const late = await f.http('POST', '/write/finish', { challenge: begun.challenge, assertion: device.assert(begun.challenge, f.origin) }, { Cookie: cookie });
   assert.equal(late.status, 409);
@@ -247,9 +257,176 @@ test('an answer signed in the web app shows agents that it is the human\'s, unti
   assert.equal((await f.json(secret, 'show', second)).status, 'pending');
 
   const { device: bobs } = await f.enrol('bob');
-  assert.equal((await f.write(bobs, cookie, { type: 'answer', question: second, choice: 1 })).status, 403, 'another person\'s passkey');
-  assert.equal((await f.write(device, cookie, { type: 'answer', question: second, notes: '2' })).status, 409, 'a bare number is not a note');
-  assert.equal((await f.write(device, cookie, { type: 'answer', question: second })).status, 400);
+  assert.equal((await f.write(bobs, cookie, await f.answer(cookie, second, { choice: 1 }))).status, 403, 'another person\'s passkey');
+  assert.equal((await f.write(device, cookie, await f.answer(cookie, second, { notes: '2' }))).status, 409, 'a bare number is not a note');
+  const empty = await f.write(device, cookie, await f.answer(cookie, second));
+  assert.equal(empty.status, 400);
+  assert.match(empty.text, /Choose an option or write a note/);
+});
+
+test('a rule proposal\'s task is signed as closed, since any answer to it closes it', async (t) => {
+  const f = await asked(t), { question_id: question, task_id: task } = proposeRule(f.seed, 'team.lunch', 'Lunch is at noon', { forHuman: 'alice' });
+  const decisionOf = async (action) => JSON.parse((await f.begin(action)).json().payload)[7];
+  assert.equal((await decisionOf(await f.answer(f.cookie, f.question, { choice: 1 }))).closes, false);
+  const action = await f.answer(f.cookie, question, { choice: 2 }), otherwise = await f.begin({ ...action, close: false });
+  assert.equal(otherwise.status, 400);
+  assert.match(otherwise.text, /always closes its task/);
+  const begun = (await f.begin(action)).json();
+  assert.equal(JSON.parse(begun.payload)[7].closes, true);
+  assert.equal((await f.finish(begun.publicKey.challenge)).status, 200);
+  assert.equal(f.seed.task(task).status, 'done');
+  assert.equal(verifiedBy(f.seed, question).valid, true);
+});
+
+/** Alice signed in, with one question that has everything a card can show. */
+async function asked(t, options) {
+  const f = await fixture(t, options), { device } = await f.enrol(), { cookie } = await f.signIn(device);
+  const task = addTask(f.seed, { title: 'Release' }).id;
+  const ask = (more) => askHuman(f.seed, task, { question: 'Ship version four?', options: ['Yes', 'No'], recommendation: 'Yes', command: 'sassato note T1 Shipped', forRole: 'alice', ...more }).id;
+  const question = ask(), number = Number(question.slice(1));
+  const begin = (action, who = cookie) => f.http('POST', '/write/begin', { action }, { Cookie: who });
+  const finish = (challenge, who = cookie, by = device) => f.http('POST', '/write/finish', { challenge, assertion: by.assert(challenge, f.origin) }, { Cookie: who });
+  const settle = (challenge, who = cookie, ref = question) => f.http('POST', '/write/settle', { question: ref, challenge }, { Cookie: who });
+  const row = () => f.seed.get('SELECT status,answer FROM questions WHERE id=?', number);
+  const untouched = () => { assert.deepEqual({ ...row() }, { status: 'pending', answer: null }); assert.equal(f.seed.get("SELECT count(*) n FROM events WHERE entity='signed-write'").n, 0); assert.equal(f.seed.get("SELECT count(*) n FROM messages WHERE body LIKE '%answered by%'").n, 0); };
+  return { ...f, device, cookie, task, ask, question, number, begin, finish, settle, row, untouched };
+}
+
+test('the passkey signs the decision as the page showed it: every part, for this person, workspace and question', async (t) => {
+  const f = await asked(t), action = await f.answer(f.cookie, f.question, { choice: 1, notes: 'After lunch', close: true }), begun = (await f.begin(action)).json();
+  assert.equal(createHash('sha256').update(begun.payload).digest('base64url'), begun.publicKey.challenge, 'what is shown is what is signed');
+  const [format, origin, workspace, human, , , signed, decision] = JSON.parse(begun.payload);
+  assert.deepEqual([format, origin, workspace, human], ['sassato-signed-write-v1', f.origin, 'team', 'alice']);
+  assert.deepEqual(signed, action);
+  assert.deepEqual(decision, { task: f.task, title: 'Release', asked_by: 'builder', question: 'Ship version four?', options: ['Yes', 'No'], recommendation: 'Yes', command: 'sassato note T1 Shipped', answer: '1: Yes\nAfter lunch', closes: true });
+  assert.equal((await f.finish(begun.publicKey.challenge)).status, 200);
+  assert.equal(f.seed.get('SELECT status FROM tasks').status, 'done', 'closed, as signed');
+  assert.equal(JSON.parse(f.seed.get("SELECT detail FROM events WHERE entity='signed-write'").detail).payload, begun.payload);
+  // Later, the proof stands only for the same decision.
+  assert.equal(verifiedBy(f.seed, f.question).valid, true);
+  for (const [column, other] of [['question', 'Ship it all?'], ['options', '["Yes","Never"]'], ['recommendation', 'No'], ['command', 'sassato note T1 Deleted'], ['answer', '2: No']]) {
+    const before = f.seed.get(`SELECT ${column} v FROM questions WHERE id=?`, f.number).v, put = (value) => f.seed.db.prepare(`UPDATE questions SET ${column}=? WHERE id=?`).run(value, f.number);
+    put(other);
+    assert.equal(verifiedBy(f.seed, f.question).valid, false, column);
+    put(before);
+  }
+  assert.equal(verifiedBy(f.seed, f.question).valid, true);
+});
+
+test('an answer to words that changed after the page was opened, or after the review, is refused', async (t) => {
+  const f = await asked(t), action = await f.answer(f.cookie, f.question, { choice: 1 });
+  const changes = [['tasks', 'title', 'Release everything', 1], ['questions', 'question', 'Ship version five?', f.number], ['questions', 'options', '["No","Yes"]', f.number], ['questions', 'recommendation', 'No', f.number], ['questions', 'command', 'sassato note T1 Other', f.number]];
+  for (const [table, column, other, id] of changes) {
+    const before = f.seed.get(`SELECT ${column} v FROM ${table} WHERE id=?`, id).v, put = (value) => f.seed.db.prepare(`UPDATE ${table} SET ${column}=? WHERE id=?`).run(value, id);
+    const { challenge } = (await f.begin(action)).json().publicKey;
+    put(other);
+    for (const reply of [await f.begin(action), await f.finish(challenge)]) {
+      assert.equal(reply.status, 409, column);
+      assert.match(reply.text, /changed after you opened it/, column);
+    }
+    put(before);
+    assert.equal((await f.finish(challenge)).status, 409, 'a refused confirmation is spent');
+  }
+  f.untouched();
+  const { shown, ...without } = action;
+  assert.equal((await f.begin(without)).status, 400, 'an answer says what it was given to');
+  assert.equal((await f.begin({ ...action, shown: `${shown.slice(0, -1)}_` })).status, 409);
+  const hidden = await f.begin({ ...action, notes: 'fine\u202eton' });
+  assert.equal(hidden.status, 400);
+  assert.match(hidden.text, /cannot be seen/);
+  // Withdrawn while it is being reviewed.
+  const { challenge } = (await f.begin(action)).json().publicKey;
+  f.seed.db.prepare("UPDATE questions SET status='cancelled' WHERE id=?").run(f.number);
+  assert.match((await f.finish(challenge)).text, /already cancelled/);
+  assert.equal(f.row().answer, null);
+});
+
+test('only the person a question waits for can answer it', async (t) => {
+  const f = await asked(t), { device: bobs } = await f.enrol('bob'), { cookie: bob } = await f.signIn(bobs), action = await f.answer(f.cookie, f.question, { choice: 1 });
+  assert.equal(await f.shown(bob, f.question), undefined);
+  const others = await f.begin(action, bob), none = await f.begin({ ...action, question: 'H99' }, bob);
+  assert.deepEqual([others.status, others.text], [403, none.text], 'no word of whether it exists');
+  const { challenge } = (await f.begin(action)).json().publicKey;
+  assert.equal((await f.settle(challenge, bob)).status, 403, 'nor end the other\'s confirmation');
+  assert.equal((await f.finish(challenge, bob, bobs)).status, 409);
+  f.untouched();
+});
+
+test('a confirmation that is given up saves nothing, and cannot be used later', async (t) => {
+  const f = await asked(t), action = await f.answer(f.cookie, f.question, { choice: 1 }), { challenge } = (await f.begin(action)).json().publicKey;
+  assert.deepEqual((await f.settle(challenge)).json(), { saved: false });
+  assert.equal((await f.finish(challenge)).status, 409, 'also when the save arrives after it');
+  f.untouched();
+  assert.equal((await f.write(f.device, f.cookie, action)).status, 200, 'the question still waited');
+  for (const wrong of [[], [challenge, f.cookie, 'T1'], [7]]) assert.equal((await f.settle(...wrong)).status, 400);
+  assert.equal((await f.settle(challenge, '')).status, 403);
+});
+
+test('after a reply that was lost the page learns whether the answer was saved, also from a restarted server', async (t) => {
+  const f = await asked(t), other = f.ask({ question: 'And the notes?' }), { challenge } = (await f.begin(await f.answer(f.cookie, f.question, { choice: 1 }))).json().publicKey;
+  const left = (await f.begin(await f.answer(f.cookie, other, { choice: 2 }))).json().publicKey.challenge;
+  const { proof } = (await f.finish(challenge)).json();
+  assert.deepEqual((await f.settle(challenge)).json(), { saved: true, proof });
+  assert.deepEqual((await f.settle(challenge)).json(), { saved: true, proof }, 'asking changes nothing');
+  assert.equal((await f.finish(challenge)).status, 409);
+  assert.deepEqual((await f.settle(challenge, f.cookie, other)).json(), { saved: false }, 'only for its own question');
+  await f.stop();
+  const again = await startServer({ database: f.database, workspace: 'team', origin: f.origin, port: f.port });
+  t.after(() => again.close());
+  assert.equal((await f.settle(challenge)).status, 403, 'a restart signs people out');
+  const { cookie } = await f.signIn(f.device);
+  assert.deepEqual((await f.settle(challenge, cookie)).json(), { saved: true, proof });
+  assert.deepEqual((await f.settle(left, cookie, other)).json(), { saved: false });
+  assert.equal((await f.finish(left, cookie)).status, 409, 'what was not saved then never is');
+  assert.equal(f.seed.get("SELECT count(*) n FROM events WHERE entity='signed-write'").n, 1);
+});
+
+test('a passkey revoked, or a confirmation run out, between the review and the save saves nothing', async (t) => {
+  const f = await asked(t), { device: second } = await f.enrol(), action = await f.answer(f.cookie, f.question, { choice: 1 });
+  const first = (await f.begin(action)).json().publicKey.challenge;
+  f.state.revokePasskey('team', 'P2');
+  assert.equal((await f.finish(first, f.cookie, second)).status, 403);
+  const next = (await f.begin(action)).json().publicKey.challenge;
+  f.state.revokePasskey('team', 'P1');
+  assert.equal((await f.finish(next)).status, 403);
+  assert.equal((await f.settle(next)).status, 403);
+  f.untouched();
+  let now = Date.now();
+  const human = new Store(f.database, 'alice'), writes = new SignedWrites(relyingParty(f.origin), f.state, () => now), { device } = await f.enrol();
+  t.after(() => human.close());
+  human.use('team');
+  const { challenge } = writes.begin(human, 'session', 'alice', action), late = device.assert(challenge, f.origin);
+  now += 5 * 60_000;
+  assert.throws(() => writes.finish(human, 'session', 'alice', challenge, late, () => undefined), /expired or was already used/);
+  assert.deepEqual(writes.settle(human, 'alice', f.question, challenge), { saved: false });
+  f.untouched();
+});
+
+test('one signed answer wakes the agent once, whatever is sent again', async (t) => {
+  const f = await asked(t), { secret } = f.key(), { cursor } = await f.json(secret, 'context');
+  const waiting = f.start(secret, ['wait', '--since', String(cursor), '--settle', '0', '--timeout', '60', '--json']);
+  await new Promise((r) => setTimeout(r, 700));
+  const { sent, status } = await f.write(f.device, f.cookie, await f.answer(f.cookie, f.question, { choice: 1 }));
+  assert.equal(status, 200);
+  const woken = await waiting.done;
+  assert.equal(woken.status, 0, woken.stderr);
+  assert.match(woken.stdout, new RegExp(f.question));
+  assert.equal((await f.http('POST', '/write/finish', sent, { Cookie: f.cookie })).status, 409);
+  assert.equal((await f.settle(sent.challenge)).json().saved, true);
+  const next = JSON.parse(woken.stdout).cursor, quiet = await f.cli(secret, ['wait', '--since', String(next), '--settle', '0', '--timeout', '1', '--json']);
+  assert.doesNotMatch(quiet.stdout, new RegExp(`"${f.question}"`));
+  assert.equal(f.seed.get("SELECT count(*) n FROM events WHERE entity='question' AND action='answered'").n, 1);
+  assert.equal(f.seed.get("SELECT count(*) n FROM events WHERE entity='signed-write'").n, 1);
+  assert.equal(f.seed.get("SELECT count(*) n FROM messages WHERE body LIKE '%answered by alice%'").n, 1);
+});
+
+test('an answer that also closes the task is saved whole or not at all', async (t) => {
+  const f = await asked(t);
+  f.ask({ question: 'And the notes?' });
+  const refused = await f.write(f.device, f.cookie, await f.answer(f.cookie, f.question, { choice: 1, close: true }));
+  assert.equal(refused.status, 409, refused.text);
+  f.untouched();
+  assert.equal((await f.settle(refused.sent.challenge)).json().saved, false);
 });
 
 test('signed Questions uses the session queue and gives only questions an answer form', async (t) => {

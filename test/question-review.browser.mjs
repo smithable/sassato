@@ -12,7 +12,9 @@ import { parseCommand } from './fixtures/command-status.mjs';
 import { assertion, credential } from './fixtures/page-proof.mjs';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright-core');
-const source = name => readFileSync(new URL('../web/question-review.' + name, import.meta.url), 'utf8');
+const file = name => readFileSync(new URL('../web/' + name, import.meta.url), 'utf8');
+// The page is offline, so the card's module goes in front of the component instead of being imported.
+const source = kind => kind === 'mjs' ? file('review-card.mjs') + file('question-review.mjs').replace(/^import .*$/m, '') : file('question-review.' + kind);
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
 try {
   for (const scenario of ['deadline', 'closed', 'lost', 'late-save', 'late-check']) {

@@ -15,8 +15,9 @@ address such as `/questions#H12` and renders links in the question.
 
 The [server](../../src/server.ts) reads the signed-in person's questions.
 Its [form](../../web/server-pages.mjs) includes the command, choices, notes and
-optional task closure. It asks for a passkey on each answer. The separate
-[review component](../../web/question-review.mjs) has only been exercised with
+optional task closure. It asks for a passkey on each answer, after a
+[review](../../web/review-card.mjs) of exactly what will be signed (T6534). The
+[batch of drafts](../../web/question-review.mjs) has only been exercised with
 fictional cards in the offline browser check. The live form does not use it.
 
 ## First delivery

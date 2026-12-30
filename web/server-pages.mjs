@@ -7,9 +7,11 @@ form.write{display:grid;gap:.7rem;margin-top:1rem;max-width:46rem}form.write lab
 form.write .row{display:flex;gap:.5rem;align-items:baseline}form.write :is(textarea,input:not([type=radio],[type=checkbox]),select){width:100%;font:inherit;padding:.5rem;border:1px solid var(--line);border-radius:.4rem;background:var(--paper);color:var(--text)}
 button{font:inherit;font-weight:650;padding:.55rem 1rem;border:0;border-radius:.45rem;background:#146653;color:#fff;cursor:pointer;justify-self:start}button:disabled{opacity:.55;cursor:default}
 button.plain{background:none;color:inherit;border:1px solid currentColor;padding:.3rem .7rem}[role=status]{min-height:1.5rem;overflow-wrap:anywhere}
-pre.secret{white-space:pre-wrap;overflow-wrap:anywhere;padding:.8rem;border:1px solid var(--line);border-radius:.4rem;background:var(--paper)}section{margin-top:2rem}header nav{flex-wrap:wrap}
+pre.secret{white-space:pre-wrap;overflow-wrap:anywhere;padding:.8rem;border:1px solid var(--line);border-radius:.4rem;background:var(--paper)}section{margin-top:2rem}[hidden]{display:none!important}form.write .fields{display:grid;gap:.7rem}
+.review{display:grid;gap:.7rem;margin:0}.review p{margin:0}.review article{padding:1rem;border:1px solid var(--line);border-radius:.4rem;background:var(--paper)}.review [data-field],.review li{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:.6rem}.review [data-field=answer]{border-left:.3rem solid #146653;padding-left:.6rem}
+header nav{flex-wrap:wrap}
 </style>`;
-const script = '<script src="/app.js" defer></script>';
+const script = '<script type="module" src="/app.js"></script>';
 const status = '<p role="status" aria-live="polite"></p>';
 
 /** How a signed-in person answers what the first page shows. */
@@ -37,10 +39,11 @@ function answerForm(item) {
   if (item.withheld) return '<p class="subtle">Answer this one in a terminal on the server.</p>';
   const command = item.command ? `<p><strong>The command it asks about:</strong></p><pre class="secret">${escape(item.command)}</pre>` : "";
   const choices = item.options.map((option, index) => `<label class="row"><input type="radio" name="choice" value="${index + 1}">${index + 1}. ${escape(option)}</label>`).join("");
-  return `<p class="caption subtle">Asked by ${escape(item.asked_by)}</p>${command}${form("answer", `<input type="hidden" name="question" value="${escape(item.id)}">${choices ? `<fieldset><legend>Your choice</legend>${choices}</fieldset>` : ""}
-<label>${choices ? "Notes (optional)" : "Your answer"}<textarea name="notes" rows="2"></textarea></label><label class="row"><input type="checkbox" name="close">Also close the task</label>`, "Answer with my passkey")}`;
+  // The answer names the words it was given to (shown), so other words are refused. A reload must not put old choices beside a new question.
+  return `<p class="caption subtle">Asked by ${escape(item.asked_by)}</p>${command}<form class="write" data-action="answer" autocomplete="off"><div class="fields"><input type="hidden" name="question" value="${escape(item.id)}"><input type="hidden" name="shown" value="${escape(item.shown)}">${choices ? `<fieldset><legend>Your choice</legend>${choices}</fieldset>` : ""}
+<label>${choices ? "Notes (optional)" : "Your answer"}<textarea name="notes" rows="2"></textarea></label>${item.rule ? `<p class="caption">This decides a rule proposal: either answer closes ${escape(item.task_id)}.</p>` : '<label class="row"><input type="checkbox" name="close">Also close the task</label>'}<button>Review my answer</button></div>${status}</form>`;
 }
-export const questions = (items) => questionsPage({ at: Date.now(), value: items }, { form: answerForm, lead: "Your passkey signs each answer, so agents can see it came from you." });
+export const questions = (items) => questionsPage({ at: Date.now(), value: items }, { form: answerForm, lead: "You read each answer once more before your passkey signs it, so agents can see it came from you." });
 
 export const write = (roles) => layout("/write", "Write", `${roleList(roles)}
 <section><h2>Message to agents</h2>${form("message", `${input("To (roles separated by commas, or all)", "to", 'list="roles" required')}<label>Message<textarea name="body" rows="4" required></textarea></label><label class="row"><input type="checkbox" name="urgent">Urgent: wake them now</label>`, "Send with my passkey")}</section>
