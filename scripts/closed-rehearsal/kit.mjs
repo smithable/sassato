@@ -1,0 +1,77 @@
+// What a list of steps works with, inside the closed copy only. A step is a command of the candidate's own command line, as an
+// agent (its session's mark in the environment) or as the human (a terminal of its own and no mark), as on the machine.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { ENVIRONMENT } from './closed.mjs';
+
+const quote = (arg) => `'${arg.replaceAll("'", "'\"'\"'")}'`, typed = (words) => ['script', ['-qec', words, '/dev/null']];
+/** The options whose words stay in a record: each says that this is a rehearsal. */
+const WORDS = ['--reason', '--note', '--body', '--text', '--context', '--evidence'];
+
+export class Rehearsal {
+  constructor(plan, report) {
+    this.report = report; this.dir = '/rehearsal'; this.db = '/rehearsal/rehearsal.db';
+    this.settings = plan.settings; this.workspace = plan.settings.workspace; this.human = plan.settings.config.default_human;
+    this.env = { ...ENVIRONMENT, SASSATO_DB: this.db, SASSATO_WORKSPACE: this.workspace };
+  }
+  #spawn([program, args], env, cwd = this.dir) {
+    const done = spawnSync(program, args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    return { exit: done.status, answer: (done.stdout + done.stderr).replaceAll('\r\n', '\n') };
+  }
+  #step(as, argv, { exit = 0, wants = [], cwd } = {}) {
+    for (const [at, arg] of argv.entries()) if (WORDS.includes(arg)) assert.match(argv[at + 1] ?? '', /rehearsal/i, `${arg} must say that this is a rehearsal`);
+    const command = ['sassato', ...argv, '--as', as], human = as === this.human;
+    const done = this.#spawn(human ? typed(command.map(quote).join(' ')) : [command[0], command.slice(1)], human ? this.env : { ...this.env, SASSATO_ROLE: as }, cwd);
+    this.report.steps.push({ as, command: command.join(' '), exit: done.exit, expected: exit, answer: done.answer.slice(0, 6000) });
+    assert.equal(done.exit, exit, `${command.join(' ')}: ${done.answer.slice(0, 3000)}`);
+    for (const want of wants) assert.match(done.answer, want, command.join(' '));
+    return done.answer;
+  }
+  /** A command of an agent's session. */
+  agent(role, argv, options) { assert.notEqual(role, this.human); return this.#step(role, argv, options); }
+  /** A command of the human, typed in a terminal of their own. */
+  asHuman(argv, options) { return this.#step(this.human, argv, options); }
+  /** Something looked at between two commands. */
+  check(name, look) { const seen = look(); this.report.steps.push({ check: name, seen: seen ?? 'holds' }); return seen; }
+  /** What these steps leave out, for the reader. */
+  uncovered(text) { this.report.uncovered.push(text); }
+  /** The stand-in `name` answers a call that `starts` so with `out`, `err` and `exit`. */
+  answer(name, rules) { writeFileSync(`/rehearsal/answers/${name}.json`, JSON.stringify(rules)); }
+  /** A module of the candidate's build. */
+  module(name) { return import(`/rehearsal/candidate/dist/${name}.js`); }
+  /** A worktree of one invented repository, as the workers' folders are. */
+  folder(name) {
+    const git = (...args) => { const done = this.#spawn(['git', ['-c', 'user.name=Rehearsal', '-c', 'user.email=rehearsal@example.test', ...args]], this.env); assert.equal(done.exit, 0, done.answer); };
+    const base = '/rehearsal/repository', path = `/rehearsal/folders/${name}`;
+    if (!this.based) { git('init', '-q', '-b', 'main', base); git('-C', base, 'commit', '-q', '--allow-empty', '-m', 'Rehearsal'); this.based = true; }
+    git('-C', base, 'worktree', 'add', '-q', '--detach', path);
+    return path;
+  }
+
+  /** The workspace's settings on an empty database, by the human's own commands, with the fingerprint the live one has. */
+  setUp() {
+    const { config, configurationFingerprint, handover_askers } = this.settings, viewers = config.roles.filter((role) => role.viewer).map((role) => role.name);
+    const roles = config.roles.filter((role) => !role.viewer).map(({ viewer: _viewer, ...role }) => role);
+    writeFileSync('/rehearsal/config.json', JSON.stringify({ ...config, roles, stop_file: '/rehearsal/stop', handover_askers }));
+    this.asHuman(['init', '--config', '/rehearsal/config.json', '--no-interactive']);
+    for (const name of viewers) this.asHuman(['role', 'set', name, '--viewer']);
+    const copied = JSON.parse(this.agent(config.orchestrator, ['grant', 'install-config', '--json'])).configurationFingerprint;
+    this.report.configurationFingerprint = copied;
+    assert.equal(copied, configurationFingerprint, 'the copy does not have the workspace\'s own configuration');
+  }
+  /** The guard that keeps a session out of the human's role is whole here too: by its mark, by a parent's mark, by no terminal. */
+  guarded() {
+    const { config } = this.settings, relays = config.human_relays?.[this.human] ?? [], session = config.roles.find((role) => role.kind === 'agent' && !role.viewer && !relays.includes(role.name)).name;
+    const command = ['sassato', 'workspace', 'set', '--speed', 'fast', '--as', this.human], line = command.map(quote).join(' '), marked = { ...this.env, SASSATO_ROLE: session };
+    for (const [name, call, env, why] of [
+      ['a session\'s mark, in a terminal', typed(line), marked, /This session is .* not a relay/s],
+      ['the mark on a parent only', typed(`env -u SASSATO_ROLE ${line}; exit $?`), marked, /This session is .* not a relay/s],
+      ['no mark and no terminal', [command[0], command.slice(1)], this.env, /comes from the human's own terminal/],
+    ]) {
+      const { exit, answer } = this.#spawn(call, env);
+      assert.equal(exit, 4, `the guard did not refuse ${name}: ${answer}`); assert.match(answer, why);
+      this.report.guard.push({ name, exit, answer: answer.slice(0, 500) });
+    }
+  }
+}
