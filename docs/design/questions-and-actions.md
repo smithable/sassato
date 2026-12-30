@@ -79,6 +79,8 @@ does not run a command, change agent permissions or lift STOP.
 
 ## Rehearsal and decision
 
+Done on invented data in [Moving to one server and back](authority-rehearsal.md): blocked, by the gaps named there.
+
 Use a disposable workspace and synthetic data first. Record versions, queue IDs,
 task states, audit position, stops and proof results before and after each move.
 
