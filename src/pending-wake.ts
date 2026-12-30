@@ -1,7 +1,7 @@
 // Enrollment and delivery are separate generations. A fresh enrollment invalidates the old
 // observer without advancing the worker's notification cursor. Only the launcher owns enrollment.
 import { callerBinding, claimKindMail, offersStanding, type Binding as KindBinding } from './kind-mail.js';
-import { currentPing, noticeBody } from './supervisor-notices.js';
+import { currentPing, deliverPing, noticeBody, showPing } from './supervisor-notices.js';
 import { activeStop, stopStatus } from './control.js';
 import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, type ManagedWatchGrant } from './launch-admission.js';
 import { check } from './errors.js';
@@ -217,7 +217,7 @@ export function readPendingWake(s: Store, thread: string | undefined) {
       message.summary=noticeBody(s,id,s.get('SELECT substr(body,1,2000) AS body FROM messages WHERE workspace_id=? AND id=?',
         s.ws,id)?.body ?? '');
     }
-    refreshPing(s,pending.result);
+    refreshPing(s,pending.result);const given=Date.now();showPing(s,pending.result,given);
     refreshTaskReady(s,pending.result);
     const checkBinding=()=>check(enrollment(s,pending.epoch).thread===thread,'Pending wake belongs to a different Codex thread',4);
     checkBinding();
@@ -229,6 +229,7 @@ export function readPendingWake(s: Store, thread: string | undefined) {
       if (workerStop(s,thread)) return {saved:false,line:'STOP requested during delivery; checkpoint and do not start work.'};
       saveNotificationProgress(s,{cursor:pending.result.cursor,expected_version:pending.progress.version,scored:pending.result.scored,idle:pending.result.idle,delivered,claims});
       s.event('wake-delivery',s.requireActor(),'consumed',{epoch:pending.epoch,pending:row.id});
+      deliverPing(s,pending.result,given);
       return {saved:true,line:`Cursor ${pending.result.cursor} saved. Pending wake consumed.`};
     });
     return {...pending,commit};

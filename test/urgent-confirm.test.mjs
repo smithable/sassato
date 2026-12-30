@@ -239,3 +239,19 @@ test('late receipts are counted per recipient and raise one issue per local day 
   issues = f.s.all("SELECT title FROM tasks WHERE title LIKE 'Feedback (issue)%'");
   assert.equal(issues.length, 2, 'at most one issue per role per local day');
 });
+
+test('a Codex worker in the middle of a turn is busy, not late; one whose watch is closed or whose turn is past the cap is (T5985)', async (t) => {
+  for (const [label, arrange, late] of [
+    ['a staged wake waits for its turn', () => {}, false],
+    ['its launcher no longer watches', (f) => f.as('b', () => f.s.event('wake-enrollment', 'b', 'closed', { epoch: 1 })), true],
+    ['it waits longer than the cap', (f) => f.as('b', () => f.s.event('wake-delivery', 'b', 'pending', { epoch: 1, result: { reason: 'digest' } }, new Date(Date.now() - 24 * 3_600_000).toISOString())), true],
+    ['the wake was picked up', (f) => f.as('b', () => f.s.event('wake-delivery', 'b', 'consumed', { epoch: 1, pending: 1 })), true],
+  ]) await t.test(label, async (t) => {
+    const f = fixture(t), told = [];
+    f.as('b', () => { f.s.event('wake-enrollment', 'b', 'opened', { thread: 'x' }); f.s.event('wake-delivery', 'b', 'pending', { epoch: 1, result: { reason: 'digest' } }); });
+    arrange(f); const m = f.mail('a', 'b');
+    const got = await confirmUrgent((f.s.actor = 'a', f.s), m, { seconds: 0.01, everyMs: 1, settle: 0, onBusy: (role) => told.push(role) });
+    assert.equal(got.received, false); assert.deepEqual(told, late ? [] : ['b']);
+    assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='urgent-receipt' AND action='late'").n, late ? 1 : 0);
+  });
+});

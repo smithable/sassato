@@ -602,7 +602,7 @@ test('readLog counts the lines it leaves out: broken JSON, null, no or bad ts; b
   assert.equal(older.count, 5, 'a line before --since is not a skipped one');
 });
 
-import { acknowledgeSupervisorPing, PING_DEADLINE_MS } from '../dist/supervisor-monitor.js';
+import { acknowledgeSupervisorPing, PING_UNSEEN_MS } from '../dist/supervisor-monitor.js';
 import { currentPing } from '../dist/supervisor-notices.js';
 
 test('two sleeps renew the response window twice, then genuine silence counts', t => {
@@ -619,7 +619,7 @@ test('two sleeps renew the response window twice, then genuine silence counts', 
     assert.equal(round(), 'nudge');
     const fresh = currentPing(f.s, 'b');
     assert.notEqual(fresh.nonce, old.nonce);
-    assert.equal(Date.parse(fresh.deadline), Date.now() + PING_DEADLINE_MS);
+    assert.equal(Date.parse(fresh.deadline), Date.now() + PING_UNSEEN_MS);
     assert.throws(() => f.as('b', () => acknowledgeSupervisorPing(f.s, old.nonce, 0)), /superseded/);
     mock.timers.tick(60000);
     assert.equal(round(), 'pending');
@@ -655,7 +655,7 @@ test('a role stopped across sleep gets its own fresh window on resume (T4097)', 
   assert.equal(round().b, 'nudge');
   const fresh = currentPing(f.s, 'b');
   assert.notEqual(fresh.id, old.id);
-  assert.equal(Date.parse(fresh.deadline), Date.now() + PING_DEADLINE_MS);
+  assert.equal(Date.parse(fresh.deadline), Date.now() + PING_UNSEEN_MS);
   assert.equal(currentPing(f.s, 'a').id, renewed.id);
   assert.throws(() => f.as('b', () => acknowledgeSupervisorPing(f.s, old.nonce, 0)), /superseded/);
   for (let i = 0; i < 30; i++) { mock.timers.tick(60000); round(); }

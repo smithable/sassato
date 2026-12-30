@@ -2610,7 +2610,7 @@ test('a generation that worked an hour gives the role its tries back',async t=>{
 
 // T2425 slice 3 B: a live supervised Codex generation of a role in end_silent_roles, silent past an unanswered ping and half
 // an hour, is ended by TERM; the next round finds it dead and the restart asks for a new start. The look is the test's.
-const silentLook=(f,over={})=>(s,role,now,locks)=>({...lookAt(s,role,now,locks),session:'running',tasks:1,ready:1,unread:0,jobs:0,ping:'overdue',nudged:true,stop:false,quiet:false,silent_enough:true,last_write:null,...over});
+const silentLook=(f,over={})=>(s,role,now,locks)=>({...lookAt(s,role,now,locks),session:'running',tasks:1,ready:1,unread:0,jobs:0,ping:'overdue',missed:2,nudged:true,stop:false,quiet:false,silent_enough:true,last_write:null,...over});
 async function runningGeneration(t,{silentEnd=true,withWatcher=false}={}){
   const run=unstarted(t),{f,log,units,io,ask}=run;
   if(withWatcher){
@@ -2665,6 +2665,17 @@ test('a silent Codex generation in end_silent_roles with a gone waiter is ended 
   assert.equal(worker(f),undefined);assert.equal(retired(f).map(r=>JSON.parse(r.detail))[0].worker_id,id);
 });
 
+test('a silent generation that holds a parked task is ended, and one whose task changes at the signal is not (T5985)',async t=>{
+  for(const [label,change,step] of [['a parked task',false,'ended-silent'],['a changed one',true,'back to running']])await t.test(label,async t=>{
+    const {f,log,io}=await runningGeneration(t);io.look=silentLook(f);
+    const n=f.s.run("INSERT INTO tasks(workspace_id,title,body,owner,status,priority,creator,created_at,updated_at) VALUES(?,'Parked','','builder','blocked',0,'human',?,?)",f.s.ws,new Date().toISOString(),new Date().toISOString()).lastInsertRowid;
+    if(change)atSignal(io,()=>f.s.run("UPDATE tasks SET status='open' WHERE id=?",n));
+    await successorRound(f.s,Date.now(),io);
+    assert.ok(log.some(e=>e.step===step),JSON.stringify(log));
+    assert.equal(f.s.get('SELECT status,owner FROM tasks WHERE id=?',n).status,change?'open':'blocked');
+  });
+});
+
 test('a silent generation with a watcher from an older install retires and requests its replacement',async t=>{
   const {fake,f,io,log,pid,process_start,outcome}=await runningGeneration(t,{withWatcher:true});
   await until(()=>['server-ready','watcher-ready'].every(name=>existsSync(join(fake.bin,name))),'the server and older watcher finished starting');
@@ -2701,6 +2712,8 @@ test('a silent generation is not ended outside end_silent_roles, nor while its p
   for(const [label,arrange] of [
     ['not in end_silent_roles',async t=>{const run=await runningGeneration(t,{silentEnd:false});run.io.look=silentLook(run.f);return run;}],
     ['ping pending',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{ping:'pending'});return run;}],
+    ['one unanswered ping',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{missed:1});return run;}],
+    ['a ping no wake has given it',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{missed:0,unseen:new Date().toISOString()});return run;}],
     ['wrote within half an hour',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{last_write:new Date().toISOString()});return run;}],
     ['a held gate lock',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f);
       const holder=spawn('flock',['--exclusive',run.io.locks[0],process.execPath,'-e','process.stdout.write("held");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore'],detached:true});
@@ -2781,7 +2794,7 @@ test('two sleep gaps leave the same live generation in place with a fresh ping e
     assert.equal(result.decision.verdict,'nudge');
     const ping = f.s.get("SELECT * FROM supervisor_pings WHERE role='builder' ORDER BY rowid DESC LIMIT 1");
     assert.equal(ping.generation,1);
-    assert.equal(Date.parse(ping.deadline),now+120000);
+    assert.equal(Date.parse(ping.deadline),now+900000);
     seen.add(ping.nonce);
     await successorRound(f.s,now,io);
     assert.equal(worker(f).id,id);

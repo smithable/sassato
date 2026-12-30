@@ -30,6 +30,19 @@ function launcherTail(w: Row) {
   } catch { return null; }
 }
 
+/** Which step of a Codex bootstrap its unit ended in, from the lines the bootstrap logged; empty when it logged none (T5985). */
+export function endedIn(role: string, worker: string, generation: number): string {
+  let last: Row | undefined;
+  try {
+    last = readLog(process.env.SASSATO_SUPERVISOR_LOG ?? defaultLogPath(), { role, limit: Number.MAX_SAFE_INTEGER })
+      .filter(e => e.event === 'codex-generation' && e.worker_id === worker && e.generation === generation && launcherSteps.has(e.step)).at(-1);
+  } catch { /* The reason stands without it. */ }
+  if (!last) return '';
+  const seeded = last.step === 'seed ended' && last.code === 0 && last.thread;
+  const step = last.step === 'compile cache' || last.step.startsWith('seed') && !seeded ? 'seed' : seeded || last.step.startsWith('app server') ? 'app server' : 'registration';
+  return ` at the ${step} (last: ${last.step}${last.step === 'seed ended' ? `, ${last.code === null ? 'timed out or not started' : `exit ${last.code}`}` : ''})`;
+}
+
 export async function silentEvidence(s: Store, w: Row, pids: number[], write: string | null, ping: string | null) {
   const members = [...new Set(pids)];
   const first = members.map(processSample);

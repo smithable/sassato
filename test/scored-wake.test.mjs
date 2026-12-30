@@ -197,7 +197,7 @@ test('only eligible work enables idle delivery, and explicit settle still select
   assert.equal(legacy.reason,'urgent');assert.equal(legacy.scored,undefined);
 });
 
-test('profile cadence respects the original ping deadline and asks active stale work to checkpoint',async t=>{
+test('profile cadence keeps a ping whose deadline runs and asks active stale work to checkpoint',async t=>{
   const f=fixture(t);f.opt();
   assert.deepEqual(['slow','normal','fast'].map(speed=>{
     const p=effectiveWakePolicy(speed);
@@ -208,7 +208,7 @@ test('profile cadence respects the original ping deadline and asks active stale 
   noteTask(f.b,task.id,'This activity follows the checkpoint');
   f.mail();
   const first=requestSupervisorPing(f.operator,'b',f.base);
-  assert.equal(Date.parse(first.deadline),f.base+120_000);
+  assert.equal(Date.parse(first.deadline),f.base+900_000);
   assert.equal(requestSupervisorPing(f.operator,'b',f.base+119_999).nonce,first.nonce);
   const woke=await waitForWork(f.b,{timeout:1,clock:controlled(f.base+119_999)});
   assert.equal(woke.reason,'supervisor-ping');assert.equal(woke.digest.entries[0].kind,'supervisor-ping');

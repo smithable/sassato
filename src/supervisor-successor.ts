@@ -5,7 +5,7 @@ import { RecoveryBlocked, verifyReservations } from './supervisor-isolation.js';
 // and a replacement that stops half way blocks the role until a human clears it.
 import { verifySupervisedOptions } from './launch.js';
 import { sweepClaims } from './kind-mail.js';
-import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
+import { endedIn, silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleBlocker, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld, hasPendingRetirementHandoff, jobTarget } from './supervisor-retire.js';
@@ -327,8 +327,8 @@ type Candidate = { kind: 'planned' | 'half way' } | { kind: 'ask idle' | 'dead' 
 export const SILENT_MS = 30 * 60_000;
 /**
  * Whether a running supervised Codex generation of a role in end_silent_roles is silent: released half an hour or more ago,
- * no write of its own for half an hour, and the observation's verdict 'unanswered' (ready work, alive, no job, a ping past
- * its deadline). Anything else, and anything unreadable, is not silent.
+ * no write of its own for half an hour, and the observation's verdict 'unanswered' (ready work, alive, no job) with two pings
+ * in a row that a wake gave it and it let pass (T5985). Anything else, and anything unreadable, is not silent.
  */
 function silence(s: Store, w: Row, now: number, io: RoundIo): { silent: boolean; why: string } {
   const role = w.role as string;
@@ -337,9 +337,10 @@ function silence(s: Store, w: Row, now: number, io: RoundIo): { silent: boolean;
   if (w.provider !== 'codex' || w.state !== 'running' || !workspaceSettings(s).end_silent_roles?.includes(role) || !restartable(s, w)) return { silent: false, why: 'not a role whose silent generation is ended' };
   const released = s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at as string | null;
   if (!released || !Number.isFinite(Date.parse(released)) || now - Date.parse(released) < SILENT_MS) return { silent: false, why: 'released less than half an hour ago, or when is unreadable' };
-  let decision;
-  try { const look = (io.look ?? lookAt)(s, role, now, io.locks); if (look.last_write && !(now - Date.parse(look.last_write) >= SILENT_MS)) return { silent: false, why: 'wrote within half an hour, or when is unreadable' }; decision = decide(look, nudgePace(workspaceSettings(s)).minutes); }
+  let decision, missed;
+  try { const look = (io.look ?? lookAt)(s, role, now, io.locks); if (look.last_write && !(now - Date.parse(look.last_write) >= SILENT_MS)) return { silent: false, why: 'wrote within half an hour, or when is unreadable' }; missed = look.missed ?? 0; decision = decide(look, nudgePace(workspaceSettings(s)).minutes); }
   catch (error) { return { silent: false, why: `cannot be read: ${String((error as Error).message ?? error).slice(0, 300)}` }; }
+  if (decision.verdict === 'unanswered' && missed < 2) return { silent: false, why: `${missed} of the 2 unanswered pings an ending needs: ${decision.reason}` };
   return decision.verdict === 'unanswered' ? { silent: true, why: decision.reason } : { silent: false, why: `${decision.verdict}: ${decision.reason}` };
 }
 /** What there is to do for a role, read without a lock and read again under it. */
@@ -387,7 +388,7 @@ async function bringUp(s: Store, role: string, now: number, io: RoundIo, control
   const handed = handOver(supervised ? supervisedLaunch(s, role, secret, env) : { executable: context.configuration.executable, argv: context.configuration.argv, env });
   const bound = (registered: number): void => {
     const state = units.show(unit);
-    check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
+    check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})${['active', 'activating'].includes(state.active) ? '' : endedIn(role, secret.worker_id, secret.generation)}`, 4);
     // A fixture successor is the unit's main process; a supervised one is the child of the holder, which is.
     const main = supervised ? holderOf(s, { id: secret.worker_id, generation: secret.generation }, false) : undefined;
     check(!supervised || main && parentOf(registered) === main.pid && processIdentity(main.pid) === main.start, 'The registered process is not the child of its terminal holder', 4);
@@ -401,7 +402,7 @@ async function bringUp(s: Store, role: string, now: number, io: RoundIo, control
     io.log({ event: 'actuation', role, step: 'spawned', unit, generation: secret.generation });
     pid = await waitFor(() => {
       const state = units.show(unit);
-      check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
+      check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})${['active', 'activating'].includes(state.active) ? '' : endedIn(role, secret.worker_id, secret.generation)}`, 4);
       const registered = s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?', transition)?.bootstrap_pid as number | null;
       if (!registered) return false;
       bound(registered);
@@ -788,7 +789,7 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     io.log({ event: 'restart', ...base, step: 'signal', signal: 'TERM', pid: old.pid, why: still.why, evidence });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
-      task_versions, notification_progress, node: process.execPath,
+      task_versions, notification_progress, silent: true, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,
     } }, true, codex);
     if (gone.codex_steps) io.log({ event: 'restart', ...base, step: 'helpers ended', ...gone.codex_steps });
