@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA_VERSION } from '../dist/storage.js';
+import { ServerState, serverStatePath } from '../dist/server-state.js';
 import { backupBeforeFormat, newerFormatHelp } from '../dist/format-backup.js';
 
 /** A workspace with a task and mail, in a folder with a space and a quote in its name. */
@@ -63,6 +64,17 @@ test('migrate names the copy, and a restore of an older backup makes none', (t) 
   assert.equal(backup, join(dir, copies()[0]));
   ok(['restore', backup, '--db', join(dir, 'state-restored.db')], db);
   assert.equal(readdirSync(dir).filter((name) => name.includes('.format-')).length, 1);
+});
+
+test('a backup says what it leaves out where a server keeps its keys and passkeys beside the database, and nothing elsewhere (T6904)', (t) => {
+  const { dir, db, ok } = fixture(t), backup = (name) => JSON.parse(ok(['backup', join(dir, name), '--as', 'human', '--json']).stdout);
+  assert.deepEqual(backup('local.db'), { path: join(dir, 'local.db'), scope: 'all workspaces', schema: SCHEMA_VERSION });
+  new ServerState(db).close();
+  const { left_out, ...rest } = backup('server.db');
+  assert.match(left_out, /keys and passkeys are not in this backup.*`sassato snapshot take DIR` holds both files/);
+  assert.deepEqual(rest, { path: join(dir, 'server.db'), scope: 'all workspaces', schema: SCHEMA_VERSION });
+  assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith('server') || name.startsWith('local')).sort(), ['local.db', 'server.db']);
+  assert.ok(readdirSync(dir).includes(serverStatePath(db).slice(dir.length + 1)), 'its own file is left where it is');
 });
 
 test('without room for the copy, or when the change fails, the database is as it was and no copy is left', (t) => {

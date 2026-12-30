@@ -15,6 +15,7 @@ import { AppError, check, id, integer, name, now, safe, text } from './errors.js
 import { normalizeOption, ROLE_OPTION_KEYS, validateRoleOptions } from './role-options.js';
 import { loadConfig, workingDirectory } from './config.js';
 import { validateSettings } from './workspace-settings.js';
+import { serverStatePath } from './server-state.js';
 import { EMPTY_SET_DIGEST, exportRules, readExport, ruleSet, rulesExportPath } from './rules.js';
 
 export function initWorkspace(s: Store, workspace: string, configPath?: string | Row, humans?: string[], machineName?: string): Row {
@@ -152,7 +153,12 @@ export async function backupDatabase(s: Store, output: string): Promise<Row> {
   closeSync(openSync(destination,'wx',0o600));
   // T5100: every page in one step, which reads one moment of the database and holds up no writer (WAL). In steps SQLite
   // starts over whenever another process has written, so with sessions at work a copy of 100 pages a step never ended.
-  try {await backup(s.db,destination,{rate:2_147_483_647});return {path:destination,scope:'all workspaces',schema:SCHEMA_VERSION};}
+  try {
+    await backup(s.db,destination,{rate:2_147_483_647});
+    // T6904: a server's keys and passkeys are in a file of their own, and without them no signed answer can be checked.
+    const beside=existsSync(serverStatePath(s.path))?{left_out:"The server's keys and passkeys are not in this backup, so signed answers cannot be checked after going back with it. `sassato snapshot take DIR` holds both files."}:{};
+    return {path:destination,scope:'all workspaces',schema:SCHEMA_VERSION,...beside};
+  }
   catch (error) {unlinkSync(destination);throw error;}
 }
 // A restore whose rules differ from the export beside its destination (T1276) is refused: every export
