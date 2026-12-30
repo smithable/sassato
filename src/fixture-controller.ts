@@ -25,6 +25,8 @@ import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
 import { launchesOn, noPlace, openStart, takesPlace } from './supervisor-start.js';
+import { WORKERS_BY } from './supervisor-next.js';
+import { movedFolder } from './supervisor-placement.js';
 import { applyNext,configurationWith,remoteControlNow } from './role-next.js';
 import { startEffort } from './task-effort.js';
 
@@ -232,7 +234,9 @@ export class FixtureController {
     const humanStart=()=>{
       if(!start || kind!==SUPERVISED || input.start_request===undefined)return false;
       const request=openStart(this.s,input.role);
-      return request?.id===input.start_request && request.task===input.task && request.checkout===input.checkout &&
+      if(request?.id!==input.start_request || request.task!==input.task || request.checkout!==input.checkout)return false;
+      // T6717: for a name that has never run, a human's `workers move` is the word for the setting's start in the folder it recorded.
+      return request.by===WORKERS_BY && movedFolder(this.s,input.role)===input.checkout ||
         !!this.s.get("SELECT 1 FROM events e JOIN roles r ON r.workspace_id=e.workspace_id AND r.name=e.actor WHERE e.workspace_id=? AND e.id=? AND r.kind='human'",this.s.ws,request.id);
     };
     const capture=():Row=>({...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind,...(input.read?{read:input.read}:{})});
@@ -263,7 +267,8 @@ export class FixtureController {
       const full=noPlace(this.s,input.role);check(!full,`Human worker limit reached: ${full}`,4);
       if(!context){
         const fresh=this.s.task(input.task);
-        check(fresh.owner===input.role && fresh.status===task.status && !fresh.human_only,'Launch assignment changed during idle checks',4);
+        // A read's task stays its author's; that the read still stands is asked above.
+        check((input.read || fresh.owner===input.role) && fresh.status===task.status && !fresh.human_only,'Launch assignment changed during idle checks',4);
         check(humanStart(),'Human first-start request changed during idle checks',4);
         seedFirstLaunchProgress(this.s,input.role,input.start_request!);
         context=capture();
