@@ -456,6 +456,18 @@ export function checkGeminiWorkerClaim(s: Store, row: Row, role: string, version
     return { act, role, findings };
   });
 }
+/** Gives back the claim of a launch that ended without doing so itself (T7055); its caller has made sure that nothing of it runs. */
+export function releaseInterruptedClaim(s: Store, task: string, role: string, version: number): void {
+  s.requireHuman();
+  const current = s.task(task);
+  if (current.version !== version || current.status !== 'doing' || current.owner !== role) return;
+  const claim = s.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='gemini-worker-claimed'
+    AND json_extract(detail,'$.after.version')=?`, s.ws, task, version);
+  check(claim, 'The interrupted claim has no record', 4);
+  const { owner, reviewed_by, review_note, for_role } = JSON.parse(claim.detail).before as Row;
+  change(s, current, { owner, status: 'open', lease_until: null, reviewed_by, review_note, ...(for_role === undefined ? {} : { for_role }) },
+    'gemini-worker-claim-released', { role, claimed_version: version, interrupted: true });
+}
 export function claimGeminiWorker(s: Store, task: string, role: string, version: number) {
   return s.tx(() => {
     const row = s.task(task);

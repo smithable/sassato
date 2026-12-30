@@ -12,7 +12,11 @@ import type { Row, Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { parseReviewProfile, profileScopeDigest, type ReviewProfile } from './gemini-review-profile.js';
 import { readGeminiFile } from './gemini-review-runtime.js';
-import { checkOrdinaryBuild, coversBuild, parseBuildAction, type BuildAction } from './gemini-build-grant.js';
+import { buildOrigin, checkOrdinaryBuild, coversBuild, parseBuildAction, type BuildAction } from './gemini-build-grant.js';
+import { currentBinding, releaseCheckout } from './checkouts.js';
+import { endSession } from './coordination.js';
+import { sessionsGone } from './supervisor-sessions.js';
+import { releaseInterruptedClaim } from './tasks.js';
 import type { WorkerProfile } from './gemini-worker-profile.js';
 import { coordinationIdentity, installedPackage, readInstalled, SASSATO_INSTALL_REPOSITORY } from './standing-install-identity.js';
 
@@ -287,7 +291,7 @@ export function renderStandingGrants(result: Row | Row[]): string {
   for (const action of result.actions as (Action & { end: string; ended: boolean })[]) {
     const operation = action.kind === 'gemini-review'
       ? `Gemini ${action.mode} review by ${actionTarget(action)} on checkout ${action.checkout}, pinned ${action.model} packet ${action.inputDigest}, profile lifetime up to ${action.maxProfileMinutes} minutes`
-      : action.kind === 'gemini-build' ? `Gemini building jobs by ${action.role} in repository ${action.repository} on ordinary tasks, models ${action.models.join(', ')}, ${action.guards.length} required guard(s) ${action.guards.map(digest => digest.slice(0, 12)).join(', ')}, setup ${action.setup.slice(0, 12)}, each up to ${action.maxProfileMinutes} minutes`
+      : action.kind === 'gemini-build' ? `Gemini building jobs by ${action.role} in ${action.origin} (${action.repository}) on ordinary tasks, models ${action.models.join(', ')}, with exactly ${action.guards.length} guard(s) ${action.guards.map(digest => digest.slice(0, 12)).join(', ')}, setup ${action.setup.slice(0, 12)}, each up to ${action.maxProfileMinutes} minutes`
       : action.kind === 'upkeep' ? `Upkeep step ${action.step}`
       : `Reviewed Sassato installation for ${action.repository} from checkout ${action.checkout}`;
     lines.push(`${operation} · ${action.ended ? 'ended' : `until ${action.end}`}`);
@@ -336,24 +340,17 @@ function admit(s: Store, value: string, requested: EffectiveAction, phase: 'laun
   return { row, index };
 }
 
-/** The use still open on this grant. A building job whose launcher is certainly gone is none: it left a folder and pushed nothing (T7055). */
-function openUse(s: Store, row: Row): { open: boolean; gone?: number } {
-  const use = s.get('SELECT id,action_index,pid,process_identity FROM standing_grant_uses WHERE grant_id=? AND finished_at IS NULL', row.id);
-  if (!use) return { open: false };
-  const build = (JSON.parse(row.scope) as Scope).actions[use.action_index]?.kind === 'gemini-build';
-  return build && positivelyGone(use.pid, use.process_identity) ? { open: false, gone: use.id } : { open: true };
-}
-
 export function checkStandingGrant(s: Store, value: string, requested: EffectiveAction): void {
   const { row } = admit(s, value, requested);
-  check(!openUse(s, row).open, 'Standing grant already has an in-flight or unreconciled use', 4);
+  check(!s.get('SELECT 1 FROM standing_grant_uses WHERE grant_id=? AND finished_at IS NULL', row.id),
+    'Standing grant already has an in-flight or unreconciled use', 4);
 }
 
 export function reserveStandingUse(s: Store, value: string, requested: EffectiveAction, digest: string): number {
   return s.tx(() => {
-    const { row, index } = admit(s, value, requested), { open, gone } = openUse(s, row);
-    check(!open, 'Standing grant already has an in-flight or unreconciled use', 4);
-    if (gone) finish(s, row, gone, 'failed', true);
+    const { row, index } = admit(s, value, requested);
+    check(!s.get('SELECT 1 FROM standing_grant_uses WHERE grant_id=? AND finished_at IS NULL', row.id),
+      'Standing grant already has an in-flight or unreconciled use', 4);
     const identity = processIdentity(process.pid);
     check(identity, 'Cannot verify the launcher process identity', 4);
     const use = s.run(`INSERT INTO standing_grant_uses(grant_id,action_index,request_digest,pid,process_identity,reserved_at) VALUES(?,?,?,?,?,?)`,
@@ -443,6 +440,32 @@ export function reconcileStandingUse(s: Store, value: string, useRef: string, ou
   });
 }
 
+/**
+ * What a building job left when its launcher and its worker are both certainly gone, as after a restart of the machine: its folder
+ * is released, its task given back and the use closed as failed, on the grant and on that task. It pushed nothing (T7055).
+ */
+function settleInterruptedBuild(s: Store, row: Row): void {
+  const use = s.get('SELECT id,action_index,request_digest,pid,process_identity FROM standing_grant_uses WHERE grant_id=? AND finished_at IS NULL', row.id);
+  const action = use && (JSON.parse(row.scope) as Scope).actions[use.action_index];
+  if (!use || action?.kind !== 'gemini-build' || !positivelyGone(use.pid, use.process_identity) || !sessionsGone(s, action.role)) return;
+  const consumed = s.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='gemini-worker' AND entity_id=? AND action='consumed'`, s.ws, use.request_digest);
+  if (consumed) {
+    const { task, claim_version } = JSON.parse(consumed.detail) as { task: string; claim_version: number }, actor = s.actor;
+    const binding = s.get('SELECT session_row_id FROM checkout_bindings WHERE workspace_id=? AND role=? AND task_id=? AND released_at IS NULL', s.ws, action.role, id(task, 'T'));
+    if (binding) {
+      s.actor = action.role;
+      try {
+        const session = currentBinding(s, task).provider_session_id;
+        if (!s.get('SELECT ended_at FROM sessions WHERE id=?', binding.session_row_id)?.ended_at) endSession(s, session);
+        releaseCheckout(s);
+      } finally { s.actor = actor; }
+    }
+    releaseInterruptedClaim(s, task, action.role, claim_version);
+    s.event('task', task, 'gemini-build', { grant: `G${row.id}`, use: `GU${use.id}`, profile_digest: use.request_digest, outcome: 'failed', interrupted: true });
+  }
+  finish(s, row, use.id, 'failed', true);
+}
+
 export interface BuildUse { begin(): void; check(): void; end(outcome: 'succeeded' | 'failed'): void; begun(): boolean }
 /**
  * Lets one building job in on a standing grant (T7055). The launch then runs on the human's word, as one approved by its exact
@@ -453,8 +476,11 @@ export function admitBuild(s: Store, grant: string, profile: Readonly<WorkerProf
   let use: number | undefined;
   // The record decides: a start or an end whose transaction was taken back did not happen.
   const open = () => use !== undefined && !!s.get('SELECT 1 FROM standing_grant_uses WHERE id=? AND request_digest=? AND finished_at IS NULL', use, digest);
-  const { row } = s.snapshot(() => { checkStandingGrant(s, grant, action); return admit(s, grant, action); });
+  const { row } = s.snapshot(() => admit(s, grant, action));
+  buildOrigin(s, profile);
   s.relayApproval = { workspace: s.ws, human: row.human, relay: row.relay, entry: row.source_entry, words: '' };
+  s.tx(() => { admit(s, grant, action); settleInterruptedBuild(s, row); });
+  s.snapshot(() => checkStandingGrant(s, grant, action));
   const onTask = (outcome: string) => s.event('task', profile.task, 'gemini-build', { grant, use: `GU${use}`, profile_digest: digest, model: profile.model, outcome });
   return {
     begin: () => s.tx(() => { const n = reserveStandingUse(s, grant, action, digest); startStandingUse(s, grant, n, action); use = n; onTask('started'); }),
