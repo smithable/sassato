@@ -173,8 +173,8 @@ export default async function steps(r) {
     fails('steps that set the exit code only', 'export default (r) => { r.check(\'fine\', () => 1); process.exitCode = 1; }', /the steps set the exit code 1/),
     fails('steps that set the exit code last of all', 'export default (r) => { r.check(\'fine\', () => 1); process.on(\'beforeExit\', () => { process.exitCode = 1; }); }', /the steps set the exit code 1/),
     fails('a worker thread left behind', 'import { Worker } from \'node:worker_threads\'; export default (r) => { new Worker(\'setInterval(() => {}, 1000)\', { eval: true, name: \'a name of its own\' }).unref(); r.check(\'fine\', () => 1); }', /left something running: worker thread \d+$/),
-    t.test('a process and a worker thread that end as the steps do', async (t) => {
-      const { exit, text, report } = await rehearse(t, made, given, 'import { spawn } from \'node:child_process\'; import { Worker } from \'node:worker_threads\'; export default (r) => { r.check(\'fine\', () => 1); new Worker(\'setTimeout(() => {}, 300)\', { eval: true }).unref(); process.once(\'beforeExit\', () => spawn(\'true\', { stdio: \'ignore\' }).unref()); }');
+    t.test('a process and a worker thread that end just after the steps', async (t) => {
+      const { exit, text, report } = await rehearse(t, made, given, 'import { spawn } from \'node:child_process\'; import { Worker } from \'node:worker_threads\'; export default (r) => { r.check(\'fine\', () => 1); new Worker(\'setTimeout(() => {}, 300)\', { eval: true }).unref(); spawn(\'sleep\', [\'0.5\'], { stdio: \'ignore\' }).unref(); }');
       assert.deepEqual([exit, report.failed], [0, null], text);
     }),
     fails('a copy that is not as it was at the end', 'export default (r) => { r.check(\'fine\', () => 1); process.env.EXTRA = \'1\'; }', /could not be compared at the end: .*its environment is made from nothing \(EXTRA\)/s),
