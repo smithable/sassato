@@ -1503,6 +1503,27 @@ test('a first start brings up the role on an open task it owns',async t=>{
   assert.equal(f.s.task(f.task.id).status,'doing');
 });
 
+for(const reads of [false,true])test(`one command of a human brings a name that has never run from no list at all to a running generation, for ${reads?'a read':'a task'} (T6717)`,async t=>{
+  // opus-1 is the only name the policy knows; opus-2 is made, and nothing else is done for it.
+  const role='opus-2',kit=successorKit(role),f=fixture(t,false,{role:'opus-1'});
+  asHuman(f,()=>setRole(f.s,role,{kind:'agent',provider:'claude',model:'claude-opus-5-5',permission_mode:'auto'}));
+  f.s.run("UPDATE tasks SET status='done'");
+  const fake=kit.supervise(t,f),{log,units,io}=kit.service(t,f);io.room={load:0,mem:9000};
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),supervised_roles:[],replace_roles:[],actuate_roles:[],real_roles:[],workers:[{model:'claude-opus-5-6',advisor:null,number:1}]}));
+  const id=newTask(f,'Ready for any Opus'),as=(actor,act)=>{const was=f.s.actor;f.s.actor=actor;try{return act();}finally{f.s.actor=was;}};
+  if(reads){asHuman(f,()=>setRole(f.s,'first',{model:'claude-sonnet-5-5'}));as('first',()=>{takeTask(f.s,id);submitTask(f.s,id,'Ready to read',['opus-*']);});}
+  await successorRound(f.s,Date.now(),io);assert.equal(units.started.length,0);
+  json((()=>{const r=spawnSync(process.execPath,[resolve('bin/sassato.js'),'workers','move',role,'--as','human','--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};})());
+  assert.deepEqual([getSupervisorPolicy(f.s).worker_roles,getSupervisorPolicy(f.s).maximum_workers],[['opus-1',role],1]);
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(f.s.all("SELECT action FROM events WHERE entity='supervisor-start' AND entity_id=? ORDER BY id",role).map(e=>e.action),['requested','started'],JSON.stringify(log));
+  await until(()=>existsSync(fake.seen),'the provider started');
+  json(await fake.ask(1,'supervise','assignment'));
+  assert.equal(json(await fake.ask(1,'supervise','reconcile','--session-id','fresh-name-conversation')).task,id);
+  json(await fake.ask(1,...(reads?['review',id,'--approve','--expect',String(f.s.task(id).version),'--note','Read it']:['take',id])));
+  const row=f.s.task(id);assert.deepEqual([kit.worker(f).state,row.status,row.owner,row.reviewed_by,f.s.role(role).model],['running',...(reads?['review','first',role]:['doing',role,null]),'claude-opus-5-6']);
+});
+
 test('a human first start seeds the cursor just before its request: the first wake brings what came after, not all history (T6294)',async t=>{
   const {f,fake,io,ask,outcome}=unstarted(t,fixture(t,false,{withProgress:false}));
   f.s.actor='human';
