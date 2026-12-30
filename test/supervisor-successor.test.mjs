@@ -4,7 +4,7 @@ import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart,placesTaken,requestStart } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,submitTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
+import { addDependency,addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,submitTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
 import { acknowledgeStop,requestStop,resumeWork,stopStatus } from '../dist/control.js';
 import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
@@ -1023,6 +1023,32 @@ test('a name under the workers setting is finished by it, in none of the lists o
   assert.equal(worker(f),undefined,JSON.stringify(log));
   assert.deepEqual(starts(f),[],'the retirement asks for no start by the pick');
   assert.deepEqual([f.s.task(parked).owner,f.s.task(parked).status,f.s.task(made).owner],['builder','blocked',null]);
+});
+
+test('a name under the workers setting is ended with tasks that cannot be started yet, its own and named for it, and not once one is ready (T6822)',async t=>{
+  for(const [name,meanwhile,ended] of [
+    ['they wait',()=>{},true],
+    ['the first is done after ready',(f,made)=>f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(made.first.slice(1))),false],
+  ])await t.test(name,async t=>{
+    const arrange=({f})=>{
+      asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+      const first=newTask(f,'Comes first',{owner:'second'}),own=newTask(f,'Its own',{owner:'builder'}),named=newTask(f,'Named for it',{forRole:'builder'}),later=newTask(f,'Later',{owner:'builder',notBefore:new Date(Date.now()+3_600_000).toISOString()});
+      asHuman(f,()=>{addDependency(f.s,own,first);addDependency(f.s,named,first);});
+      return {first,own,named,later};
+    };
+    const {f,made,log,retire}=await finished(t,arrange);meanwhile(f,made);await retire();
+    assert.equal(worker(f)===undefined,ended,JSON.stringify(log));
+    if(!ended)assert.deepEqual([worker(f).state,log.some(e=>e.step==='signal')],['ready',false],JSON.stringify(log));
+    assert.deepEqual([made.own,made.named,made.later].map(id=>[f.s.task(id).owner,f.s.task(id).status]),[['builder','open'],[null,'open'],['builder','open']],'they stay the name’s');
+    assert.deepEqual(starts(f),[]);
+  });
+});
+
+test('a hand-over under the workers setting still refuses a task that waits, whose next generation would take it over (T6822)',async t=>{
+  const run=await successor(t,'claude-opus-5-5'),{f}=run,{ready,endWaiter}=await handingOver(run,2);await endWaiter();
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const later=newTask(f,'Later',{owner:'builder',notBefore:new Date(Date.now()+3_600_000).toISOString()});
+  refused(await ready(),new RegExp(`Not ready: ${later} is open`));
 });
 
 test('a hand-over under the workers setting still refuses a parked task, and a parked launch task lets the finish go (T4727)',async t=>{

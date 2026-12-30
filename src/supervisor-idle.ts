@@ -7,6 +7,8 @@ import { terminal } from './tasks.js';
 import { send } from './coordination.js';
 import { openStart } from './supervisor-start.js';
 import { readHeld } from './supervisor-reads.js';
+import { WAITING_TASK_SQL } from './task-readiness.js';
+import { now } from './errors.js';
 
 /** After a request the worker withdrew, a new one waits this long (T4227). */
 export const IDLE_RETRY_MS = 3_600_000;
@@ -61,9 +63,10 @@ export function workBlocker(s: Store, w: Row, ready?: boolean): string | undefin
     if (!terminal(launch) && !transferred) return `its launch task ${context.task_id} is not finished`;
   }
   // T3779: parked work keeps the generation, as any other task of its own not done or dropped does. T4727: not for a name
-  // under the workers setting, whose task boundary is a task merged, parked or done; the task stays the name's.
-  const parked = underWorkers(s, w.role) ? 'blocked' : 'done';
-  const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status IN ('open','doing','review','blocked') AND status!=? ORDER BY +id LIMIT 1", s.ws,w.role,w.role,parked);
+  // under the workers setting, whose task boundary is a task merged, parked or done; the task stays the name's. T6822: nor
+  // does an open task that cannot be started yet.
+  const named = underWorkers(s, w.role), parked = named ? 'blocked' : 'done';
+  const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status IN ('open','doing','review','blocked') AND status!=?" + (named ? ` AND NOT ${WAITING_TASK_SQL}` : '') + ' ORDER BY +id LIMIT 1', s.ws,w.role,w.role,parked,...(named ? [now()] : []));
   if (held) return `holds T${held.id} (${held.status})`;
   const read = readHeld(s, w.role, ready);
   if (read) return `has the read of ${read} to give`;

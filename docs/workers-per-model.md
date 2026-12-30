@@ -52,7 +52,7 @@ generation is released.
 The setting is read at one moment only: when a worker is at a task boundary, or a ready task has no
 worker. Never in the middle of a task, and nothing is ended that holds work.
 
-**A worker that finished** (its last task is merged, parked or done; the idle finish of today):
+**A worker that finished** (its last task is merged, parked or done, and no task it could start is assigned to it by name; the idle finish of today):
 
 1. Its model's count is above its number: it is retired and gets nothing new.
 2. Otherwise, a ready task shares an area with the one it closed, its tier fits the worker's model, and

@@ -13,7 +13,7 @@ import { keepUsageSample } from '../dist/usage-advisory.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, setRole } from '../dist/coordination.js';
-import { reviewTask, submitTask, takeTask, answerQuestion } from '../dist/tasks.js';
+import { addDependency, reviewTask, submitTask, takeTask, answerQuestion } from '../dist/tasks.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { drainReported } from '../dist/placement.js';
 import { proposeRule } from '../dist/rules.js';
@@ -387,6 +387,45 @@ test('a parked task keeps the generation of every name but one under the setting
     f.s.run("UPDATE tasks SET status=? WHERE owner='opus-1' AND status!='done'", status);
     assert.match(idleBlocker(f.s, worker(f, 'opus-1')), new RegExp(`holds T\\d+ \\(${status}\\)`));
   }
+});
+
+const FUTURE = () => new Date(Date.now() + HOURS).toISOString(), PAST = () => new Date(Date.now() - HOURS).toISOString();
+const set = (f, id, patch) => { for (const [key, value] of Object.entries(patch)) f.s.run(`UPDATE tasks SET ${key}=? WHERE id=?`, value, Number(id.slice(1))); };
+
+test('an open task that cannot be started yet keeps only a name outside the setting; in progress it keeps every name (T6822)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=2` });
+  setWorkspaceSettings(f.s, { workers_names: ['opus-1'] });
+  const first = f.task('Comes first'); set(f, first, { status: 'blocked' });
+  const held = (role) => idleBlocker(f.s, worker(f, role));
+  // Named for it and owned by it alike.
+  for (const [role, named] of [['opus-1', { forRole: 'opus-1' }], ['opus-2', { owner: 'opus-2' }]]) { f.live(role, { model: NEW }); addDependency(f.s, f.task(`Waits, for ${role}`, named), first); }
+  const [mine, other] = ['opus-1', 'opus-2'].map((role) => `T${f.s.get('SELECT id FROM tasks WHERE title=?', `Waits, for ${role}`).id}`), holds = new RegExp(`^holds ${mine} \\(open\\)$`);
+  assert.equal(held('opus-1'), undefined, 'waits on a task not done'); assert.equal(held('opus-2'), `holds ${other} (open)`, 'the rule of today for the other name');
+  set(f, mine, { owner: 'opus-1' }); assert.equal(held('opus-1'), undefined, 'owned, it waits as well');
+  set(f, mine, { status: 'doing' }); assert.equal(held('opus-1'), `holds ${mine} (doing)`, 'in progress it holds, whatever it waits on');
+  set(f, mine, { status: 'open' }); set(f, first, { status: 'done' }); assert.match(held('opus-1'), holds, 'ready');
+  set(f, mine, { not_before: FUTURE() }); assert.equal(held('opus-1'), undefined, 'its time is still to come');
+  set(f, mine, { not_before: PAST() }); assert.match(held('opus-1'), holds, 'its time has come');
+  // One that waits hides no other that is ready.
+  set(f, mine, { not_before: FUTURE() }); const ready = f.task('Ready', { forRole: 'opus-1' }); assert.equal(held('opus-1'), `holds ${ready} (open)`);
+});
+
+test('a name let go with a waiting task is started for it when it is ready, and not before (T6822)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), first = f.task('Comes first'); set(f, first, { status: 'blocked' });
+  const waits = f.task('Waits', { forRole: 'opus-1' }), later = f.task('Later', { forRole: 'opus-1' }); addDependency(f.s, waits, first); set(f, later, { not_before: FUTURE() });
+  f.live('opus-1', { model: NEW }); assert.equal(finish(f, 'opus-1'), 'retire');
+  f.s.run("DELETE FROM managed_transitions WHERE worker_id='w-opus-1'"); f.s.run("DELETE FROM managed_workers WHERE role='opus-1'");
+  assert.deepEqual([f.round(), f.round()].map((r) => [...r]), [[], []], 'nothing to start yet');
+  set(f, first, { status: 'done' });
+  assert.deepEqual([...f.round()], [`${waits} opus-1 ${NEW}`]);
+});
+
+test('the log says why a name under the setting is kept, once for each time the reason changes (T6822)', (t) => {
+  const f = moved(t, `${NEW}=2`, ['opus-1']), log = [], io = { log: (e) => log.push(e) }, kept = () => log.splice(0).filter((e) => e.kept).map((e) => `${e.kept} ${e.reason}`);
+  const id = f.task('Work', { owner: 'opus-1' }); f.live('opus-1', { model: NEW }); f.live('opus-2', { model: NEW });
+  f.round(io); f.round(io); assert.deepEqual(kept(), [`opus-1 holds ${id} (open)`], 'once, and not for a name outside the setting');
+  set(f, id, { status: 'doing' }); f.round(io); f.round(io); assert.deepEqual(kept(), [`opus-1 holds ${id} (doing)`]);
+  set(f, id, { status: 'done' }); f.round(io); assert.deepEqual(kept(), [], 'nothing keeps it');
 });
 
 test('a name under the setting is in none of the lists it replaces, and a name that is not keeps them (T4727)', async (t) => {
