@@ -318,7 +318,7 @@ export function unfit(s: Store, row: Row, m: Model, named = false, role = 'new w
 }
 
 /** What is decided today for the same worker or task, read from the records after the round. */
-function today(s: Store, x: Would): { text: string; key: string } {
+export function today(s: Store, x: Would): { text: string; key: string } {
   const as = (text: string, key = text) => ({ text, key });
   if (x.kind === 'finished') {
     const w = x.worker!, start = openStart(s, x.id), now = s.get('SELECT generation FROM managed_workers WHERE id=?', w.id);
