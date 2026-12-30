@@ -34,7 +34,8 @@ async function terminal(t, drawn, { at = 'medium', attached = false, answers = t
   await new Promise((done) => server.listen(join(directory, 'terminal.sock'), done)); t.after(() => server.close());
   return { keys, target: { directory, live: {} } };
 }
-const claude = claudeAdaptor({ settleMs: 60, stepMs: 300 }), UP = '\x1b[1;2A', DOWN = '\x1b[1;2B';
+// Time enough for a stand-in on a loaded machine to answer; one that has written nothing yet is refused for that.
+const claude = claudeAdaptor({ settleMs: 500, stepMs: 1500 }), UP = '\x1b[1;2A', DOWN = '\x1b[1;2B';
 
 test('Claude Code at an empty prompt gets one key for each level, up and down', async (t) => {
   for (const [from, to, want] of [['medium', 'high', [UP]], ['high', 'medium', [DOWN]], ['medium', 'max', [UP, UP, UP]]]) {
@@ -48,7 +49,7 @@ test('Claude Code at an empty prompt gets one key for each level, up and down', 
 
 test('no key goes into a half-written line, an open question, a running turn or a terminal somebody is attached to', async (t) => {
   const question = `\x1b[2J\x1b[36;1H${RULE}\x1b[37;2HTrust this folder?\x1b[38;1H❯ No, exit\x1b[39;3HYes\x1b[38;3H`;
-  for (const [drawn, options, why] of [
+  await Promise.all([
     [screen({ prompt: 'please look at', cursor: 17 }), {}, /not empty/],
     [screen({ prompt: 'please look at', cursor: 3 }), {}, /not empty/],
     [screen() + '\x1b[37;3Hx', {}, /not empty/],
@@ -57,11 +58,11 @@ test('no key goes into a half-written line, an open question, a running turn or 
     [screen() + '\x1b[5Z', {}, /cannot be followed/],
     [screen(), { attached: true }, /attached/],
     [screen(), { log: screen({ prompt: 'another log' }) }, /not whole/],
-  ]) {
+  ].map(async ([drawn, options, why]) => {
     const { keys, target } = await terminal(t, drawn, options);
     assert.match(await claude.waits(target), why); assert.match(await claude.give(target, { from: 'medium', to: 'high' }), why);
     assert.deepEqual(keys, []);
-  }
+  }));
   const nowhere = folder(t); assert.match(await claude.give({ directory: nowhere, live: {} }, { from: 'medium', to: 'high' }), /cannot be used/);
   // Where the log lost its beginning, a prompt nobody drew since is unknown, not empty.
   assert.match(promptBlocked(screenOf(`\x1b[37;3H`, false)), /does not show/); assert.equal(promptBlocked(screenOf(screen(), true)), undefined);
