@@ -406,24 +406,55 @@ export function checkGeminiReviewClaim(s: Store, row: Row, role: string, version
 
 // The audit actor remains the human operator. A failed launch can return only
 // the claim it created, and only while no later task write has superseded it.
+function launcherClaim(s: Store, row: Row, role: string, launch: 'gemini-review' | 'gemini-worker', placement: Row[], standing = false) {
+  const renamed = row.for_role !== role;
+  const claimed = change(s, row, { ...claimPatch(role), ...(renamed ? { for_role: role } : {}) }, `${launch}-claimed`, { role, placement });
+  return {
+    version: Number(claimed.version),
+    release: (advisoryEvent?: string) => s.tx(() => {
+      s.requireHuman(standing);
+      const current = s.task(taskId(row));
+      if (current.version !== claimed.version || current.status !== 'doing' || current.owner !== role) return;
+      change(s, current, {
+        owner: row.owner, status: 'open', lease_until: null,
+        reviewed_by: row.reviewed_by, review_note: row.review_note,
+        ...(renamed ? { for_role: row.for_role } : {}),
+      }, `${launch}-claim-released`, { role, claimed_version: claimed.version,
+        ...(advisoryEvent ? { advisory_event: advisoryEvent } : {}) });
+    }),
+  };
+}
 export function claimGeminiReview(s: Store, task: string, role: string, version: number, authorizeStanding?: () => void) {
   return s.tx(() => {
     const row = s.task(task);
     const placement = checkGeminiReviewClaim(s, row, role, version, authorizeStanding);
-    const claimed = change(s, row, claimPatch(role), 'gemini-review-claimed', { role, placement });
-    return {
-      version: Number(claimed.version),
-      release: (advisoryEvent?: string) => s.tx(() => {
-        s.requireHuman(authorizeStanding !== undefined);
-        const current = s.task(task);
-        if (current.version !== claimed.version || current.status !== 'doing' || current.owner !== role) return;
-        change(s, current, {
-          owner: row.owner, status: 'open', lease_until: null,
-          reviewed_by: row.reviewed_by, review_note: row.review_note,
-        }, 'gemini-review-claim-released', { role, claimed_version: claimed.version,
-          ...(advisoryEvent ? { advisory_event: advisoryEvent } : {}) });
-      }),
-    };
+    return launcherClaim(s, row, role, 'gemini-review', placement, authorizeStanding !== undefined);
+  });
+}
+
+/**
+ * T6879: whether a builder's launch may claim its open task: what a take by the role asks, and the placement check. The
+ * claim names a task that is for no role, since Gemini takes only named work, so that one is checked as a route too.
+ */
+export function checkGeminiWorkerClaim(s: Store, row: Row, role: string, version: number): Row[] {
+  s.requireHuman();
+  const worker = s.workRole(role);
+  check(worker.kind === 'agent' && worker.provider === 'gemini', 'The launch must name a Gemini worker', 3);
+  check(row.version === version && row.status === 'open' && !row.lease_until && !row.for_kind && !row.human_only &&
+    row.work_type !== 'review' && !pendingHandoff(s, row), 'Gemini builder claim requires the current open build assignment', 4);
+  assertTakes(s, row, role);
+  const named = { ...row, for_role: role };
+  return (row.for_role === role ? ['take'] as const : ['route', 'take'] as const).map(act => {
+    const findings = placementCheck(s, { act, role, task: act === 'take' ? { ...named, owner: role, status: 'doing' } : named });
+    const refused = findings.filter(finding => finding.level === 'refuse');
+    check(!refused.length, `Gemini builder placement refused: ${refused.map(finding => finding.text).join('; ')}`, 4);
+    return { act, role, findings };
+  });
+}
+export function claimGeminiWorker(s: Store, task: string, role: string, version: number) {
+  return s.tx(() => {
+    const row = s.task(task);
+    return launcherClaim(s, row, role, 'gemini-worker', checkGeminiWorkerClaim(s, row, role, version));
   });
 }
 

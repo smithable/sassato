@@ -1488,8 +1488,9 @@ a Gemini worker assignment as a human operator. The version 1 profile records
 `purpose` (`builder` or `reviewer`), `workspace`, `role`, `task`, `taskVersion`,
 `worktree` (absolute path), `checkout` (registered ID), `head` (full commit), `model`,
 `expiresAt` (Unix milliseconds), and `runtimeMode` (`sandbox` or `plain`). Use the
-SHA-256 of the complete profile file. The builder needs a current lease. The
-reviewer needs a current submission and must pass ordinary review placement.
+SHA-256 of the complete profile file. The builder needs a current lease, or an
+open task and `claimOpen` in its profile (below). The reviewer needs a current
+submission and must pass ordinary review placement.
 Both need a clean linked worktree at the specified commit. The result reports the
 assignment and required source access mode. The dry run starts no worker and
 leaves the worktree and launch reservations untouched.
@@ -1500,6 +1501,19 @@ and private Vertex scope. The launcher consumes the profile once before
 starting the worker, then stops the process when the task or profile loses
 authority. It records the reconciled completion report in task history with
 the profile digest after releasing the session and checkout binding.
+
+Set `claimOpen` to `true` in a builder's profile when nobody holds its task yet,
+and `taskVersion` to the version of the open task. The task must be free to take
+by the ordinary task and placement rules, and be for this role or for no role. One
+for no role is named for this role by the claim. The launcher claims the task and
+consumes the profile in the transaction that starts the worker; a refusal before
+that leaves the task as it was. When the launch or the run fails, the launcher
+returns the task to its earlier open assignment, with whatever the worker wrote
+still in the worktree. The profile remains consumed and the task version advances,
+so a retry needs a clean worktree and a new approved profile. A task that was
+changed meanwhile keeps its own state. After a completed run the worker's role
+still holds the task, for up to four hours from the claim. Leave `claimOpen` out
+when the role already holds the task.
 
 Reviewer reports include a verdict and bounded findings. Findings use
 reviewed worktree paths when a location is available. The launcher records
@@ -2387,6 +2401,32 @@ is missing that it cannot give, it moves nothing and names it all, as `--dry-run
 `MODEL=N:reviews-only` is started for requested reads and never for a task to do.
 `workers` lists each model with its number and the sessions on it, then each finished worker and ready task with what the
 setting would decide and what is decided today (`--limit`, 50 by default). `--workers none` clears the list.
+
+### Oversight
+
+```sh
+sas oversight --as lead            # do the planning and the supervisor do their part: one read, ten lines of each list
+sas oversight --limit 50 --json    # the same as data
+```
+
+For a human, a coordinator (the orchestrator among them) or a role in `--workers-setters`, and only in its own workspace. It
+reads the records and changes, starts and sends nothing; no supervisor step reads it. It holds task numbers and titles, and no
+task's text, note or mail. What is missing or old is said to be unknown, never filled in. In order:
+
+- **Paused.** A STOP over the supervisor (a stop file that cannot be read counts as one) or an install hold. Then no place is
+  judged and no number proposed, and the rest is still shown.
+- **Supervisor and orchestrator.** The supervisor's last decision about a worker or a task, with its reason, and the last sign
+  that it runs: a running supervisor leaves one every ten minutes, and none for thirty is said. The orchestrator's last
+  planning: a task made, updated, moved or given a dependency.
+- **Planning.** Tasks open, being done or parked that lack a tier, an effort, `--expected-active-minutes` or
+  `--expected-machine-demand` (`--heavy` counts as one), ready ones first. Work for a human, spare work and unowned feedback are left out.
+- **Estimates.** Tasks finished in the last seven days: the estimate the first attempt began with beside the active minutes
+  measured, the furthest off first, and the load and memory seen at the end.
+- **Places.** Each model with a free place while work it may do is ready: what the setting would decide for that work, why, and what
+  is decided today, as `workers` says it. Then the workers that hold no work.
+- **Usage.** For both windows of each provider: what is left, the pace of the last three hours and whether it lasts to the
+  reset. An old or missing reading gives no pace, and says when it was last read. Then the supervisor's proposed numbers.
+- **Effort.** What each supervised worker runs at beside its task's effort and the least it must have.
 
 ### Session checks
 

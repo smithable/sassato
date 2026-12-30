@@ -1,0 +1,14 @@
+aws
+claude
+codex
+curl
+docker
+gemini
+gh
+git
+loginctl
+scp
+ssh
+systemctl
+systemd-run
+wget

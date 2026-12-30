@@ -6,7 +6,8 @@ import { endSession, processIdentity, registerSession } from './coordination.js'
 import { check } from './errors.js';
 import type { GeminiWorkerCompletion } from './gemini-worker-completion.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority, checkGeminiWorkerCheckout,
-  readGeminiWorkerAssignment, readGeminiWorkerProfile, requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
+  claimGeminiWorkerTask, geminiWorkerClaim, keepGeminiWorkerClaim, readGeminiWorkerAssignment, readGeminiWorkerProfile,
+  requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
 import { stageGeminiWorkerRuntime } from './gemini-worker-runtime.js';
 import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
 import { acquireLaunchLock } from './launch.js';
@@ -69,16 +70,23 @@ export function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<W
 }
 
 /** Launch one operator-approved profile with the scoped launcher-owned Vertex transport. */
-export function launchGeminiWorker(store: Store, role: string, file: string, digest: string): Promise<GeminiWorkerCompletion> {
+export async function launchGeminiWorker(store: Store, role: string, file: string, digest: string): Promise<GeminiWorkerCompletion> {
   const profile = readGeminiWorkerProfile(store, file, digest);
   check(profile.role === role, 'Gemini worker profile names a different role', 4);
   check(profile.vertex && profile.assignment && profile.toolPolicy?.cli,
     'Gemini worker launch requires an approved Vertex scope, assignment and pinned CLI', 4);
   requireUnusedGeminiWorkerProfile(store, digest);
-  return completeGeminiWorker(store, profile, '/usr/bin/python3', {
-    canRun: () => true,
-    send: (url, init) => fetch(url, init),
-  }, digest);
+  try {
+    return await completeGeminiWorker(store, profile, '/usr/bin/python3', {
+      canRun: () => true,
+      send: (url, init) => fetch(url, init),
+    }, digest);
+  } catch (error) {
+    // The worker has ended and its checkout is released, so only the launch can still give its own claim back.
+    try { geminiWorkerClaim(profile)?.release(); }
+    catch { check(false, 'Gemini worker failed and its claim could not be released; inspect the task before retrying', 4); }
+    throw error;
+  }
 }
 
 function requireUnusedGeminiWorkerProfile(store: Store, digest: string): void {
@@ -111,9 +119,11 @@ async function completeGeminiWorker(store: Store, profile: Readonly<WorkerProfil
   }, transport, launchDigest);
   return store.tx(() => {
     checkGeminiWorkerAuthority(store, profile.role, profile, transport ? true : undefined);
+    const claim = geminiWorkerClaim(profile);
     const action = launchDigest === undefined ? 'gemini-worker-completion-rehearsed' : 'gemini-worker-completed';
     const event = store.event('task', profile.task, action, {
       role: profile.role, purpose: profile.purpose, task_version: profile.taskVersion,
+      ...(claim ? { claim_version: claim.version } : {}),
       checkout: profile.checkout, head: profile.head, runtime_mode: profile.runtimeMode, report,
       ...(effort === null ? {} : { task_effort: effort }),
       ...(launchDigest === undefined ? {} : { profile_digest: launchDigest }),
@@ -145,6 +155,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
   finish: (staged: StagedRuntime, output: WorkerOutput, provider: WorkerProcess) => T | Promise<T>,
   transport?: WorkerTransport, launchDigest?: string): Promise<T> {
   requireApprovedGeminiWorkerProfile(profile);
+  check(!profile.claimOpen || launchDigest !== undefined, 'Only the operator launch claims an open Gemini worker task', 4);
   const operator = store.requireHuman();
   const release = acquireLaunchLock(store, profile.role);
   const vertex = transport ? true : undefined;
@@ -217,13 +228,16 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       '--', ...argv,
     ] : argv;
     const result = await new Promise<WorkerOutput | null>(resolve => {
-      store.tx(() => {
+      const claim = store.tx(() => {
         checkGeminiWorkerAssignment(store, profile.role, profile, vertex);
         check(!abort.signal.aborted, 'Gemini worker preflight was interrupted before launch', 4);
+        let claim: ReturnType<typeof claimGeminiWorkerTask>;
         if (launchDigest !== undefined) {
           requireUnusedGeminiWorkerProfile(store, launchDigest);
+          claim = claimGeminiWorkerTask(store, profile);
           store.event('gemini-worker', launchDigest, 'consumed', {
             role: profile.role, task: profile.task, task_version: profile.taskVersion, checkout: profile.checkout,
+            ...(claim ? { claim_version: claim.version } : {}),
           });
         }
         const child = execFile(program, args, {
@@ -250,7 +264,9 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
         observeProvider = sandbox
           ? () => providerChild(launched, command, executable)
           : () => verifyProvider(launched, command, executable);
+        return claim;
       });
+      if (claim) keepGeminiWorkerClaim(profile, claim);
       timer = setInterval(() => {
         try {
           authority();
