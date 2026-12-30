@@ -46,7 +46,7 @@ test('a copy is closed, and each condition broken on purpose stops it', closed, 
     ['a folder of the machine', [before(BEFORE_PIVOT, `mkdir rehearsal/more; mount --bind '${resolve('src')}' rehearsal/more`)], /\/rehearsal\/more is mounted from the machine/],
     ['a real folder as the throwaway one', (real) => [[ENTER, 'mount -t tmpfs -o "size=$SIZE,mode=700,nosuid,nodev" "$MARK" rehearsal', `mount --bind '${real}' rehearsal`]], /\/rehearsal is mounted from the machine.*the throwaway folders are its own \(\/rehearsal\)/],
     ['the machine\'s terminals', [[ENTER, 'mount -t devpts -o newinstance,ptmxmode=0666,mode=620,nosuid,noexec devpts dev/pts', 'mount --bind /dev/pts dev/pts']], /its processes and terminals are its own \(\/dev\/pts/],
-    ['a folder of the machine left open, with a high number', [before('mount --make-rprivate /', 'ulimit -n 8192; exec 5000</usr'), [`${FOLDER}/init.py`, 'close_inherited()\nwith open', 'with open']], /nothing of the caller is open in it \(process 1 holds 5000: /],
+    ['a folder of the machine left open, with a high number', [before('mount --make-rprivate /', 'ulimit -n 8192; exec 5000</usr'), [`${FOLDER}/init.py`, 'close_inherited()\nwith open', 'with open']], /nothing of the caller is open in it \(.*process 1 holds 5000: \/usr/],
     ['a system that can be written', [[ENTER, 'mount -o remount,bind,ro,nosuid,nodev "$root$path"', ':']], /\/usr\/bin can be written/],
     ['a root that can be written', [[ENTER, UNPACKED, '']], /its root cannot be written \(\//],
     ['a real place', [before(UNPACKED, 'mkdir /home')], /no real place of the machine is seen \(.*\/home/],
@@ -144,7 +144,7 @@ export default async function steps(r) {
       assert.deepEqual([report.configurationFingerprint, report.liveFingerprint], [given.configurationFingerprint, given.configurationFingerprint]); assert.match(report.build, /^[0-9a-f]{16}$/);
       assert.deepEqual(report.guard.map((each) => each.exit), [4, 4, 4]);
       assert.deepEqual(report.calls.map(({ name, args }) => [name, args.at(-1)]), [['gh', '1'], ['claude', '--version'], ['git', 'origin'], ['git', 'alias']]);
-      assert.deepEqual(report.uncovered, ['a start by the service']); assert.match(text, /not covered: a start by the service\nall as expected/);
+      assert.equal(report.uncovered.length, 2); assert.match(text, /not covered: the workspace's own setting up.*; a start by the service\nall as expected/);
     }),
     fails('a step that ends otherwise, also when the steps go on', 'export default (r) => { try { r.asHuman([\'workspace\', \'set\', \'--speed\', \'no-speed\']); } catch { /* goes on */ } }', /ended otherwise than expected.*no-speed/),
     fails('a record that does not say rehearsal', 'export default (r) => { r.agent(\'lead\', [\'add\', \'A task\', \'--body\', \'Real words\']); }', /--body must say that this is a rehearsal/),
@@ -153,7 +153,7 @@ export default async function steps(r) {
     fails('no step at all', 'export default () => {};', /the steps ran nothing/),
     fails('calls that cannot be read', 'import { writeFileSync } from \'node:fs\'; export default (r) => { r.check(\'fine\', () => 1); writeFileSync(\'/rehearsal/out/calls.jsonl\', \'{"name"\'); }', /calls cannot be read/),
     t.test('a candidate whose guard is gone', async (t) => {
-      const open = repository(t, [['src/cli.ts', 'if(!s.actor||own===s.actor) return;', 'if(s.actor) return;']]), { report } = await rehearse(t, open, given, 'export default () => {};');
+      const open = repository(t, [['src/cli.ts', 'if(!s.actor||own===s.actor) return;', 'if(!s.actor||own===s.actor||Number(1)) return;']]), { report } = await rehearse(t, open, given, 'export default () => {};');
       assert.match(report.failed, /the guard did not refuse a session's mark/);
     }),
     t.test('settings that are not the live ones', async (t) => {

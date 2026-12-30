@@ -43,9 +43,9 @@ kernel is the machine's, and a virtual machine's own channel to its host (`AF_VS
 They are read with the installed program's own commands (`grant install-config`, `supervise policy`, `workspace settings`),
 which only read. `settings.mjs` holds what a copy may know, each setting with its shape down to the last field. A name that is
 not there stops the run until somebody has read it and added it, and so does a value that is no role of the workspace, model,
-number or switch. The copy is set up from
-them by the human's own `init`, must then give the same fingerprint as the live workspace, and the live one is read again at
-the end.
+number or switch. The copy is set up
+from them with the function `init` calls, since `init` itself takes only some of them; the report names that as not covered.
+It must then give the same fingerprint as the live workspace, and the live one is read again at the end.
 
 ## The human's role
 

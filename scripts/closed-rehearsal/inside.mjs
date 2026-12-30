@@ -31,7 +31,7 @@ try {
     const before = files(candidate).digest('hex');
     mustBeClosed(plan);
     const rehearsal = new Rehearsal(plan, report);
-    rehearsal.setUp();
+    await rehearsal.setUp();
     rehearsal.guarded();
     const own = report.steps.length;
     await (await import('/opt/steps.mjs')).default(rehearsal);

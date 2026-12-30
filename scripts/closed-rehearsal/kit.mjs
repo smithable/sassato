@@ -53,12 +53,13 @@ export class Rehearsal {
     return path;
   }
 
-  /** The workspace's settings on an empty database, by the human's own commands, with the fingerprint the live one has. */
-  setUp() {
+  /** The workspace's settings on an empty database, with the fingerprint the live one has. `init` takes a part of them only, so they are written by the function it calls. */
+  async setUp() {
     const { config, configurationFingerprint, handover_askers } = this.settings, viewers = config.roles.filter((role) => role.viewer).map((role) => role.name);
     const roles = config.roles.filter((role) => !role.viewer).map(({ viewer: _viewer, ...role }) => role);
-    writeFileSync('/rehearsal/config.json', JSON.stringify({ ...config, roles, stop_file: '/rehearsal/stop', handover_askers }));
-    this.asHuman(['init', '--config', '/rehearsal/config.json', '--no-interactive']);
+    const { Store } = await this.module('storage'), { initWorkspace } = await this.module('admin'), s = new Store(this.db, this.human, { create: true });
+    try { initWorkspace(s, this.workspace, { ...config, roles, stop_file: '/rehearsal/stop', handover_askers }); } finally { s.close(); }
+    this.uncovered('the workspace\'s own setting up: its settings are written by the function init calls, not by the commands that made them');
     for (const name of viewers) this.asHuman(['role', 'set', name, '--viewer']);
     const copied = JSON.parse(this.agent(config.orchestrator, ['grant', 'install-config', '--json'])).configurationFingerprint;
     this.report.configurationFingerprint = copied;
