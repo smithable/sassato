@@ -13,7 +13,7 @@ import { modelKey } from './merges.js';
 import { isModelTier, isOpus56, providerOfFamily } from './model-needs.js';
 import { classesFor, doesTask, familyOf, isPreferredBy, placementCheck, waitingTierOne } from './placement.js';
 import { levelText, mustOf, taskLevels } from './task-levels.js';
-import { withLevel } from './category-levels.js';
+import { levelSaid, withLevel } from './category-levels.js';
 import { readyRows } from './pick.js';
 import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
 import { areasClosedLast, releasedAt, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
@@ -286,7 +286,7 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
       out.push({ ...base, start: chosen, ...(role ? { role } : {}), ...(left ? { left } : {}), setting: `start ${label(chosen)}${role ?? target ? ` as ${role ?? target}` : ''}`,
         reason: `${count} of ${chosen.number} taken${left ? `; its SHOULD is left: ${left}` : ''}`, key: left ? 'start-other' : 'start' });
       started.push(chosen); give(row);
-    } else out.push({ ...base, setting: 'wait', reason: `${needs}: ${waits.map((x) => x.text).join(', ') || 'no model in workers does it'}`, key: waits.map((x) => x.key).join(' ') || 'none' });
+    } else out.push({ ...base, setting: 'wait', reason: `${needs}${levelSaid(row)}: ${waits.map((x) => x.text).join(', ') || 'no model in workers does it'}`, key: waits.map((x) => x.key).join(' ') || 'none' });
   }
   return out;
 }

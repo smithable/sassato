@@ -20,16 +20,16 @@ export function validCategoryLevels(s: Store, value: unknown): CategoryLevels | 
     'category_levels takes levels, and except when some roles may go below them');
   for (const [category, level] of Object.entries(levels)) {
     check(category === NO_CATEGORY || CATEGORIES.includes(category), `category_levels: unknown category ${category}; use one of ${[...CATEGORIES, NO_CATEGORY].join(', ')}`);
-    check(typeof level === 'string', `category_levels: ${category} takes TIER/EFFORT, such as tier-1/high`); parseMust(level);
+    check(typeof level === 'string', `category_levels: ${category} takes TIER/EFFORT, such as tier-1/high`);
   }
   check(Array.isArray(except) && except.length <= 8 && new Set(except).size === except.length, 'category_levels: except lists at most 8 distinct role names');
-  for (const role of except) check(s.role(name(role)).kind === 'agent', `category_levels: except names agent roles; a human may always set a lower MUST`);
-  return Object.keys(levels).length ? { levels: { ...levels }, except: [...except] } : undefined;
+  for (const role of except) check(s.role(name(role)).kind === 'agent', `category_levels: except names agent roles; a human may always except a task with area ui`);
+  return Object.keys(levels).length ? { levels: Object.fromEntries(Object.entries(levels).map(([category, level]) => [category, levelText(parseMust(level))])), except: [...except] } : undefined;
 }
 
 const setting = (s: Store): CategoryLevels | undefined => once(s, ['category-levels'], () => workspaceSettings(s).category_levels ?? undefined);
-/** A read of others' work builds nothing, and who may read is not decided here. */
-const ruled = (row: Row): boolean => !row.human_only && row.kind !== 'topic' && row.work_type !== 'review' && row.category !== 'review' && row.needs !== 'review';
+/** A read of others' work builds nothing, and who may read is not decided here. A feedback note without a category is not work yet. */
+const ruled = (row: Row): boolean => !(!row.category && /^Feedback/i.test(String(row.title))) && !row.human_only && row.kind !== 'topic' && row.work_type !== 'review' && row.category !== 'review' && row.needs !== 'review';
 
 /** The lowest level the task's category has, whatever the task itself says. */
 export function categoryLevel(s: Store, row: Row): (Level & { category: string }) | undefined {
@@ -45,15 +45,16 @@ function lastSetter(s: Store, row: Row): string | undefined {
     if (e.action === 'created') return String(e.actor);
     const { before = {}, after = {} } = JSON.parse(String(e.detail));
     // A reassignment that waited is written by whoever let the task go: it is the word of the one who asked.
-    if (SIGNS.some((key) => key in after && (after[key] ?? null) !== (before[key] ?? null))) return String(JSON.parse(String(e.detail)).asked_by ?? e.actor);
+    // A reassignment that gives a MUST is a word about it also when it is the one the task had.
+    if (e.action === 'reassigned' && 'must_effort' in after || SIGNS.some((key) => key in after && (after[key] ?? null) !== (before[key] ?? null))) return String(JSON.parse(String(e.detail)).asked_by ?? e.actor);
   }
   return undefined;
 }
-/** A lower MUST that stands: set by a human, or on a task with area ui by a role the setting names. `level_by` is who writes it now. */
+/** A lower MUST that stands: set on a task with area ui, by a human or a role the setting names. A lower MUST from before the level is no such word. `level_by` is who writes it now. */
 export function excepted(s: Store, row: Row): boolean {
-  if (!mustOf(row)) return false;
+  if (!mustOf(row) || !String(row.area ?? '').includes(',ui,')) return false;
   const by = row.level_by ?? lastSetter(s, row);
-  return !!by && (s.role(by).kind === 'human' || String(row.area ?? '').includes(',ui,') && maySetLower(s, by));
+  return !!by && maySetLower(s, by);
 }
 
 /** A write that takes a task out of its category's level (another category, a review's type) is for those who may except one. */
@@ -91,6 +92,6 @@ export function levelList(s: Store, limit: number): Row {
 export function levelSaid(row: Row): string {
   if (!row.level_from) return '';
   return row.level_from === NO_CATEGORY
-    ? ` (T${row.id} has no category, and the workspace's ${SETTING} asks ${levelText(mustOf(row))} of such a task: say what it is with sassato update T${row.id} --category NAME)`
+    ? `: it has no category, and until it has one the workspace's ${SETTING} holds it at that level. ${row.owner ?? [...new Set([row.creator, row.for_role].filter(Boolean))].join(', ')} or a human gives it one: sassato update T${row.id} --category NAME --expect ${row.version}`
     : ` (the workspace's ${SETTING} asks it of category ${row.level_from})`;
 }

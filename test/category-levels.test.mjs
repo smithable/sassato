@@ -51,16 +51,16 @@ for (const [what, marks] of MARKS) test(`pick: sassato work with ${what} is show
 for (const [what, marks] of MARKS) test(`start: the supervisor starts no worker below the level on sassato work with ${what}, and an Opus at high`, (t) => {
   const f = moved(t, `${SOL}=1,${PAIR}=1`, ['sol-1', 'sonnet-opus-1']), id = f.task('Core work', { category: 'sassato', ...marks });
   on(f);
-  assert.deepEqual(f.round(), [], 'neither Sol nor Sonnet is started');
-  assert.match(f.waits().join('\n'), new RegExp(`^${id} .*does not do tier-1/high`, 'm'));
+  assert.deepEqual([...f.round()], [], 'neither Sol nor Sonnet is started');
+  assert.match(f.waits().join('\n'), new RegExp(`^${id} tier-1 \\(the workspace's --category-levels asks it of category sassato\\): no model in workers does it`, 'm'));
   assert.equal(startEffort(f.s, 'opus-1', id).effort, 'high');
   const g = moved(t, `${SOL}=1,${NEW}=1`, ['sol-1', 'opus-1']), other = g.task('Core work', { category: 'sassato', ...marks });
-  on(g); assert.deepEqual(g.round(), [`${other} opus-1 ${NEW}`]);
+  on(g); assert.deepEqual([...g.round()], [`${other} opus-1 ${NEW}`]);
 });
 
 test('start: without the setting the same task goes to a worker below the level', (t) => {
   const f = moved(t, `${SOL}=1`, ['sol-1']), id = f.task('Core work', { category: 'sassato' });
-  assert.deepEqual(f.round(), [`${id} sol-1 ${SOL}`]);
+  assert.deepEqual([...f.round()], [`${id} sol-1 ${SOL}`]);
 });
 
 test('reassign: no MUST below the level, nobody below it, and what is refused writes nothing', (t) => {
@@ -77,12 +77,12 @@ test('the exception: a named role or a human sets a lower MUST on a web task; no
   give(f, web, { must: 'tier-2/medium' });
   assert.deepEqual(refused(f, web, 'sol-1', { starting: true }), []); assert.equal(refused(f, web, 'sonnet-opus-1').length, 1);
   assert.deepEqual(levelList(f.s, 10).excepted, [{ task: web, title: 'The page is slow', must: 'tier-2/medium', by: 'lead' }]);
-  f.as('sol-1', () => takeTask(f.s, web, { effort: 'medium' }));
-  change(f, web, { area: 'ui,engine' }, 'sol-1');
-  assert.equal(refused(f, web, 'sol-1').length, 1, 'the holder changed what the exception rests on');
+  change(f, web, { area: 'ui,docs' }, 'sol-1');
+  assert.equal(refused(f, web, 'sol-1').length, 1, 'its maker changed what the exception rests on');
   const core = f.task('The store', { category: 'sassato' });
-  assert.throws(() => give(f, core, { must: 'tier-2/medium' }), /a role it names may go below/, 'not without area ui');
-  give(f, core, { must: 'tier-2/medium' }, 'human'); assert.deepEqual(refused(f, core, 'sol-1', { starting: true }), []);
+  assert.throws(() => give(f, core, { must: 'tier-2/medium' }), /only on a task with area ui/);
+  assert.throws(() => give(f, core, { must: 'tier-2/medium' }, 'human'), /only on a task with area ui/);
+  assert.equal(refused(f, core, 'sol-1').length, 1);
 });
 
 test('a worker does not take its task out of the category; those who may except one do', (t) => {
@@ -94,7 +94,8 @@ test('a worker does not take its task out of the category; those who may except 
 
 test('category none: a task without a category waits for one, and says how', (t) => {
   const f = on(fixture(t), { levels: { none: 'tier-1/high' } }), id = f.as('sol-1', () => f.task('Unsorted'));
-  assert.throws(() => f.as('sol-1', () => takeTask(f.s, id)), new RegExp(`${id} has no category.*sassato update ${id} --category NAME`));
+  assert.throws(() => f.as('sol-1', () => takeTask(f.s, id)), new RegExp(`below ${id}'s MUST tier-1/high: it has no category, .* sol-1 or a human gives it one: sassato update ${id} --category NAME --expect 1`));
+  const note = f.task('Feedback (issue): a slow page'); assert.deepEqual(refused(f, note, 'sol-1', { starting: true }), [], 'a note is not work yet');
   change(f, id, { category: 'docs' }, 'sol-1');
   assert.deepEqual(refused(f, id, 'sol-1', { starting: true }), []);
 });

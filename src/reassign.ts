@@ -98,7 +98,7 @@ export function reassign(s: Store, task: string, options: ReassignOptions): Row 
     const stays = options.to === undefined || !!row.owner && role === row.owner, target: Row = stays ? {} : { for_role: role, for_kind: kind };
     // T7025: judged at its category's level; a MUST below that stands only as the exception the setting allows.
     const final: Row = withLevel(s, { ...row, ...patch, ...target, ...(options.must ? { level_by: actor } : {}) });
-    check(!options.must || !final.level_from, `--must ${options.must} is below ${levelText(mustOf(final))}, which the workspace's ${SETTING} asks of ${final.level_from === 'none' ? 'a task with no category' : `category ${final.level_from}`}; on a task with area ui a role it names may go below`, 3);
+    check(!options.must || !final.level_from, `--must ${options.must} is below ${levelText(mustOf(final))}, which the workspace's ${SETTING} asks of ${final.level_from === 'none' ? 'a task with no category' : `category ${final.level_from}`}; only on a task with area ui may a human or a role it names go below`, 3);
     if (options.to !== undefined || Object.keys(marks).length) assertTopWork(s, final);
 
     const fits = (who: string): boolean => !placementCheck(s, { act: 'take', role: who, task: final }).some((f) => f.level === 'refuse');
