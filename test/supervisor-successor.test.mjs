@@ -2794,7 +2794,7 @@ test('two sleep gaps leave the same live generation in place with a fresh ping e
     assert.equal(result.decision.verdict,'nudge');
     const ping = f.s.get("SELECT * FROM supervisor_pings WHERE role='builder' ORDER BY rowid DESC LIMIT 1");
     assert.equal(ping.generation,1);
-    assert.equal(Date.parse(ping.deadline),now+120000);
+    assert.equal(Date.parse(ping.deadline),now+900000);
     seen.add(ping.nonce);
     await successorRound(f.s,now,io);
     assert.equal(worker(f).id,id);
