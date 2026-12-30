@@ -17,6 +17,7 @@ import { checkCodexVersion, coordinators, roleAdvisor, workspaceSettings } from 
 import { SUPERVISED } from './supervisor-kind.js';
 import { isModelTier, isUiSpecialistWork } from './model-needs.js';
 import { familyOf, placementCheck } from './placement.js';
+import { withLevel } from './category-levels.js';
 import { startEffort } from './task-effort.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, type ReadRef } from './supervisor-reads.js';
@@ -128,7 +129,7 @@ export function startable(s: Store, role: string, task: string | undefined, chec
   verify('task', () => {
     check(task, 'Choose a task with --task');
     if (asked?.read) return assertRead(s, role, task, asked.read, { model: asked.model ?? null, advisor: asked.advisor ?? null, effort: asked.effort ?? null });
-    const t = s.task(task);
+    const t = withLevel(s, s.task(task));
     check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
     if (t.status === 'open' && t.not_before && t.not_before > now()) check(false, delayText({ task, not_before: t.not_before }), 4);
     if (t.status === 'open') check(isOwnedUnblockedOpenTask(s, t, role), 'The open task has an unresolved blocker', 4);

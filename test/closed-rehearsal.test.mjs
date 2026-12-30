@@ -95,10 +95,11 @@ function settings(t) {
 const answers = ({ workspace, config, configurationFingerprint, policy, handover_askers }) => ({ 'supervise policy': { ...policy, controller_lock: '/home/x' }, 'workspace settings': { handover_askers, stop_file: '/home/x' }, 'grant install-config': { workspace, config, configurationFingerprint } });
 test('only settings on the list go into a copy, each in its shape', (t) => {
   const good = settings(t), role = good.config.roles[0], but = (config) => ({ ...good, config: { ...good.config, ...config } });
-  checkSettings(good); checkSettings(but({ workers: [{ model: 'claude-opus-5-6', advisor: null, number: 2 }], advisor: { lead: 'opus' }, human_relays: { human: ['lead'] } }));
+  checkSettings(good); checkSettings(but({ workers: [{ model: 'claude-opus-5-6', advisor: null, number: 2 }], advisor: { lead: 'opus' }, human_relays: { human: ['lead'] }, category_levels: { levels: { sassato: 'tier-1/high' }, except: ['lead'] } }));
   for (const [settings, why] of [
     [but({ answer_line: 'x' }), /not on the list.*settings\.config\.answer_line/], [but({ roles: [...good.config.roles, { ...role, working_dir: 'x' }] }), /not on the list.*working_dir/], [{ ...good, stop_file: 'x' }, /not on the list.*stop_file/],
     [but({ workers: [{ model: 'opus', number: 1, note: 'x' }] }), /not on the list.*workers\.note/], [but({ human_relays: { someone: ['lead'] } }), /human_relays is not a role/], [but({ close_confirmers: ['abcdef0123456789'] }), /close_confirmers is not a role/],
+    [but({ category_levels: { levels: { sassato: 'as you like' }, except: [] } }), /category_levels\.levels is not a level/], [but({ category_levels: { levels: {}, except: ['someone'] } }), /category_levels\.except is not a role/],
     ...['a sentence somebody said', '/home/someone/file', 'someone@example.test', 'sk0123456789abcdef'].map((model) => [but({ roles: [...good.config.roles, { ...role, name: 'more', model }] }), /roles\.model is not a model/]),
   ]) assert.throws(() => checkSettings(settings), why);
   const asked = [], live = answers({ ...good, handover_askers: ['lead'] });

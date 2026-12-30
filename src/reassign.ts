@@ -12,7 +12,8 @@ import type { Row, Store } from './storage.js';
 import { bound, startAskedFor, startsAsked } from './supervisor-placement.js';
 import { askerRoles } from './supervisor-policy.js';
 import { sessionsGone } from './supervisor-sessions.js';
-import { MARK_EFFORTS, meets, mustOf, parseMust } from './task-levels.js';
+import { levelText, MARK_EFFORTS, meets, mustOf, parseMust } from './task-levels.js';
+import { SETTING, withLevel } from './category-levels.js';
 import { blocking, change, human, kindWork, NOW, notify, nowRule, pendingHandoff, placed, placedKind, priorityValue, taskId, taskView, terminal, workOnly } from './tasks.js';
 import { label, parseModel } from './workers.js';
 import { HUMAN_ASSISTANT, workspaceSettings } from './workspace-settings.js';
@@ -95,7 +96,9 @@ export function reassign(s: Store, task: string, options: ReassignOptions): Row 
       check(person || patch.priority < NOW && row.priority < NOW || patch.priority === row.priority, nowRule, 3);
     }
     const stays = options.to === undefined || !!row.owner && role === row.owner, target: Row = stays ? {} : { for_role: role, for_kind: kind };
-    const final: Row = { ...row, ...patch, ...target };
+    // T7025: judged at its category's level; a MUST below that stands only as the exception the setting allows.
+    const final: Row = withLevel(s, { ...row, ...patch, ...target, ...(options.must ? { level_by: actor } : {}) });
+    check(!options.must || !final.level_from, `--must ${options.must} is below ${levelText(mustOf(final))}, which the workspace's ${SETTING} asks of ${final.level_from === 'none' ? 'a task with no category' : `category ${final.level_from}`}; only on a task with area ui may a human or a role it names go below`, 3);
     if (options.to !== undefined || Object.keys(marks).length) assertTopWork(s, final);
 
     const fits = (who: string): boolean => !placementCheck(s, { act: 'take', role: who, task: final }).some((f) => f.level === 'refuse');
@@ -174,7 +177,7 @@ export function settleReassign(s: Store, row: Row, how: Row): Row | undefined {
   const asked = pendingReassign(s, row);
   if (!asked) return undefined;
   let to: Pick<Asked, 'to' | 'kind'> = asked, detail: Row = {};
-  const free = { ...row, ...asked.marks, owner: null, for_role: asked.to, for_kind: asked.kind };
+  const free = withLevel(s, { ...row, ...asked.marks, owner: null, for_role: asked.to, for_kind: asked.kind, ...(asked.marks.must_effort ? { level_by: asked.by } : {}) });
   // What fitted when it was asked may not now. The holder is done with it all the same, so it goes to any worker that fits.
   try { detail = placement(s, free, asked.reason); }
   catch (error) { if (!(error instanceof AppError)) throw error; to = { to: null, kind: null }; detail = { refused: error.message }; }

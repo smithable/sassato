@@ -9,6 +9,7 @@ import type { Row, Store } from './storage.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { effortForTask, effortRange, effortRecord, isCritical, recordedEffort } from './task-effort.js';
 import { EFFORT_RANK as RANK } from './task-levels.js';
+import { withLevel } from './category-levels.js';
 import { savingState } from './usage-advisory.js';
 import { busyOf } from './busy.js';
 import { DEFAULT_BUSY_CAP_MINUTES, roleAdvisor, workspaceSettings } from './workspace-settings.js';
@@ -80,7 +81,7 @@ interface Wanted { effort: string; source: string }
 export function taskEffort(s: Store, role: string, w: Live, row: Row): { preferred: Wanted; least: string } | undefined {
   try {
     const runs = { ...once(s, ['role', role], () => s.role(role)), advisor: roleAdvisor(workspaceSettings(s), role), provider: w.provider, model: w.model };
-    const range = effortRange(row, runs), { effort, source } = effortForTask(row, runs);
+    const task = withLevel(s, row), range = effortRange(task, runs), { effort, source } = effortForTask(task, runs);
     return range && effort ? { preferred: { effort: range.preferred, source }, least: isCritical(row) ? range.preferred : range.lowest } : undefined;
   } catch { return undefined; }
 }

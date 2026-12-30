@@ -25,6 +25,7 @@ export function checkSettings(settings) {
     policy: fields({ worker_roles: list(role), maximum_workers: number }),
     config: fields({
       default_human: role, orchestrator: maybe(role), human_relays: maybe(map(role, list(role))), advisor: maybe(map(role, model)), checks: maybe(one(true, false)),
+      category_levels: maybe(fields({ levels: map(text('a category', /^[a-z]{1,16}$/), text('a level', /^tier-[123]\/(?:medium|high|xhigh|max)$/)), except: list(role) })),
       workers: maybe(list(fields({ model, advisor: maybe(model), number }))),
       ...Object.fromEntries(['open_work_roles', 'named_roles', 'placement_roles', 'placement_start_roles', 'supervised_roles', 'replace_roles', 'actuate_roles', 'real_roles',
         'finish_roles', 'restart_roles', 'guard_relays', 'said_relays', 'close_confirmers', 'workers_names'].map((key) => [key, roles])),

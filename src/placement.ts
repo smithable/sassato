@@ -18,6 +18,7 @@ import { raisable, raisedFor } from './effort-change.js';
 import { levelOf, levelText, meets, mustOf, isPreferred, taskLevels, type Runs } from './task-levels.js';
 import { readyRows } from './pick.js';
 import { slotOf } from './kinds.js';
+import { levelSaid, withLevel } from './category-levels.js';
 
 export { isCritical };
 
@@ -278,7 +279,7 @@ export function startSubject(s: Store, role: string, task: Row, read = false): W
   const r = once(s, ['role', role], () => s.role(role));
   const advisor = settingsAdvisor(workspaceSettings(s) as unknown as Row, role);
   let effort: string | null = null;
-  try { effort = effortForTask(task, { ...r, advisor }, read).effort; } catch { /* Start admission reports provider effort errors. */ }
+  try { effort = effortForTask(read ? task : withLevel(s, task), { ...r, advisor }, read).effort; } catch { /* Start admission reports provider effort errors. */ }
   return { provider: r.provider, family: familyOf(r.model), model: r.model, advisor_family: familyOf(advisor), effort };
 }
 
@@ -315,7 +316,7 @@ const atTake = (s: Store, { act, role, task, ran }: CheckInput, now: Snapshot): 
 };
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
-  const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : once(s, ['role', role], () => s.role(role)), out: Finding[] = [];
+  const { act, role } = input, task = act === 'read' ? input.task : withLevel(s, input.task), r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : once(s, ['role', role], () => s.role(role)), out: Finding[] = [];
   if (r.kind === 'human') return out;
   const at = new Date().toISOString();
   const authors = act === 'read' ? authorsOf(s, task, input.pending) : [];
@@ -325,7 +326,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   // One that runs is judged by what its generation was started with.
   const plan = input.starting || ((act === 'route' || input.pending) && !input.subject && !roleRuns(s, role));
   const subject = input.subject ?? (plan ? startSubject(s, role, task, act === 'read') : undefined);
-  const me = subject ? { ...subject, session: null, advisor: null } : atTake(s, input, once(s, ['snapshot', role], () => snapshotOf(s, role))), who = { role, family: me.family, advisor_family: me.advisor_family };
+  const me = subject ? { ...subject, session: null, advisor: null } : atTake(s, { ...input, task }, once(s, ['snapshot', role], () => snapshotOf(s, role))), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = subject ? subject.provider : r.provider;
   const geminiModel = provider === 'gemini' ? me.model ?? null : null;
   if (me.family === 'gemini' && provider && provider !== 'gemini')
@@ -354,7 +355,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   if (isModelTier(task.needs)) {
     const tier = modelTier(provider ?? null, me.family, me.advisor_family, me.model ?? null, me.effort ?? null);
     if (must && !meets(level, must))
-      out.push({ level: 'refuse', rule: 'must', text: `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''} at ${me.effort ?? 'an effort not recorded'}, ${levelText(level)}) is below T${task.id}'s MUST ${levelText(must)}` });
+      out.push({ level: 'refuse', rule: 'must', text: `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''} at ${me.effort ?? 'an effort not recorded'}, ${levelText(level)}) is below T${task.id}'s MUST ${levelText(must)}${levelSaid(task)}` });
     else if (must && act === 'take' && !input.subject && !isPreferredBy(task, me.model ?? null, me.advisor ?? me.advisor_family))
       out.push({ level: 'warn', rule: 'should', text: `T${task.id}'s SHOULD is ${taskLevels(task).should.model}, and ${role} runs on ${me.model ?? 'an unknown model'}` });
     if (!must && act !== 'read' && tier !== task.needs && !(me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2')) {
@@ -506,7 +507,7 @@ export function takeRefused(s: Store, task: Row, role: string): boolean {
 }
 
 /** The kinds of worker a new worker for a task could be: the family and advisor of each agent role of the task's class. */
-export const newWorkerKinds = (s: Store, task: Row): Who[] => once(s, ['worker-kinds', task.needs, task.effort, task.must_effort, task.ui, task.work_type], () => workerKinds(s, task));
+export const newWorkerKinds = (s: Store, row: Row, task = withLevel(s, row)): Who[] => once(s, ['worker-kinds', task.needs, task.effort, task.must_effort, task.ui, task.work_type], () => workerKinds(s, task));
 function workerKinds(s: Store, task: Row): Who[] {
   const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();
   for (const r of s.all("SELECT name,provider,model,reasoning_effort FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)) {
