@@ -4,7 +4,7 @@ import { check, fail } from './errors.js';
 import { Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 
-const VIEWER = 'web-viewer';
+export const VIEWER = 'web-viewer';
 interface WebPage {
   usualPort: number;
   startWeb(options: { read: unknown; human?: string; prices?: string; workspace: string; port: number }): Promise<string>;
