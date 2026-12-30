@@ -35,7 +35,9 @@ test('the changes and statistics pages show what their commands return, and end 
   const { model } = run('eye', 'stats-page', '--days', '7').sessions.find((x) => x.session === 'b');
   writeFileSync(prices, JSON.stringify({ checked_at: '2026-01-01', models: { [model]: { input: 4, cached_input: 0.5, output: 20 } } }));
 
-  const server = webView(async (...argv) => run('eye', ...argv), 'human', prices); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const server = webView(async (...argv) => run('eye', ...argv), 'human', prices);
+  server.keepAliveTimeout = 0; // The commands between two pages hold this process up; on a slow machine for longer than the server keeps a connection.
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise((end) => server.close(end)));
   const get = async (path) => { const r = await fetch(`http://localhost:${server.address().port}${path}`); return [r.status, await r.text()]; };
   const [changed, changes] = await get('/changes'), [counted, stats] = await get('/stats?days=7');
