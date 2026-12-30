@@ -669,6 +669,9 @@ the supervisor logs what it would decide beside what it decided, and `sassato wo
   first round and in every tenth after it (T5214), so what stood only between two of those is not in it; `sassato workers`
   shows the present at any time. With no number set, during
   a STOP of the supervisor or during an install hold there is none. A failure is logged as `skipped` and the round goes on.
+- **Proposed numbers** (T6237). Every ten minutes the round keeps an event `workers-proposal`: a number per model from the
+  usage, the machine and the work that waits, for a human or a role in `workers_setters` to weigh. It acts on nothing
+  ([workers-per-model.md](workers-per-model.md#proposed-numbers)).
 
 ### A start's place, and what it runs on (T4726)
 

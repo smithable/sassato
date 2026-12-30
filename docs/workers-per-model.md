@@ -132,6 +132,29 @@ the start request, before the start and again at its commit.
 A provider that is limited to reviews for a time is one flag on its entries (`reviews only`): its
 workers are started for reads and never for build tasks.
 
+## Proposed numbers
+
+Status: built (T6237). Beside the numbers set, the supervisor proposes a number for each model. It is a suggestion:
+nothing starts, ends or places a worker by it, and a number changes only when someone sets it (`sassato workers set`).
+`sassato workers` shows the last proposal with its reasons, the readings it rests on and when it ends.
+
+- **When.** A reading every ten minutes, and at once after a change of a setting. It is good for 25 minutes, or until a
+  usage window it was read in is reset, whichever is first. None is made or shown during a STOP or an install hold.
+- **Fewer.** All models of a provider share its allowance. When today's pace uses a window up before its reset, the
+  provider bears that share of the workers that made the pace; a provider out of its limit bears none. Free places go
+  first, then the end of the list, which is in order of preference. The same is done when less than 3000 MB of memory is
+  available, or the load is at 5/4 of the cores or more.
+- **More.** One place for each task or read that waits because its model is full, and only while every reading allows it:
+  both windows known with a pace that lasts, memory and load with room, no heavy job, the policy's maximum, and a free name.
+  What is missing or old never raises a number.
+- **A human's limits.** `workspace set --workers-limits MODEL[+ADVISOR]=LEAST-MOST,...|none` bounds what is proposed. For a
+  model without limits no more than its number is proposed. They change no number, and a number may be set outside them.
+- **Steady.** A change is proposed when two readings in a row say it, and then the smaller of the two. A number that
+  someone set stands as the proposal for four hours.
+
+What it does not see: a task that was started on another model because its SHOULD was full ([T6781](commands.md#reassigning-a-task-t6781))
+waits for nothing any more, so it asks for no place.
+
 ## Exceptions
 
 Exceptions are named by the kind of work, never by a name. They are placement rules in the
