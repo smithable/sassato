@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
-import { endOthers, ENVIRONMENT, mustBeClosed, others } from './closed.mjs';
+import { endOthers, ENVIRONMENT, mustBeClosed } from './closed.mjs';
 import { Rehearsal, words } from './kit.mjs';
 
 const plan = JSON.parse(readFileSync('/opt/plan.json', 'utf8')), candidate = '/rehearsal/candidate';
@@ -30,11 +30,16 @@ function calls() {
     raw = readFileSync(CALLS, 'utf8'); report.calls = raw.split('\n').filter(Boolean).map((line) => JSON.parse(line));
   } catch (error) { report.calls = [{ unread: raw.slice(0, 100_000) }]; fail(error, 'the stand-ins\' calls cannot be read: '); }
 }
-/** What still runs beside this process, after a moment to end. One look can miss a process that starts another and ends, so only two empty ones in a row count. */
+/**
+ * What is there beside this process, after ten seconds to end. One that has ended counts until it is cleared away: the first
+ * process does that at once for all but the steps' own, and one of theirs that nobody waited for may have failed unseen. A
+ * look can miss a process that starts another and ends, so only two empty ones in a row count.
+ */
 function running() {
   for (let turn = 0, empty = 0; ; turn++) {
-    const left = others(); empty = left.length ? 0 : empty + 1;
-    if (empty === 2 || (left.length && turn >= 50)) return left;
+    const left = readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && !['1', String(process.pid)].includes(pid)).flatMap((pid) => { try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), at = stat.lastIndexOf(')') + 1; return [stat.slice(0, at) + (/^ Z /.test(stat.slice(at)) ? ', which has ended and nobody waited for' : '')]; } catch { return []; } });
+    empty = left.length ? 0 : empty + 1;
+    if (empty === 2 || (left.length && turn >= 100)) return left;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
 }
