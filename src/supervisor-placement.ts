@@ -13,12 +13,11 @@ import { holdActive, holdReason } from './install-hold.js';
 import { isPreferredBy, placementCheck, roleClasses } from './placement.js';
 import { isModelTier } from './model-needs.js';
 import { mustOf, taskLevels } from './task-levels.js';
-import { barredRoles, LIGHT_CATEGORIES, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
+import { barredRoles, pick, placementWarning, readyRows } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { askStart, noPlace, openStart, placesTaken, START, startable } from './supervisor-start.js';
-import { loadavg } from 'node:os';
-import { machine } from './jobs.js';
+import { estimateReason, heavyTask, noRoomNow, type Room } from './task-room.js';
 import { change, pendingHandoff } from './tasks.js';
 import { endReservation, WORKERS_BY } from './supervisor-next.js';
 import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js';
@@ -39,7 +38,7 @@ export const OFFER_MS = 30 * 60_000;
 /** T4240: a placement hold whose launched generation has not taken the task this long after its launch was released ends. */
 export const HOLD_TAKE_MS = 60 * 60_000;
 
-export type Room = Pick<PickOptions, 'load' | 'mem'>;
+export { noRoomNow, type Room };
 export type Outcome = 'queued-next' | 'assigned' | 'offered' | 'fresh-start' | 'waiting';
 export interface Placed { task: string; version: number; outcome: Outcome; reason: string; role?: string; worker_id?: string; generation?: number; request?: number; evidence?: Row }
 export interface PlacementIo { log: (entry: Row) => void; room?: Room; now?: number; /** roles in recovery: their holds are kept */ recovering?: Set<string> }
@@ -64,19 +63,6 @@ const busyWith = (s: Store, role: string): Row | undefined => once(s, ['busy', r
 const queuedFor = (s: Store, role: string): Row | undefined => once(s, ['queued', role], () =>
   s.get(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.owner=? AND t.status='open' AND (SELECT json_extract(e.detail,'$.role') FROM events e
     WHERE e.workspace_id=t.workspace_id AND e.entity=? AND e.entity_id='T'||t.id AND e.action IN ('queued-next','assigned') ORDER BY e.id DESC LIMIT 1)=? LIMIT 1`, s.ws, role, PLACEMENT, role));
-
-/** Why a task cannot be taken up now on this machine, by the pick's own rules: heavy work beside a running job, or a
- * load at or above the cores for anything but light, not heavy work. Undefined when it can. */
-export function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined {
-  const m = machine(), heavyRunning = once(s, ['heavy-running'], () => !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1")), high = (room?.load ?? loadavg()[0]) >= m.cores;
-  const mem = room?.mem ?? m.availableMb;
-  if (mem < PICK_MIN_MB) return `${mem} MB available, under ${PICK_MIN_MB} MB`;
-  // One heavy task a round, as the pick shows one: none it gave this round runs yet.
-  if (row.heavy === 1 && heavyGiven) return 'a heavy task was given already this round';
-  if (row.heavy === 1 && (heavyRunning || high)) return high ? 'it is heavy and the load is high' : 'it is heavy and a heavy job runs';
-  if (high && !LIGHT_CATEGORIES.includes(String(row.category))) return 'the load is high and it is not light work';
-  return undefined;
-}
 
 const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(',').filter(Boolean);
 
@@ -373,8 +359,9 @@ export const startAskedFor = (s: Store, task: string): boolean => startsAsked(s)
 
 /** Writes one plan, after every read that decided it is made again inside this transaction. */
 function apply(s: Store, row: Row, plan: Plan, again: () => Plan | undefined, ready = true): Placed | undefined {
+  const reason = plan.reason + (ready ? estimateReason(s, row) : '');
   // T5100: a wait already said writes nothing, so no other session's write is held up while it is planned again.
-  if (plan.outcome === 'waiting' && saidWait(s, `T${row.id}`, row.version, plan.reason)) return undefined;
+  if (plan.outcome === 'waiting' && saidWait(s, `T${row.id}`, row.version, reason)) return undefined;
   return s.tx(() => {
     const current = s.task(`T${row.id}`);
     if (current.version !== row.version) return undefined;
@@ -385,14 +372,15 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan | undefined, re
     const now = again();
     if (!now || now.outcome !== plan.outcome || now.role !== plan.role || now.worker?.id !== plan.worker?.id || now.worker?.generation !== plan.worker?.generation
       || now.checkout !== plan.checkout || now.reason !== plan.reason) return undefined;
+    if (ready && now.reason + estimateReason(s, current) !== reason) return undefined;
     if (activeStop(s, [s.requireActor(), ...(plan.role ? [plan.role] : [])]) || holdActive(s)) return undefined;
     // T4240: work for a kind is placed only while it is unowned, still that kind's, not handed off and not bound.
     if (plan.kind && (current.owner || current.for_kind !== plan.kind || pendingHandoff(s, current) || bound(s, current))) return undefined;
     const task = `T${row.id}`;
-    const base: Placed = { task, version: row.version, outcome: plan.outcome, reason: plan.reason, ...(plan.role ? { role: plan.role } : {}), ...(plan.evidence ? { evidence: plan.evidence } : {}) };
+    const base: Placed = { task, version: row.version, outcome: plan.outcome, reason, ...(plan.role ? { role: plan.role } : {}), ...(plan.evidence ? { evidence: plan.evidence } : {}) };
     if (plan.outcome === 'waiting') {
       // Said once for each task version and reason.
-      if (saidWait(s, task, row.version, plan.reason)) return undefined;
+      if (saidWait(s, task, row.version, reason)) return undefined;
       s.event(PLACEMENT, task, 'waiting', base);
       return base;
     }
@@ -474,7 +462,8 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
   // read at each call, so the transaction's second reading sees a change.
   const round: Round = { room: io.room, heavyGiven: false };
   const fresh = (role: string, task: string): string | undefined => {
-    if (round.heavyGiven && s.task(task).heavy === 1) return 'no room: a heavy task was given already this round';
+    const full = noRoomNow(s, s.task(task), io.room, round.heavyGiven);
+    if (full) return `no room: ${full}`;
     const no = startBlock(s, role);
     if (no) return no;
     const policy = getSupervisorPolicy(s)!, used = placesTaken(s).size;
@@ -506,7 +495,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
         const plan = reading(() => planKind(s, row, now, round, startKind));
         const placed = apply(s, row, plan, () => planKind(s, s.task(task), now, round, startKind));
         if (placed) { answers.clear(); out.push(placed); io.log({ event: 'placement', ...placed }); }
-        if (placed && row.heavy === 1 && ['assigned', 'offered', 'fresh-start'].includes(placed.outcome)) round.heavyGiven = true;
+        if (placed && heavyTask(row) && ['assigned', 'offered', 'fresh-start'].includes(placed.outcome)) round.heavyGiven = true;
       } catch (error) {
         io.log({ event: 'placement', task, step: 'skipped', reason: String((error as Error).message ?? error).slice(0, 500) });
       }
@@ -520,7 +509,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
       if (!plan) continue;
       const placed = apply(s, row, plan, () => planFor(s, s.task(task), now, fresh, round));
       if (placed) { answers.clear(); out.push(placed); io.log({ event: 'placement', ...placed }); }
-      if (placed && row.heavy === 1 && (placed.outcome === 'assigned' || placed.outcome === 'fresh-start')) round.heavyGiven = true;
+      if (placed && heavyTask(row) && (placed.outcome === 'assigned' || placed.outcome === 'fresh-start')) round.heavyGiven = true;
     } catch (error) {
       io.log({ event: 'placement', task, step: 'skipped', reason: String((error as Error).message ?? error).slice(0, 500) });
     }

@@ -433,7 +433,7 @@ Use `--expected-active-minutes N` and `--expected-machine-demand light|normal|he
 with `add` or `update` to record planning estimates. Active minutes are whole minutes
 from 1 through 10,080. `update --expect VERSION` accepts `none` on either flag to clear
 that estimate. The existing `--heavy` flag makes the effective demand `heavy` even
-when the estimate is lower or absent. These estimates do not change scheduling.
+when the estimate is lower or absent. See the placement rules under `pick` below.
 
 `tasks --json` exposes current estimates. `show T1 --json` includes assignment snapshots
 in the task history and a `runtime` section with up to 20 recent active attempts and the
@@ -1357,14 +1357,25 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
 
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
-  is set) that is not under the workers setting. Order: priority, then age.
+  is set) that is not under the workers setting.
+- Priority comes first. Within a priority, consecutive tasks with time estimates created less than 30 minutes ago
+  go shortest first. Ties keep their original order. Tasks without a time estimate keep their place. Once a task
+  is 30 minutes old, newer estimates cannot pass it. This order applies to the pick and supervisor placement.
+- A time estimate is raised for ordering to at least the upper median of the last five comparable completions
+  (or as many as are known), rounded up to whole minutes. Compare work in this workspace with the same known
+  category, size, work type and effective demand. Sum its active attempts, skipping incomplete totals.
+  Host readings at finish are not a measure of a task's own resource use. This leaves the stored estimate alone.
 - Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable, hassist or the configured orchestrator are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
   every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
-- Heavy: none while a heavy job is running (the jobs table), and at most one per run.
+- Heavy: either `--heavy` or an estimated demand of `heavy` counts. At most one per round, none while a heavy
+  job runs. An outstanding start also holds the heavy place across rounds until refused or taken up. Active heavy
+  work holds it through its lease. The job booking checks still apply. A request to review the work stays light.
 - Room: when available memory is under 3000 MB, one line says nothing is picked and why. When the one-minute
   load is at or above the core count, only a task whose category is research, review, design or docs and that is
-  not heavy is given (T3220): a first line says the load limited the pick, and each line's why says so; with none
+  not heavy and has no normal demand estimate is given (T3220, T6238). A light estimate alone never qualifies another category. A first line says the load limited the pick, and each line's why says so; with none
   such eligible task, one line says nothing is picked and why. During an install hold nothing is given, whatever the load. `--load` and `--mem` override the readings, as `job run` does.
+  Up to three waits for room appear after the picks (`waiting` in JSON). The workers setting still decides
+  which model can start and reports its own limits. Estimates never change the numbers or effort.
 
 ### Reassigning a task (T6781)
 

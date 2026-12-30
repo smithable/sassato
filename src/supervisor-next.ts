@@ -1,6 +1,7 @@
 // T3577: what follows a finished worker. For a role in pick_start_roles (a human's list, empty by default) the retirement
 // of a finished generation also asks for one fresh start, on the next task the pick gives; a generation younger than
 // eight hours is first offered a task on the same files. A generation at work for a day is reported once, never ended.
+import { estimateReason, noRoomNow } from './task-room.js';
 import { pick, type PickLine, type PickOptions } from './pick.js';
 import { check, now as instantNow } from './errors.js';
 import { TASK_DUE_SQL } from './task-readiness.js';
@@ -108,7 +109,9 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
     const arrived = s.get(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?)) AND t.status NOT IN ('done','dropped') AND ${TASK_DUE_SQL} ORDER BY t.priority DESC,t.id LIMIT 1`, s.ws, role, role, instantNow());
     if (arrived) {
       if (!isOwnedUnblockedOpenTask(s, { ...arrived, owner: role }, role)) return { reason: `T${arrived.id} came for the role and cannot be started` };
-      row = arrived; picked = false; reason = 'came for the role';
+      const full = noRoomNow(s, arrived, room);
+      if (full) return { reason: full + estimateReason(s, arrived) };
+      row = arrived; picked = false; reason = 'came for the role' + estimateReason(s, arrived);
     } else {
       const { lines, reason: none } = free(s, role, room, true);
       if (!lines[0]) return { reason: none };
