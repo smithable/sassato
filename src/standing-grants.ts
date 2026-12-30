@@ -12,6 +12,8 @@ import type { Row, Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { parseReviewProfile, profileScopeDigest, type ReviewProfile } from './gemini-review-profile.js';
 import { readGeminiFile } from './gemini-review-runtime.js';
+import { checkOrdinaryBuild, coversBuild, parseBuildAction, type BuildAction } from './gemini-build-grant.js';
+import type { WorkerProfile } from './gemini-worker-profile.js';
 import { coordinationIdentity, installedPackage, readInstalled, SASSATO_INSTALL_REPOSITORY } from './standing-install-identity.js';
 
 const GRANT = /^G[1-9][0-9]{0,11}$/;
@@ -27,11 +29,12 @@ interface GeminiAction {
 }
 interface InstallAction { kind: 'reviewed-install'; repository: string; checkout: string }
 interface UpkeepAction { kind: 'upkeep'; step: string }
-type Action = GeminiAction | InstallAction | UpkeepAction;
+type Action = GeminiAction | BuildAction | InstallAction | UpkeepAction;
 type Exclusion = { kind: 'gemini-review'; role: string; task: number }
   | { kind: 'reviewed-install'; repository: string; commit: string };
 interface Scope { database: string; expiresAt: string | null; actions: Action[]; exclusions: Exclusion[] }
 export type EffectiveAction = { kind: 'gemini-review'; profile: ReviewProfile }
+  | { kind: 'gemini-build'; profile: Readonly<WorkerProfile> }
   | { kind: 'reviewed-install'; repository: string; checkout: string; commit: string } | UpkeepAction;
 
 /** T6979: every step an upkeep action can name, with the options it takes. A step that is not here is in no grant. */
@@ -51,8 +54,8 @@ export const isStandingGrant = (value: string): boolean => GRANT.test(value);
 const grantKey = (value: string) => integer(match(value, GRANT, 'grant ID').slice(1), 'grant ID', 1);
 const useKey = (value: string) => integer(match(value, USE, 'use ID').slice(2), 'use ID', 1);
 const actionTarget = (action: Action) => action.kind === 'gemini-review' ? `${action.role} on T${action.task}`
-  : action.kind === 'upkeep' ? action.step : action.repository;
-const actionEnd = { 'gemini-review': 'first verified advisory', 'reviewed-install': 'authenticated beta end', upkeep: 'revoked' };
+  : action.kind === 'gemini-build' ? action.role : action.kind === 'upkeep' ? action.step : action.repository;
+const actionEnd = { 'gemini-review': 'first verified advisory', 'gemini-build': 'expired or revoked', 'reviewed-install': 'authenticated beta end', upkeep: 'revoked' };
 
 function match(value: unknown, pattern: RegExp, label: string): string {
   check(typeof value === 'string' && pattern.test(value), `Invalid ${label}`, 2);
@@ -102,6 +105,12 @@ function parseAction(s: Store, raw: unknown, relay: string): Action {
     exact(item, ['kind', 'step']);
     check(typeof item.step === 'string' && isUpkeep(item.step), `An upkeep action names one of these steps: ${Object.keys(UPKEEP).join(', ')}`, 4);
     return { kind: 'upkeep', step: item.step };
+  }
+  if (item.kind === 'gemini-build') {
+    exact(item, ['kind', 'profile', 'models', 'maxProfileMinutes']);
+    check(relay === 'hassist', 'Only hassist can use a Gemini build grant', 3);
+    check(typeof item.profile === 'string', 'Gemini build grant needs a worker profile', 2);
+    return parseBuildAction(s, readGeminiFile(item.profile, 16 * 1024), item.models, item.maxProfileMinutes);
   }
   check(item.kind === 'gemini-review', 'Unknown standing grant action type', 2);
   exact(item, ['kind', 'profile', 'maxProfileMinutes']);
@@ -164,6 +173,7 @@ export function previewStandingGrant(s: Store, file: string): Row {
     actions: input.actions.map((action: unknown) => parseAction(s, action, relay)), exclusions: input.exclusions.map(parseExclusion) };
   const targets = scope.actions.map(action => `${action.kind}:${actionTarget(action)}`);
   check(new Set(targets).size === targets.length, 'A grant must name each action target once', 2);
+  check(scope.expiresAt || !scope.actions.some(action => action.kind === 'gemini-build'), 'A Gemini build grant needs an end date in expiresAt', 2);
   return s.tx(() => {
     matchRelay(s, human, relay);
     check(!scope.actions.some(action => action.kind === 'reviewed-install') || !betaEnded(s), 'Beta installation grants already ended', 4);
@@ -231,7 +241,7 @@ function grantState(s: Store, row: Row, scope: Scope, at = now()): string {
 
 function actionEnded(s: Store, row: Row, action: Action, index: number): boolean {
   if (action.kind === 'reviewed-install') return betaEnded(s);
-  if (action.kind === 'upkeep') return false;
+  if (action.kind === 'upkeep' || action.kind === 'gemini-build') return false;
   return !!s.get(`SELECT 1 FROM standing_grant_uses WHERE grant_id=? AND action_index=? AND outcome='succeeded'`, row.id, index)
     || !!s.get(`SELECT 1 FROM events_all WHERE workspace_id=? AND entity='gemini-review' AND action='advisory-verified'
       AND json_extract(detail,'$.task')=? AND json_extract(detail,'$.role')=?`,s.ws,`T${action.task}`,action.role);
@@ -277,6 +287,7 @@ export function renderStandingGrants(result: Row | Row[]): string {
   for (const action of result.actions as (Action & { end: string; ended: boolean })[]) {
     const operation = action.kind === 'gemini-review'
       ? `Gemini ${action.mode} review by ${actionTarget(action)} on checkout ${action.checkout}, pinned ${action.model} packet ${action.inputDigest}, profile lifetime up to ${action.maxProfileMinutes} minutes`
+      : action.kind === 'gemini-build' ? `Gemini building jobs by ${action.role} in repository ${action.repository} on ordinary tasks, models ${action.models.join(', ')}, ${action.guards.length} required guard(s) ${action.guards.map(digest => digest.slice(0, 12)).join(', ')}, setup ${action.setup.slice(0, 12)}, each up to ${action.maxProfileMinutes} minutes`
       : action.kind === 'upkeep' ? `Upkeep step ${action.step}`
       : `Reviewed Sassato installation for ${action.repository} from checkout ${action.checkout}`;
     lines.push(`${operation} · ${action.ended ? 'ended' : `until ${action.end}`}`);
@@ -290,7 +301,9 @@ export function renderStandingGrants(result: Row | Row[]): string {
   return lines.join('\n');
 }
 
-function covered(scope: Scope, requested: EffectiveAction, profileAdmissionTime?: number): number {
+function covered(s: Store, scope: Scope, requested: EffectiveAction, profileAdmissionTime?: number): number {
+  if (requested.kind === 'gemini-build') return scope.actions.findIndex(action => action.kind === 'gemini-build' &&
+    coversBuild(s, action, requested.profile, scope.expiresAt, profileAdmissionTime));
   if (requested.kind === 'gemini-review') {
     const p = requested.profile, task = id(p.task, 'T'), profileScope = profileScopeDigest(p);
     check(!scope.exclusions.some(exclusion => exclusion.kind === 'gemini-review' && exclusion.role === p.role && exclusion.task === task),
@@ -312,23 +325,31 @@ function admit(s: Store, value: string, requested: EffectiveAction, phase: 'laun
     'Only the named relay in its own session can use this standing grant', 3);
   matchRelay(s, human, s.relay);
   check(grantState(s, row, scope, at) === 'issued', 'Standing grant is not active', 4);
-  const index = covered(scope, requested, phase === 'launch' ? Date.parse(at) : undefined);
+  const index = covered(s, scope, requested, phase === 'launch' ? Date.parse(at) : undefined);
   check(index >= 0, 'Effective action is outside the standing grant', 4);
   check(!actionEnded(s, row, scope.actions[index], index), 'Standing grant action has reached its terminal condition', 4);
+  if (requested.kind === 'gemini-build') checkOrdinaryBuild(s, s.task(requested.profile.task));
   return { row, index };
+}
+
+/** The use still open on this grant. A building job whose launcher is certainly gone is none: it left a folder and pushed nothing (T7055). */
+function openUse(s: Store, row: Row): { open: boolean; gone?: number } {
+  const use = s.get('SELECT id,action_index,pid,process_identity FROM standing_grant_uses WHERE grant_id=? AND finished_at IS NULL', row.id);
+  if (!use) return { open: false };
+  const build = (JSON.parse(row.scope) as Scope).actions[use.action_index]?.kind === 'gemini-build';
+  return build && positivelyGone(use.pid, use.process_identity) ? { open: false, gone: use.id } : { open: true };
 }
 
 export function checkStandingGrant(s: Store, value: string, requested: EffectiveAction): void {
   const { row } = admit(s, value, requested);
-  check(!s.get('SELECT 1 FROM standing_grant_uses WHERE grant_id=? AND finished_at IS NULL', row.id),
-    'Standing grant already has an in-flight or unreconciled use', 4);
+  check(!openUse(s, row).open, 'Standing grant already has an in-flight or unreconciled use', 4);
 }
 
 export function reserveStandingUse(s: Store, value: string, requested: EffectiveAction, digest: string): number {
   return s.tx(() => {
-    const { row, index } = admit(s, value, requested);
-    check(!s.get('SELECT 1 FROM standing_grant_uses WHERE grant_id=? AND finished_at IS NULL', row.id),
-      'Standing grant already has an in-flight or unreconciled use', 4);
+    const { row, index } = admit(s, value, requested), { open, gone } = openUse(s, row);
+    check(!open, 'Standing grant already has an in-flight or unreconciled use', 4);
+    if (gone) finish(s, row, gone, 'failed', true);
     const identity = processIdentity(process.pid);
     check(identity, 'Cannot verify the launcher process identity', 4);
     const use = s.run(`INSERT INTO standing_grant_uses(grant_id,action_index,request_digest,pid,process_identity,reserved_at) VALUES(?,?,?,?,?,?)`,
@@ -418,6 +439,27 @@ export function reconcileStandingUse(s: Store, value: string, useRef: string, ou
   });
 }
 
+export interface BuildUse { begin(): void; check(): void; end(outcome: 'succeeded' | 'failed'): void; begun(): boolean }
+/**
+ * Lets one building job in on a standing grant (T7055). The launch then runs on the human's word, as one approved by its exact
+ * command does. Each use is on the grant and on the task, from its start.
+ */
+export function admitBuild(s: Store, grant: string, profile: Readonly<WorkerProfile>, digest: string): BuildUse {
+  const action = { kind: 'gemini-build', profile } as const;
+  let use: number | undefined;
+  // The record decides: a start or an end whose transaction was taken back did not happen.
+  const open = () => use !== undefined && !!s.get('SELECT 1 FROM standing_grant_uses WHERE id=? AND request_digest=? AND finished_at IS NULL', use, digest);
+  const { row } = s.snapshot(() => { checkStandingGrant(s, grant, action); return admit(s, grant, action); });
+  s.relayApproval = { workspace: s.ws, human: row.human, relay: row.relay, entry: row.source_entry, words: '' };
+  const onTask = (outcome: string) => s.event('task', profile.task, 'gemini-build', { grant, use: `GU${use}`, profile_digest: digest, model: profile.model, outcome });
+  return {
+    begin: () => s.tx(() => { const n = reserveStandingUse(s, grant, action, digest); startStandingUse(s, grant, n, action); use = n; onTask('started'); }),
+    check: () => { if (use !== undefined) checkRunningStandingUse(s, grant, use, action); },
+    end: outcome => s.tx(() => { finishStandingUse(s, grant, use!, outcome); onTask(outcome); }),
+    begun: open,
+  };
+}
+
 function admitUpkeep(s: Store, { grant, step }: UpkeepUse, workers: string[]): { row: Row; index: number } {
   const admitted = admit(s, grant, { kind: 'upkeep', step }), controller = getSupervisorPolicy(s)?.controller_role;
   check(!activeStop(s, [...new Set([admitted.row.human, admitted.row.relay, ...(controller ? [controller] : []), ...workers])]),
@@ -465,7 +507,7 @@ export function upkeepFailed(s: Store): void {
   const upkeep = s.relayApproval?.upkeep;
   if (!upkeep) return;
   s.tx(() => {
-    const row = grantRow(s, upkeep.grant), index = covered(JSON.parse(row.scope) as Scope, { kind: 'upkeep', step: upkeep.step });
+    const row = grantRow(s, upkeep.grant), index = covered(s, JSON.parse(row.scope) as Scope, { kind: 'upkeep', step: upkeep.step });
     if (!s.get('SELECT 1 FROM standing_grant_uses WHERE grant_id=? AND pid=? AND process_identity=?', row.id, process.pid, processIdentity(process.pid) ?? 'unknown'))
       recordUpkeep(s, upkeep, row, index, 'failed');
   });
@@ -477,7 +519,7 @@ export function withUpkeepHint<T>(s: Store, step: string, ask: () => T): T {
   catch (error) {
     if (!(error instanceof AppError) || !isUpkeep(step) || ![3, 4].includes(error.code)) throw error;
     const active = s.all('SELECT * FROM standing_grants WHERE workspace_id=? AND human=? AND relay=? AND issued_at IS NOT NULL AND revoked_at IS NULL ORDER BY id DESC', s.ws, s.actor, s.relay)
-      .find(row => { const scope = JSON.parse(row.scope) as Scope; return grantState(s, row, scope) === 'issued' && covered(scope, { kind: 'upkeep', step }) >= 0; });
+      .find(row => { const scope = JSON.parse(row.scope) as Scope; return grantState(s, row, scope) === 'issued' && covered(s, scope, { kind: 'upkeep', step }) >= 0; });
     const task = step === 'supervise start' || step === 'brief cancel-handoff' ? '' : ' --task T1';
     throw new AppError(`${error.message}. ${active ? `Standing grant G${active.id} covers this step: use --approved-by-human G${active.id}${task}`
       : `A standing grant with {"kind":"upkeep","step":"${step}"} would cover it: see sassato grant preview`}`, error.code);

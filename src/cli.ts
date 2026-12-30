@@ -877,9 +877,12 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         const liveReview=command==='launch'&&!readonly&&str('gemini-live-review')!==undefined&&str('gemini-review')===undefined&&
           str('gemini-worker-profile')===undefined&&str('profile-digest')!==undefined&&p.length===1&&
           !Object.values(launchOptions).some(Boolean)&&!bool('close-stale');
-        if(!liveReview&&!(command==='grant install'&&p.length===4)) {
+        const build=command==='launch'&&!readonly&&str('gemini-worker-profile')!==undefined&&str('profile-digest')!==undefined&&
+          str('gemini-live-review')===undefined&&str('gemini-review')===undefined&&p.length===1&&
+          !Object.values(launchOptions).some(Boolean)&&!bool('close-stale');
+        if(!liveReview&&!build&&!(command==='grant install'&&p.length===4)) {
           recordStandingRefusal(s,standing,'command',4);
-          check(false,'Standing grant applies only to its scoped live Vertex review or reviewed installation, or to an upkeep step it names',4);
+          check(false,'Standing grant applies only to its scoped live Vertex review, Gemini building job or reviewed installation, or to an upkeep step it names',4);
         }
       } else if(approval!==undefined) {
         check(!readonly&&!(command==='supervise policy'&&str('file')===undefined), 'Recorded approval applies only to a workspace write', 3);
@@ -1380,7 +1383,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
               result=previewGeminiWorker(s,role,file,digest);
             }else{
               const {launchGeminiWorker}=await import('./gemini-worker-preflight.js');
-              result=await launchGeminiWorker(s,role,file,digest);
+              result=await launchGeminiWorker(s,role,file,digest,standing);
             }
             break;
           }

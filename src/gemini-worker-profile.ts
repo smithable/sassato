@@ -65,7 +65,8 @@ function parseToolPolicy(input: unknown): WorkerToolPolicy {
     ...(cli ? { cli: Object.freeze({ runtime: cli.runtime, bundleDigest: cli.bundleDigest }) } : {}) });
 }
 
-function parseProfile(body: Buffer): WorkerProfile {
+/** Reads a profile; it approves nothing. */
+export function parseGeminiWorkerProfile(body: Buffer): WorkerProfile {
   let value: WorkerProfile;
   try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); }
   catch { check(false, 'Invalid Gemini worker profile JSON', 4); }
@@ -107,7 +108,7 @@ export function readGeminiWorkerProfile(store: Store, file: string, digest: stri
   check(process.platform === 'linux' && store.path !== ':memory:', 'Gemini worker requires persistent Linux launch admission', 4);
   const body = readGeminiFile(file, 16 * 1024);
   check(createHash('sha256').update(body).digest('hex') === digest, 'Gemini worker profile digest differs from the supplied digest', 4);
-  const profile = Object.freeze(parseProfile(body));
+  const profile = Object.freeze(parseGeminiWorkerProfile(body));
   approvedProfiles.add(profile);
   return profile;
 }
