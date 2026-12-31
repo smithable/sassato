@@ -869,6 +869,40 @@ test('mail from before ready that is not done still stops the end (T6609)',async
   });
 });
 
+// T5980: the request is a person's, not the supervisor's: the worker is asked before a round finds it idle.
+const askedByHand=async(t,arrange)=>{
+  const run=await successor(t),{f,fake}=run,{endWaiter,ready}=await handingOver(run,2);await endWaiter();
+  asHuman(f,()=>{arrange(f);const mail=send(f.s,['builder'],'You hold nothing. Write your brief and end',{handover:true});run.mail=mail.id;});
+  f.s.run("UPDATE receipts SET state='done' WHERE workspace_id=? AND recipient='builder' AND message_id!=?",f.s.ws,Number(run.mail.slice(1)));
+  return {...run,ready,acknowledge:async()=>json(await fake.ask(2,'ack',run.mail))};
+};
+const taskDone=f=>f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(f.task.id).id);
+const underSetting=f=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:1}]});
+
+for(const [name,listed] of [['in finish_roles',f=>setWorkspaceSettings(f.s,{finish_roles:['builder']})],['under the workers setting',underSetting]])
+  test(`a worker ${name} with no task left ends when a person asks it to hand over, and nothing starts on its finished task (T5980)`,async t=>{
+    const {f,io,units,log,ready,acknowledge}=await askedByHand(t,f=>{taskDone(f);listed(f);});
+    // The request itself is mail: it is handled before ready, as for the supervisor's own.
+    refused(await ready(),/has mail not done/);
+    assert.equal(idleRequests(f),0,'a refused ready leaves no request behind');
+    await acknowledge();
+    const starts=units.started.length;
+    assert.equal(json(await ready()).state,'ready');
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(worker(f),undefined,JSON.stringify(log));
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(units.started.length,starts,'no successor');
+  });
+
+test('a hand-over asked for by a person still replaces a worker that holds a task, and one no human lets finish (T5980)',async t=>{
+  for(const [name,arrange] of [['holds its task',underSetting],['is on no list',taskDone]])await t.test(name,async t=>{
+    const {f,ready,acknowledge}=await askedByHand(t,arrange);
+    await acknowledge();
+    assert.equal(json(await ready()).state,'ready');
+    assert.equal(idleRequests(f),0);
+  });
+});
+
 test('withdrawing the idle request keeps the worker running without another request',async t=>{
   const {f,io,fake,ready}=await idleHandover(t);
   const withdrawn=withdrawHandover(f.s,'builder','Keep this worker available');

@@ -1,4 +1,4 @@
-import { idleBlocker, idleRequest } from './supervisor-idle.js';
+import { endAtReady, idleBlocker, idleRequest } from './supervisor-idle.js';
 // A supervised worker's own two steps (T2228 slice 3c): taking over after its release, and declaring itself ready to be
 // replaced. They mirror the attended probe's, without a person at the terminal. Ready is the worker's word that its
 // tools and background work have ended: nothing here stops it from starting another (H332; docs/supervisor.md section 3).
@@ -191,6 +191,7 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
     assertSupervisorReservation(s, w.role, snapshot);
     sameWorker(s, w, worker);
     refuseWithdrawnReady(s, w);
+    endAtReady(s, w);
     const ends = !!idleRequest(s, w), held = ends ? idleBlocker(s, w, true) : undefined;
     check(!held, `New work, mail or jobs prevent idle shutdown; continue working: ${held}`, 4);
     const passed = ends ? passOnReads(s, w.role) : [];

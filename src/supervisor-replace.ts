@@ -12,7 +12,7 @@ import { recaptureFixtureConfiguration, supervisorDigest as digest } from './sup
 import { processObservation } from './attended.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
-import { idleRequest } from './supervisor-idle.js';
+import { endsAtReady, idleRequest } from './supervisor-idle.js';
 import { underWorkers } from './workspace-settings.js';
 import { WAITING_TASK_SQL } from './task-readiness.js';
 import { now } from './errors.js';
@@ -136,7 +136,7 @@ export function sameHeld(now: Row[], recorded: unknown): boolean {
  */
 export function unfitHeld(s: Store, role: string): string[] {
   const w = underWorkers(s, role) ? s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role) : undefined;
-  const ends = !!w && !!idleRequest(s, w);
+  const ends = !!w && (!!idleRequest(s, w) || endsAtReady(s, w));
   return s.all(`SELECT id,status,human_only FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('open','doing','review','blocked')
     AND status!=? AND (status NOT IN ('doing','review') OR human_only!=0)${ends ? ` AND NOT ${WAITING_TASK_SQL}` : ''} ORDER BY +id`, s.ws, role, ends ? 'blocked' : '', ...(ends ? [now()] : []))
     .map((t: Row) => `T${t.id} is ${t.status}${t.human_only ? ', human-only' : ''}`);

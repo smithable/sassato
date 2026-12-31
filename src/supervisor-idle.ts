@@ -45,13 +45,44 @@ function gaveToKind(s: Store, task: string, role: string): boolean {
 
 /** `ready`: asked in the write in which the generation declares ready to end (T6719). */
 export function idleBlocker(s: Store, w: Row, ready?: boolean): string | undefined {
-  // T4728: the one session that may run long is never ended at a task boundary, whatever list it is in; a hand-over replaces it.
-  if (coordinators(workspaceSettings(s).orchestrator).includes(w.role)) return 'the orchestrator and the coordinators run long';
-  if (!underWorkers(s, w.role) && !workspaceSettings(s).finish_roles?.includes(w.role)) return 'not in finish_roles';
-  return workBlocker(s, w, ready);
+  return notListed(s, w.role) ?? workBlocker(s, w, ready);
 }
+function notListed(s: Store, role: string): string | undefined {
+  // T4728: the one session that may run long is never ended at a task boundary, whatever list it is in; a hand-over replaces it.
+  if (coordinators(workspaceSettings(s).orchestrator).includes(role)) return 'the orchestrator and the coordinators run long';
+  if (!underWorkers(s, role) && !workspaceSettings(s).finish_roles?.includes(role)) return 'not in finish_roles';
+  return undefined;
+}
+
+/**
+ * T5980: a generation asked to hand over by somebody else than the supervisor, whose name a human lets finish and which
+ * has no task or read left: a successor would start on a task that is done, so its ready is the end the supervisor's own
+ * request asks for. One with a start asked for is replaced as before.
+ */
+export function endsAtReady(s: Store, w: Row): boolean {
+  return w.state === 'running' && !idleRequest(s, w) && !notListed(s, w.role) && !tasksLeft(s, w, true)
+    && !(placed(s, w.role) && openStart(s, w.role));
+}
+/** Written in the transaction of ready: from there on it is a finish the supervisor asked for, but for the mail. */
+export function endAtReady(s: Store, w: Row): void {
+  if (endsAtReady(s, w)) s.event('supervisor-idle', w.role, 'requested', { worker_id: w.id, generation: w.generation, message: null, at_ready: true });
+}
+
 /** The same guards without the human's list: what the generation still has to do. */
 export function workBlocker(s: Store, w: Row, ready?: boolean): string | undefined {
+  const left = tasksLeft(s, w, ready);
+  if (left) return left;
+  // T6609: a generation that wrote ready can acknowledge nothing more. Mail sent after that is the next generation's.
+  if (s.get(`SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e
+    WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1`, s.ws,w.role,readyEvent(s,w))) return 'has mail not done';
+  if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role)) return 'has a job waiting or running';
+  if (placed(s, w.role) && openStart(s, w.role)) return 'has a start asked for';
+  const next = ready ? undefined : awaitedBy(s, w.role, Date.now());
+  if (next) return `waits for another effort to take ${next}`;
+  return undefined;
+}
+/** Of those guards, the tasks and reads. */
+function tasksLeft(s: Store, w: Row, ready?: boolean): string | undefined {
   const context = JSON.parse(w.context);
   if (context.evidence_kind !== 'supervised') return 'not a supervised generation';
   // T4727: a reader never owned its launch task, so that task says nothing of what it still has to do.
@@ -71,13 +102,6 @@ export function workBlocker(s: Store, w: Row, ready?: boolean): string | undefin
   if (held) return `holds T${held.id} (${held.status})`;
   const read = readHeld(s, w.role, ready);
   if (read) return `has the read of ${read} to give`;
-  // T6609: a generation that wrote ready can acknowledge nothing more. Mail sent after that is the next generation's.
-  if (s.get(`SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e
-    WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1`, s.ws,w.role,readyEvent(s,w))) return 'has mail not done';
-  if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role)) return 'has a job waiting or running';
-  if (placed(s, w.role) && openStart(s, w.role)) return 'has a start asked for';
-  const next = ready ? undefined : awaitedBy(s, w.role, Date.now());
-  if (next) return `waits for another effort to take ${next}`;
   return undefined;
 }
 
