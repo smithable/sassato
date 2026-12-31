@@ -140,7 +140,8 @@ any placement refusal.
 
 - **The exception.** A lower MUST stands on a task with area `ui` when a human or a role in `except` was the last to set its
   MUST, needs, area or category (`sassato reassign T1 --must tier-2/medium --reason TEXT --expect VERSION`). A later change of
-  one of these by anybody else ends it. On any other task a `--must` below the level is refused.
+  one of these by anybody else ends it, and so does a later change of the category's level: a lower MUST from before the level
+  is no exception until it is set again. On any other task a `--must` below the level is refused.
 - **Leaving the category.** Only a human or a role in `except` moves a task out of its category's level, by another category or
   the type review.
 - **Tasks without a category** are not held to any level, unless the setting has one for `none`. With it, such a task goes to

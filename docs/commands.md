@@ -1166,7 +1166,7 @@ end date:
     sassato launch gemini-1 --gemini-worker-profile JOB.json --profile-digest SHA256 --approved-by-human G1 --as alice
 
 - The template is a builder profile with `claimOpen`, `vertex`, `assignment` and a pinned `cli`. The grant keeps its role, its
-  repository, its guards (by digest), its Vertex project and account, its CLI and its way to run. A new CLI version or another
+  repository, its checkout and that checkout's folder, its guards (by digest), its Vertex project and account, its CLI and its way to run. A new CLI version or another
   guard is another grant; a job brings no guard of its own, since a guard is a program. Task, version, commit, assignment and
   lifetime are each job's own.
 - The repository's origin is on GitHub, and the preview names it. Sassato is never built on a standing grant.
@@ -1177,7 +1177,7 @@ end date:
   takes it back. A critical or human-only task, work on sassato and a higher level of the category are refused.
 - What a task does not say about its files, sassato does not know. Keeping sensitive paths out is the guards' work, and a check
   of the finished diff before it is pushed.
-- All jobs use the role's one folder, with a new branch for each: another folder is a change of the role, which is the human's.
+- All jobs use the role's one folder, with a new branch for each. The preview names it, and another folder is another grant.
   Only on a grant may a folder go from one task to the next, and only after that role's own released jobs, clean at the
   profile's commit.
 - One job runs at a time. Each is written on its task (`gemini-build`: grant, use, profile, model, outcome) and on the grant. A
@@ -1574,8 +1574,8 @@ Set `claimOpen` to `true` in a builder's profile when nobody holds its task yet,
 and `taskVersion` to the version of the open task. The task must be free to take
 by the ordinary task and placement rules, and be for this role or for no role. One
 for no role is named for this role by the claim. The launcher claims the task and
-consumes the profile in the transaction that starts the worker; a refusal before
-that leaves the task as it was. When the launch or the run fails, the launcher
+consumes the profile in one transaction, written before the worker starts; a refusal
+before that leaves the task as it was. When the launch, the start or the run fails, the launcher
 returns the task to its earlier open assignment, with whatever the worker wrote
 still in the worktree. The profile remains consumed and the task version advances,
 so a retry needs a clean worktree and a new approved profile. A task that was

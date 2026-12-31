@@ -285,7 +285,10 @@ def signal_guards(fd):
         working = [r for r in rows if r['status'] != parked and not (moved and r['waiting'])]
         # T5985: a silent worker is ended with the tasks it holds as they are, its parked ones too: nobody takes them over here.
         silent = bool(guards.get('silent'))
-        if held(rows) != held(guards['task_versions']) or any(r['human_only'] or not silent and r['status'] not in ('doing', 'review') for r in (rows if silent else working)):
+        if silent and role not in lists.get('end_silent_roles', []):
+            raise RuntimeError('Permission to end a silent worker removed before signal')
+        allowed = ('open', 'blocked', 'doing', 'review') if silent else ('doing', 'review')
+        if held(rows) != held(guards['task_versions']) or any(r['human_only'] or r['status'] not in allowed for r in (rows if silent else working)):
             raise RuntimeError('Task ownership/status changed before signal')
         if guards.get('idle_shutdown'):
             if not moved and role not in lists.get('finish_roles', []):

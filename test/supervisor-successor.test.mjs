@@ -2710,6 +2710,14 @@ test('a silent generation that holds a parked task is ended, and one whose task 
   });
 });
 
+test('a silent generation whose role leaves end_silent_roles at the signal is not ended (T7082)',async t=>{
+  const {f,log,io,pid,process_start}=await runningGeneration(t);io.look=silentLook(f);
+  atSignal(io,()=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),end_silent_roles:[]})));
+  await successorRound(f.s,Date.now(),io);
+  assert.ok(log.some(e=>e.step==='back to running'&&/Permission to end a silent worker removed/.test(e.reason)),JSON.stringify(log));
+  assert.equal(worker(f).state,'running');assert.equal(positivelyGone(pid,process_start),false);
+});
+
 test('a silent generation with a watcher from an older install retires and requests its replacement',async t=>{
   const {fake,f,io,log,pid,process_start,outcome}=await runningGeneration(t,{withWatcher:true});
   await until(()=>['server-ready','watcher-ready'].every(name=>existsSync(join(fake.bin,name))),'the server and older watcher finished starting');

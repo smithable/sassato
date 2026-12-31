@@ -40,22 +40,28 @@ export function categoryLevel(s: Store, row: Row): (Level & { category: string }
 
 export const maySetLower = (s: Store, role: string): boolean => s.role(role).kind === 'human' || !!setting(s)?.except.includes(role);
 const SIGNS = ['needs', 'must_effort', 'area', 'category'];
-/** Who last set what the exception rests on: the task's newest event that changed one of them, or the one that made it. */
-function lastSetter(s: Store, row: Row): string | undefined {
-  for (const e of s.all("SELECT actor,action,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND (action='created' OR json_extract(detail,'$.after') IS NOT NULL) ORDER BY id DESC", s.ws, `T${row.id}`)) {
-    if (e.action === 'created') return String(e.actor);
-    const { before = {}, after = {} } = JSON.parse(String(e.detail));
-    // A reassignment that waited is written by whoever let the task go: it is the word of the one who asked.
+/** Who last set what the exception rests on, and the event of that word: the task's newest that changed one of them, or the one that made it. */
+function lastSetter(s: Store, row: Row): { by: string; event: number } | undefined {
+  for (const e of s.all("SELECT id,actor,action,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND (action='created' OR json_extract(detail,'$.after') IS NOT NULL) ORDER BY id DESC", s.ws, `T${row.id}`)) {
+    if (e.action === 'created') return { by: String(e.actor), event: Number(e.id) };
+    const { before = {}, after = {}, asked_by, asked } = JSON.parse(String(e.detail));
+    // A reassignment that waited is written by whoever let the task go: it is the word of the one who asked, from when they asked.
     // A reassignment that gives a MUST is a word about it also when it is the one the task had.
-    if (e.action === 'reassigned' && 'must_effort' in after || SIGNS.some((key) => key in after && (after[key] ?? null) !== (before[key] ?? null))) return String(JSON.parse(String(e.detail)).asked_by ?? e.actor);
+    if (e.action === 'reassigned' && 'must_effort' in after || SIGNS.some((key) => key in after && (after[key] ?? null) !== (before[key] ?? null))) return asked_by ? { by: String(asked_by), event: Number(String(asked).slice(1)) } : { by: String(e.actor), event: Number(e.id) };
   }
   return undefined;
 }
-/** A lower MUST that stands: set on a task with area ui, by a human or a role the setting names. A lower MUST from before the level is no such word. `level_by` is who writes it now. */
+/** The settings event that gave the category the level it has. */
+const levelSince = (s: Store, category: string): number => once(s, ['category-level-since', category], () => {
+  const path = `category_levels.levels."${category}"`;
+  return Number(s.get(`SELECT max(id) AS id FROM events_all WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated')
+    AND json_extract(detail,'$.before.${path}') IS NOT json_extract(detail,'$.settings.${path}')`, s.ws)?.id ?? 0);
+});
+/** A lower MUST that stands: set on a task with area ui, by a human or a role the setting names. A lower MUST from before the level is no such word. `level_by` is who writes it now, or asked for it at `level_event`. */
 export function excepted(s: Store, row: Row): boolean {
   if (!mustOf(row) || !String(row.area ?? '').includes(',ui,')) return false;
-  const by = row.level_by ?? lastSetter(s, row);
-  return !!by && maySetLower(s, by);
+  const set = row.level_by ? { by: String(row.level_by), event: Number(row.level_event ?? Infinity) } : lastSetter(s, row), least = categoryLevel(s, row);
+  return !!set && maySetLower(s, set.by) && (!least || set.event > levelSince(s, least.category));
 }
 
 /** A write that takes a task out of its category's level (another category, a review's type) is for those who may except one. */
@@ -84,7 +90,7 @@ export function levelList(s: Store, limit: number): Row {
     const unsorted = rows.filter((row) => !row.category), found = unsorted.flatMap((row) => { const looks = plainly(row); return looks ? [{ task: `T${row.id}`, title: row.title, looks, status: row.status, owner: row.owner ?? null }] : []; });
     const lower = rows.filter((row) => row.category && categoryLevel(s, row) && !withLevel(s, row).level_from && mustOf(row) && !meets(mustOf(row), categoryLevel(s, row)!));
     return { setting: own ?? null, no_category: unsorted.length, found: found.length, omitted: Math.max(0, found.length - limit), tasks: found.slice(0, limit),
-      excepted: lower.map((row) => ({ task: `T${row.id}`, title: row.title, must: levelText(mustOf(row)), by: lastSetter(s, row) ?? null })) };
+      excepted: lower.map((row) => ({ task: `T${row.id}`, title: row.title, must: levelText(mustOf(row)), by: lastSetter(s, row)?.by ?? null })) };
   });
 }
 
