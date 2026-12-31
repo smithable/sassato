@@ -1172,8 +1172,8 @@ end date:
 - The repository's origin is on GitHub, and the preview names it. Sassato is never built on a standing grant.
 - The task must be made ordinary by somebody, since nobody is asked for each job. It has a category that a person or a session
   set (one filled in from its words does not count; `--category` with the same name sets it), and a MUST of tier-3. Tier-2 needs
-  a note of the workspace's orchestrator or a human with the line "Gemini may build this", newer than the last change of the
-  task's title, body, level or category and of `category_levels`. A later note of theirs that speaks of Gemini without that line
+  a note of a human, or of the workspace's orchestrator written while it was the orchestrator, with the line "Gemini may build
+  this", newer than the last change of the task's title, body, level or category and of `category_levels`. A later note of theirs that speaks of Gemini without that line
   takes it back. A critical or human-only task, work on sassato and a higher level of the category are refused.
 - What a task does not say about its files, sassato does not know. Keeping sensitive paths out is the guards' work, and a check
   of the finished diff before it is pushed.
@@ -2559,7 +2559,8 @@ task may have several merges. PULL is `owner/repo#12`, a `pull_repositories` nam
 - `merge record PULL --commit SHA [--task T1,T2] [--model MODEL,MODEL] [--effort LEVEL] [--reader NAME,NAME] [--merged-at TIME]`
   is the one command a merge script calls after a merge. SHA is the whole merge commit; the time is now unless given. Run again
   with the same, it changes nothing; tasks and readers given later are added. Without `--model`, the holder of each task named
-  for the first time wrote it, with the model and effort its role record names then. `--model` states the authors instead and
+  for the first time wrote it, with its role's model and the effort its session ran at when it last wrote on the task (T7083): left out
+  when a supervised session's was not recorded, and the task's or the role's own for a session the supervisor did not start. `--model` states the authors instead and
   replaces what was there, in a record's spelling (`claude-opus-5-5`) or a commit trailer's (`"Claude Opus 5.5"`); `Claude` alone
   names no model and is refused. Another commit for a recorded pull request is refused. It wakes nobody and changes no task's version.
 - `merge show PULL|COMMIT` (read-only; seven characters of the commit or more) prints the tasks, the authors, the readers and the

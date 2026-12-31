@@ -1302,6 +1302,7 @@ test('a standing grant covers only a task somebody has made ordinary (T7055)', l
     ['tier-2 whose category changed after the word', () => { const task = f.job({ must: 'tier-2/medium' }); as('lead', () => noteTask(f.s, task, 'Gemini may build this')); update(task, { category: 'studio' }); return task; }, /has not noted .* as it stands/],
     ['tier-2 whose category asks for another level since the word', () => { const task = f.job({ must: 'tier-2/medium', category: 'scripts' }); as('lead', () => noteTask(f.s, task, 'Gemini may build this')); setWorkspaceSettings(f.s, { category_levels: { levels: { scripts: 'tier-2/high' } } }); return task; }, /has not noted .* as it stands/],
     ['a category filled in from its words', () => { setWorkspaceSettings(f.s, { category_signs: [{ category: 'docs', title: ['handbook'] }] }); return f.job({ category: undefined, title: 'Mend the handbook' }); }, /filled in from its words/],
+    ['tier-2 with a word its writer gave before it was the orchestrator', () => { const task = f.job({ must: 'tier-2/medium' }); as('author', () => noteTask(f.s, task, 'Gemini may build this')); setWorkspaceSettings(f.s, { orchestrator: 'author' }); return task; }, /tier-2 and the orchestrator has not noted/],
     ['a category whose level is higher', () => { setWorkspaceSettings(f.s, { category_levels: { levels: { studio: 'tier-1/high' } } }); return f.job({ category: 'studio' }); }, /asks for tier-1/],
   ]) await t.test(label, () => {
     const task = make(), output = f.start(task);

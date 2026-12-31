@@ -1,14 +1,15 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, processIdentity, setRole } from '../dist/coordination.js';
+import { launchLockPath } from '../dist/launch-admission.js';
 import { confirmUrgent, received } from '../dist/urgent-confirm.js';
 import { timeTable, formatTimeTable } from '../dist/stats-time.js';
 
@@ -240,16 +241,20 @@ test('late receipts are counted per recipient and raise one issue per local day 
   assert.equal(issues.length, 2, 'at most one issue per role per local day');
 });
 
-test('a Codex worker in the middle of a turn is busy, not late; one whose watch is closed or whose turn is past the cap is (T5985)', async (t) => {
+/** The lock b's launcher holds while it watches. */
+const locks = (f, pid, identity) => { const path = launchLockPath(f.s, 'b'); mkdirSync(dirname(path), { recursive: true, mode: 0o700 }); writeFileSync(path, JSON.stringify({ pid, identity })); };
+test('a Codex worker in the middle of a turn is busy, not late; one whose watch is closed or dead or whose turn is past the cap is (T5985, T7083)', async (t) => {
   for (const [label, arrange, late] of [
     ['a staged wake waits for its turn', () => {}, false],
     ['its launcher no longer watches', (f) => f.as('b', () => f.s.event('wake-enrollment', 'b', 'closed', { epoch: 1 })), true],
+    ['its launcher died with the watch open', (f) => { const gone = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }); locks(f, Number(gone.stdout), processIdentity(process.pid)); }, true],
+    ['no launcher holds its lock', (f) => rmSync(launchLockPath(f.s, 'b')), true],
     ['it waits longer than the cap', (f) => f.as('b', () => f.s.event('wake-delivery', 'b', 'pending', { epoch: 1, result: { reason: 'digest' } }, new Date(Date.now() - 24 * 3_600_000).toISOString())), true],
     ['the wake was picked up', (f) => f.as('b', () => f.s.event('wake-delivery', 'b', 'consumed', { epoch: 1, pending: 1 })), true],
   ]) await t.test(label, async (t) => {
     const f = fixture(t), told = [];
     f.as('b', () => { f.s.event('wake-enrollment', 'b', 'opened', { thread: 'x' }); f.s.event('wake-delivery', 'b', 'pending', { epoch: 1, result: { reason: 'digest' } }); });
-    arrange(f); const m = f.mail('a', 'b');
+    locks(f, process.pid, processIdentity(process.pid)); arrange(f); const m = f.mail('a', 'b');
     const got = await confirmUrgent((f.s.actor = 'a', f.s), m, { seconds: 0.01, everyMs: 1, settle: 0, onBusy: (role) => told.push(role) });
     assert.equal(got.received, false); assert.deepEqual(told, late ? [] : ['b']);
     assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='urgent-receipt' AND action='late'").n, late ? 1 : 0);

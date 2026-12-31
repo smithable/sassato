@@ -42,11 +42,19 @@ const view = (s: Store, row: Row): Row => ({ pull: pullName({ repo: row.reposito
 export const mergesOf = (s: Store, task: number): Row[] => s.all(`SELECT g.* FROM merge_tasks m JOIN merges g ON g.id=m.merge_id WHERE m.workspace_id=? AND m.task_id=?
   ORDER BY g.merged_at,g.id`, s.ws, task).map(row => view(s, row));
 
-/** The holder of a task now, with the model and effort its role record names (as the closing figures read them). */
+/** The effort the holder's session ran at when it last wrote on the task; null when nobody recorded it, undefined for one the supervisor did not start. */
+function ranAt(s: Store, task: Row): string | null | undefined {
+  const last = s.get(`SELECT json_extract(detail,'$.actor_model') AS ran FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor=?
+    AND json_type(detail,'$.actor_model')='object' ORDER BY id DESC LIMIT 1`, s.ws, `T${task.id}`, task.owner);
+  return last && JSON.parse(String(last.ran)).effort;
+}
+/** The holder of a task now, with its role's model and the effort it ran at; an ordinary session's is the task's or its role's. */
 function holder(s: Store, task: Row): Author | undefined {
   const role = task.owner ? s.get("SELECT name,model,reasoning_effort FROM roles WHERE workspace_id=? AND name=? AND kind='agent'", s.ws, task.owner) : undefined;
   const model = recordedModel(role?.model);
-  return model ? { model, effort: task.effort ?? role!.reasoning_effort ?? null, role: String(role!.name) } : undefined;
+  if (!model) return undefined;
+  const ran = ranAt(s, task);
+  return { model, effort: ran === undefined ? task.effort ?? role!.reasoning_effort ?? null : ran, role: String(role!.name) };
 }
 
 export interface MergeOptions { commit: string; tasks?: string[]; models?: string[]; effort?: string; readers?: string[]; mergedAt?: string }
