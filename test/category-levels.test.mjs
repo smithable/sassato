@@ -38,6 +38,12 @@ test('take: without the setting, or for another category, everything is as befor
   setWorkspaceSettings(f.s, { category_levels: undefined });
   assert.equal(workspaceSettings(f.s).category_levels, undefined); assert.deepEqual(now(core), was[0]);
   assert.equal(withLevel(f.s, f.s.task(core)).needs, 'tier-2');
+  // T7082: two more that change who works and who is ended. Unset, they leave the fingerprint of the build before.
+  setWorkspaceSettings(f.s, { restart_roles: ['sol-1'] });
+  const without = installReplayConfiguration(f.s), print = () => installReplayConfiguration(f.s).configurationFingerprint;
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(without.config))).filter((key) => ['category_signs', 'end_silent_roles'].includes(key)), []);
+  setWorkspaceSettings(f.s, { end_silent_roles: ['sol-1'] }); const silent = print(); assert.notEqual(silent, without.configurationFingerprint);
+  setWorkspaceSettings(f.s, { category_signs: [{ category: 'docs', title: ['handbook'] }] }); assert.notEqual(print(), silent);
 });
 
 for (const [what, marks] of MARKS) test(`pick: sassato work with ${what} is shown as tier-1 and offered to nobody below it`, (t) => {
@@ -83,6 +89,16 @@ test('the exception: a named role or a human sets a lower MUST on a web task; no
   assert.throws(() => give(f, core, { must: 'tier-2/medium' }), /only on a task with area ui/);
   assert.throws(() => give(f, core, { must: 'tier-2/medium' }, 'human'), /only on a task with area ui/);
   assert.equal(refused(f, core, 'sol-1').length, 1);
+});
+
+test('a lower MUST from before the level is no exception until somebody who may sets it again (T7082)', (t) => {
+  const f = fixture(t), made = ['human', 'lead', 'sol-1'].map((maker) => f.as(maker, () => f.task('The page is slow', { category: 'sassato', area: 'ui', must: 'tier-2/medium', needs: undefined }))), [web] = made;
+  on(f); assert.deepEqual(made.map((id) => refused(f, id, 'sol-1').length), [1, 1, 1], 'whoever set it, it was of no level');
+  give(f, web, { must: 'tier-2/medium' }); assert.deepEqual(refused(f, web, 'sol-1', { starting: true }), []);
+  setWorkspaceSettings(f.s, { category_levels: { ...LEVELS, levels: { ...LEVELS.levels, docs: 'tier-2/high' } } });
+  assert.deepEqual(refused(f, web, 'sol-1', { starting: true }), [], 'another category\'s level changes nothing here');
+  setWorkspaceSettings(f.s, { category_levels: { ...LEVELS, levels: { sassato: 'tier-1/xhigh' } } });
+  assert.equal(refused(f, web, 'sol-1').length, 1, 'its own does');
 });
 
 test('a worker does not take its task out of the category; those who may except one do', (t) => {

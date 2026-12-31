@@ -117,7 +117,7 @@ export function requireApprovedGeminiWorkerProfile(profile: Readonly<WorkerProfi
   check(approvedProfiles.has(profile), 'Gemini worker profile was not loaded from operator-approved bytes', 4);
 }
 
-/** Claims in the transaction that starts the worker. The launch keeps the claim only once that transaction is written. */
+/** Claims in the transaction just before the worker starts. The launch keeps the claim only once that transaction is written. */
 export function claimGeminiWorkerTask(store: Store, profile: Readonly<WorkerProfile>): WorkerClaim | undefined {
   requireApprovedGeminiWorkerProfile(profile);
   return profile.claimOpen && claimGeminiWorker(store, profile.task, profile.role, profile.taskVersion);

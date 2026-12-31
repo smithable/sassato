@@ -32,7 +32,7 @@ import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { openReads } from '../dist/supervisor-reads.js';
 import { addTask, blockTask, claimGeminiWorker, noteTask, submitTask, updateTask } from '../dist/tasks.js';
-import { issueStandingGrant, previewStandingGrant, reconcileStandingUse, revokeStandingGrant, showStandingGrant } from '../dist/standing-grants.js';
+import { issueStandingGrant, previewStandingGrant, reconcileStandingUse, renderStandingGrants, revokeStandingGrant, showStandingGrant } from '../dist/standing-grants.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 
 const linux = { skip: process.platform !== 'linux' };
@@ -86,9 +86,9 @@ function fixture(t, model = 'gemini-helium') {
     const { file, digest } = write(task, overrides);
     return previewGeminiWorker(s, 'gemini-worker', file, digest);
   }
-  function launch(task, overrides, args = ['--dry-run'], preload) {
+  function launch(task, overrides, args = ['--dry-run'], preload, first = []) {
     const { file, digest } = write(task, overrides);
-    return spawnSync(process.execPath, [...(preload ? ['--import', preload] : []), cli, 'launch', 'gemini-worker', '--gemini-worker-profile', file,
+    return spawnSync(process.execPath, [...first, ...(preload ? ['--import', preload] : []), cli, 'launch', 'gemini-worker', '--gemini-worker-profile', file,
       '--profile-digest', digest, '--db', s.path, '--as', 'human', '--workspace', 'fixture', '--json', ...args], { encoding: 'utf8' });
   }
   function toolPolicy(...scripts) {
@@ -1002,14 +1002,14 @@ for (const [purpose, verdict, review, invalid] of [
   });
 }
 
-function openLaunch(f, forRole, worker) {
+function openLaunch(f, forRole, worker, first) {
   const { id: task, version: taskVersion } = addTask(f.s, { title: 'Synthetic open build', forRole });
   const { vertex, preload, script } = syntheticVertex(f, worker);
   const profile = { claimOpen: true, taskVersion, runtimeMode: 'plain', vertex, assignment: assignmentFixture(f.dir),
     toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) }, expiresAt: Date.now() + 60_000 };
   const events = action => f.s.all('SELECT actor,detail FROM events WHERE action=? ORDER BY id', action)
     .map(event => ({ actor: event.actor, ...JSON.parse(event.detail) }));
-  return { task, taskVersion, profile, events, start: () => f.launch(task, profile, [], preload) };
+  return { task, taskVersion, profile, events, start: () => f.launch(task, profile, [], preload, first) };
 }
 
 for (const forRole of ['gemini-worker', undefined]) {
@@ -1079,17 +1079,17 @@ function standingBuild(t, worker = completingWorker('builder'), grantChanges = {
   const base = { claimOpen: true, runtimeMode: 'plain', vertex, assignment: assignmentFixture(f.dir),
     toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) } };
   const write = (task, changes = {}) => f.write(task, { ...base, taskVersion: f.s.task(task).version, expiresAt: Date.now() + 60_000, ...changes });
-  const spec = (changes = {}) => {
+  const spec = (changes = {}, inProfile = {}) => {
     const path = join(f.dir, 'grant.json');
     writeFileSync(path, JSON.stringify({ human: 'human', relay: 'hassist', expiresAt: new Date(Date.now() + 3_600_000).toISOString(), exclusions: [],
-      actions: [{ kind: 'gemini-build', profile: write(job()).file, models: ['gemini-helium'], maxProfileMinutes: 5 }], ...changes }));
+      actions: [{ kind: 'gemini-build', profile: write(job(), inProfile).file, models: ['gemini-helium'], maxProfileMinutes: 5 }], ...changes }));
     return path;
   };
   const grant = previewStandingGrant(f.s, spec(grantChanges)).grant;
   issueStandingGrant(f.s, grant);
-  const start = (task, changes, { caller = 'hassist', by = grant, run = spawnSync } = {}) => {
+  const start = (task, changes, { caller = 'hassist', by = grant, run = spawnSync, first = [] } = {}) => {
     const { file, digest } = write(task, changes);
-    return run(process.execPath, ['--import', preload, cli, 'launch', role, '--gemini-worker-profile', file, '--profile-digest', digest,
+    return run(process.execPath, [...first, '--import', preload, cli, 'launch', role, '--gemini-worker-profile', file, '--profile-digest', digest,
       '--approved-by-human', by, '--db', f.s.path, '--as', 'human', '--workspace', 'fixture', '--json'],
     { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: caller, SASSATO_WORKER_TOKEN: '', SASSATO_WORKER_GENERATION: '' } });
   };
@@ -1136,6 +1136,75 @@ test('what a killed launcher left holds the grant until the human settles it (T7
   assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
   assert.deepEqual(f.uses(), ['unknown']); assert.equal(f.s.task(task).status, 'doing');
   reconcileStandingUse(f.s, f.grant, 'GU1', 'failed'); assert.deepEqual(f.uses(), ['failed']);
+});
+
+/** A launcher that meets `act` in the place of the worker's start: every other program it runs, it runs. */
+function atStart(f, act) {
+  const path = join(f.dir, 'at-start.mjs');
+  writeFileSync(path, `import child from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module';
+const real = child.execFile;
+child.execFile = (program, args, ...rest) => { if (args?.includes?.('--approval-mode')) { ${act} } return real(program, args, ...rest); };
+syncBuiltinESMExports();`);
+  return ['--import', path];
+}
+const consumed = f => f.s.get("SELECT count(*) n FROM events WHERE entity='gemini-worker' AND action='consumed'").n;
+
+test('a launcher killed just before the worker starts has written the use, the profile and the claim (T7082)', linux, t => {
+  const f = standingBuild(t), task = f.job(), output = f.start(task, {}, { first: atStart(f, "process.kill(process.pid, 'SIGKILL');") });
+  assert.equal(output.signal, 'SIGKILL', output.stderr);
+  assert.deepEqual(f.uses(), ['unknown']); assert.equal(consumed(f), 1);
+  assert.deepEqual([f.s.task(task).status, f.s.task(task).owner], ['doing', f.role]);
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/, 'nothing starts until the human has looked');
+  reconcileStandingUse(f.s, f.grant, 'GU1', 'failed'); assert.deepEqual(f.uses(), ['failed']);
+});
+
+test('a launch approved by itself has its profile and claim written before its worker starts, too (T7082)', linux, t => {
+  const f = fixture(t), { task, events, start } = openLaunch(f, 'gemini-worker', completingWorker('builder'), atStart(f, "process.kill(process.pid, 'SIGKILL');"));
+  const output = start(); assert.equal(output.signal, 'SIGKILL', output.stderr);
+  assert.equal(events('consumed').length, 1); assert.equal(f.s.task(task).status, 'doing');
+});
+
+test('a worker that cannot be started ends the use as failed and gives the task back (T7082)', linux, t => {
+  const f = standingBuild(t), task = f.job(), output = f.start(task, {}, { first: atStart(f, "throw new Error('no such program');") });
+  assert.notEqual(output.status, 0);
+  assert.deepEqual(f.uses(), ['failed']); assert.equal(f.s.task(task).status, 'open'); assert.equal(consumed(f), 1);
+  assert.deepEqual(f.onTask(task).map(use => use.outcome), ['started', 'failed']);
+  const again = f.start(task); assert.equal(again.status, 0, again.stderr);
+});
+
+test('a standing grant holds one checkout and its folder, named where a human says yes (T7082)', linux, t => {
+  const f = standingBuild(t), task = f.job(), other = join(f.dir, 'other-folder');
+  const [action] = showStandingGrant(f.s, f.grant).actions;
+  assert.deepEqual([action.worktree, action.checkout], [f.worktree, registerCheckout(f.s, f.worktree).checkout_id]);
+  assert.ok(renderStandingGrants(showStandingGrant(f.s, f.grant)).includes(`folder ${f.worktree} (checkout ${action.checkout})`));
+  f.git('worktree', 'add', '-q', '--detach', other, 'HEAD');
+  const { checkout_id: checkout } = registerCheckout(f.s, other);
+  assert.throws(() => previewStandingGrant(f.s, f.spec({}, { worktree: other })), /folder of the registered checkout/);
+  f.s.run("UPDATE roles SET working_dir=? WHERE name=?", other, f.role);
+  const output = f.start(task, { worktree: other, checkout });
+  assert.equal(output.status, 4, output.stderr); assert.match(output.stderr, /outside the standing grant/);
+  assert.deepEqual(f.uses(), []);
+});
+
+test('a building job runs at the effort its category asks for, and at its own when that is higher (T7082)', linux, async t => {
+  for (const [label, level, preferred, effort] of [
+    ['the category asks for more than the MUST', 'tier-3/high', undefined, 'high'],
+    ['the task prefers more than the category asks for', 'tier-3/high', 'xhigh', 'xhigh'],
+    ['no level for the category', undefined, undefined, 'medium'],
+  ]) await t.test(label, t => {
+    const f = standingBuild(t, completingWorker('builder', null, effort));
+    if (level) setWorkspaceSettings(f.s, { category_levels: { levels: { engine: level }, except: [] } });
+    const task = f.job(); if (preferred) f.s.run('UPDATE tasks SET effort=? WHERE id=?', preferred, Number(task.slice(1)));
+    const output = f.start(task); assert.equal(output.status, 0, output.stderr);
+    const { detail } = f.s.get("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='gemini-worker-completed'", task);
+    assert.equal(JSON.parse(detail).task_effort, effort);
+  });
+  await t.test('a task that prefers less than its category asks for is refused before anything starts', t => {
+    const f = standingBuild(t), task = f.job(); f.s.run("UPDATE tasks SET effort='medium' WHERE id=?", Number(task.slice(1)));
+    setWorkspaceSettings(f.s, { category_levels: { levels: { engine: 'tier-3/high' }, except: [] } });
+    const output = f.start(task); assert.equal(output.status, 4); assert.match(output.stderr, /placement refused: .*MUST tier-3\/high/);
+    assert.deepEqual(f.uses(), []); assert.equal(f.s.task(task).status, 'open');
+  });
 });
 
 test('a use stays open when its claim cannot be given back (T7055)', linux, t => {

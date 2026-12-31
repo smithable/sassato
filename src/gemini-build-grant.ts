@@ -15,6 +15,8 @@ import { workspaceSettings } from './workspace-settings.js';
 
 export interface BuildAction {
   kind: 'gemini-build'; role: string; repository: string;
+  /** The one folder the jobs run in, and its registered checkout. */
+  checkout: string; worktree: string;
   /** The repository's name on GitHub, for whoever says yes. */
   origin: string; models: string[]; guards: string[];
   /** The Vertex project and account, the pinned CLI and the way it runs, by digest. */
@@ -51,16 +53,17 @@ export function buildOrigin(s: Store, p: Readonly<WorkerProfile>): string {
 export function parseBuildAction(s: Store, profile: Buffer, models: unknown, minutes: unknown): BuildAction {
   const p = parseGeminiWorkerProfile(profile), role = s.role(p.role), setup = setupOf(p);
   check(p.workspace === s.workspace && role.kind === 'agent' && role.provider === 'gemini', 'A Gemini build grant names a Gemini worker of this workspace', 4);
+  check(registeredCheckout(s, p.checkout).root === p.worktree, 'A Gemini build grant needs the folder of the registered checkout', 4);
   check(Array.isArray(models) && models.length >= 1 && models.length <= 8 && new Set(models).size === models.length &&
     models.every(model => typeof model === 'string' && geminiModelRefusal(model, true) === undefined), 'A Gemini build grant lists 1 to 8 distinct models Gemini may run on Vertex', 4);
-  return { kind: 'gemini-build', role: p.role, repository: repositoryOf(s, p), origin: buildOrigin(s, p), models: [...models as string[]],
+  return { kind: 'gemini-build', role: p.role, repository: repositoryOf(s, p), checkout: p.checkout, worktree: p.worktree, origin: buildOrigin(s, p), models: [...models as string[]],
     guards: guardsOf(p), setup, maxProfileMinutes: integer(minutes, 'profile lifetime in minutes', 1, 1440) };
 }
 
 /** `from`: the time a launch is admitted; without it the job runs already and only its scope is asked again. */
 export function coversBuild(s: Store, action: BuildAction, p: Readonly<WorkerProfile>, expiresAt: string | null, from?: number): boolean {
   const guards = guardsOf(p);
-  return p.role === action.role && p.workspace === s.workspace && action.models.includes(p.model) && setupOf(p) === action.setup &&
+  return p.role === action.role && p.workspace === s.workspace && p.checkout === action.checkout && p.worktree === action.worktree && action.models.includes(p.model) && setupOf(p) === action.setup &&
     // A guard is a program the launcher runs, so the set is the approved one, no more and no less.
     guards.length === action.guards.length && action.guards.every((digest, index) => guards[index] === digest) && repositoryOf(s, p) === action.repository &&
     (from === undefined || p.expiresAt > from && p.expiresAt <= from + action.maxProfileMinutes * 60_000) &&

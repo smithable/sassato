@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
+import { withLevel } from './category-levels.js';
 import { bindCheckout, bindGeminiReviewerCheckout, currentBinding, releaseCheckout } from './checkouts.js';
 import { endSession, processIdentity, registerSession } from './coordination.js';
 import { AppError, check } from './errors.js';
@@ -14,6 +15,7 @@ import { stageGeminiWorkerRuntime } from './gemini-worker-runtime.js';
 import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
 import { acquireLaunchLock } from './launch.js';
 import type { Store } from './storage.js';
+import { effortRank } from './task-levels.js';
 import { REVIEW_SEVERITIES, reviewTask } from './tasks.js';
 
 interface WorkerProcess {
@@ -115,9 +117,16 @@ function requireUnusedGeminiWorkerProfile(store: Store, digest: string): void {
     AND entity_id=? AND action='consumed'`, store.ws, digest), 'Gemini worker profile was already consumed', 4);
 }
 
+/** A build runs at the task's own effort or at the least its MUST or its category's level asks for, whichever is higher; a read at the task's own. */
+function workerEffort(store: Store, profile: Readonly<WorkerProfile>): string | null {
+  const task = store.task(profile.task), wanted: string | null = task.effort ?? task.must_effort ?? null;
+  const least: string | null = profile.purpose === 'builder' ? withLevel(store, task).must_effort ?? null : null;
+  return least !== null && (wanted === null || effortRank(least) > effortRank(wanted)) ? least : wanted;
+}
+
 async function completeGeminiWorker(store: Store, profile: Readonly<WorkerProfile>, python: string,
   transport?: WorkerTransport, launchDigest?: string, standing?: BuildUse): Promise<GeminiWorkerCompletion> {
-  const { effort: wanted, must_effort } = store.task(profile.task), effort = (wanted ?? must_effort ?? null) as string | null;
+  const effort = workerEffort(store, profile);
   const guidance = effort === null ? undefined : effortGuidance.get(effort);
   check(effort === null || guidance, 'Unsupported Gemini worker task effort', 4);
   const report = await runGeminiWorker(store, profile, python, staged => ({
@@ -264,33 +273,35 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
             ...(claim ? { claim_version: claim.version } : {}),
           });
         }
-        const child = execFile(program, args, {
-          cwd: staged.cwd, env: staged.env, ...(launchDigest === undefined ? { timeout: 20_000 } : {}),
-          maxBuffer: invocation.maxBuffer ?? 64 * 1024, killSignal: 'SIGKILL',
-        }, (error, stdout, stderr) => resolve(error ? null : { stdout, stderr }));
-        closed = new Promise(resolveClose => child.once('close', resolveClose));
-        // execFile's AbortSignal sends SIGTERM, which unshare blocks while waiting for its namespace child.
-        abort.signal.addEventListener('abort', () => {
-          if (child.exitCode !== null || child.signalCode !== null) return;
-          // Keep the namespace launcher alive to reap the verified provider.
-          if (sandbox && provider && processIdentity(provider.pid) === provider.start) {
-            try { process.kill(provider.pid, 'SIGKILL'); return; }
-            catch { /* The namespace launcher still owns the child. */ }
-          }
-          child.kill('SIGKILL');
-        }, { once: true });
-        child.stdin?.on('error', interrupt);
-        child.stdin?.end(invocation.input);
-        const pid = child.pid;
-        const start = pid === undefined ? null : processIdentity(pid);
-        check(pid && start, 'Gemini worker preflight could not verify its launch process', 4);
-        const launched = { pid, start };
-        observeProvider = sandbox
-          ? () => providerChild(launched, command, executable)
-          : () => verifyProvider(launched, command, executable);
         return claim;
       });
       if (claim) keepGeminiWorkerClaim(profile, claim);
+      // The use, the profile and the claim are on record before anything runs: a launcher killed from here on leaves them open.
+      authority();
+      const child = execFile(program, args, {
+        cwd: staged.cwd, env: staged.env, ...(launchDigest === undefined ? { timeout: 20_000 } : {}),
+        maxBuffer: invocation.maxBuffer ?? 64 * 1024, killSignal: 'SIGKILL',
+      }, (error, stdout, stderr) => resolve(error ? null : { stdout, stderr }));
+      closed = new Promise(resolveClose => child.once('close', resolveClose));
+      // execFile's AbortSignal sends SIGTERM, which unshare blocks while waiting for its namespace child.
+      abort.signal.addEventListener('abort', () => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        // Keep the namespace launcher alive to reap the verified provider.
+        if (sandbox && provider && processIdentity(provider.pid) === provider.start) {
+          try { process.kill(provider.pid, 'SIGKILL'); return; }
+          catch { /* The namespace launcher still owns the child. */ }
+        }
+        child.kill('SIGKILL');
+      }, { once: true });
+      child.stdin?.on('error', interrupt);
+      child.stdin?.end(invocation.input);
+      const pid = child.pid;
+      const start = pid === undefined ? null : processIdentity(pid);
+      check(pid && start, 'Gemini worker preflight could not verify its launch process', 4);
+      const launched = { pid, start };
+      observeProvider = sandbox
+        ? () => providerChild(launched, command, executable)
+        : () => verifyProvider(launched, command, executable);
       timer = setInterval(() => {
         try {
           authority();

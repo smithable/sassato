@@ -16,6 +16,7 @@ const fields = (shapes) => (value, at) => {
   for (const [key, shape] of Object.entries(shapes)) shape(value[key], `${at}.${key}`);
 };
 const number = is('a small number', (value) => Number.isInteger(value) && value >= 0 && value <= 100), model = text('a model', MODEL);
+const words = maybe(list(text('a word or a short phrase', /^[a-z0-9](?:[a-z0-9 ._/-]{0,58}[a-z0-9])?$/i)));
 
 /** Refuses settings that hold more than the list; every role that is named must be one of the workspace's. */
 export function checkSettings(settings) {
@@ -26,9 +27,10 @@ export function checkSettings(settings) {
     config: fields({
       default_human: role, orchestrator: maybe(role), human_relays: maybe(map(role, list(role))), advisor: maybe(map(role, model)), checks: maybe(one(true, false)),
       category_levels: maybe(fields({ levels: map(text('a category', /^[a-z]{1,16}$/), text('a level', /^tier-[123]\/(?:medium|high|xhigh|max)$/)), except: list(role) })),
+      category_signs: maybe(list(fields({ category: text('a category', /^[a-z]{1,16}$/), title: words, text: words }))),
       workers: maybe(list(fields({ model, advisor: maybe(model), number }))),
       ...Object.fromEntries(['open_work_roles', 'named_roles', 'placement_roles', 'placement_start_roles', 'supervised_roles', 'replace_roles', 'actuate_roles', 'real_roles',
-        'finish_roles', 'restart_roles', 'guard_relays', 'said_relays', 'close_confirmers', 'workers_names'].map((key) => [key, roles])),
+        'finish_roles', 'restart_roles', 'end_silent_roles', 'guard_relays', 'said_relays', 'close_confirmers', 'workers_names'].map((key) => [key, roles])),
       roles: list(fields({
         name: text('a name', NAME), kind: one('agent', 'human'), provider: maybe(one('claude', 'codex', 'gemini')), model: maybe(model), reasoning_effort: maybe(one('minimal', 'low', 'medium', 'high', 'xhigh', 'max')),
         sandbox_mode: maybe(one('read-only', 'workspace-write', 'danger-full-access')), approval_policy: maybe(one('untrusted', 'on-failure', 'on-request', 'never')),

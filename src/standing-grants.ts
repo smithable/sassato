@@ -287,7 +287,7 @@ export function renderStandingGrants(result: Row | Row[]): string {
   for (const action of result.actions as (Action & { end: string; ended: boolean })[]) {
     const operation = action.kind === 'gemini-review'
       ? `Gemini ${action.mode} review by ${actionTarget(action)} on checkout ${action.checkout}, pinned ${action.model} packet ${action.inputDigest}, profile lifetime up to ${action.maxProfileMinutes} minutes`
-      : action.kind === 'gemini-build' ? `Gemini building jobs by ${action.role} in ${action.origin} (${action.repository}) on ordinary tasks, models ${action.models.join(', ')}, with exactly ${action.guards.length} guard(s) ${action.guards.map(digest => digest.slice(0, 12)).join(', ')}, setup ${action.setup.slice(0, 12)}, each up to ${action.maxProfileMinutes} minutes`
+      : action.kind === 'gemini-build' ? `Gemini building jobs by ${action.role} in ${action.origin} (${action.repository}), folder ${action.worktree} (checkout ${action.checkout}), on ordinary tasks, models ${action.models.join(', ')}, with exactly ${action.guards.length} guard(s) ${action.guards.map(digest => digest.slice(0, 12)).join(', ')}, setup ${action.setup.slice(0, 12)}, each up to ${action.maxProfileMinutes} minutes`
       : action.kind === 'upkeep' ? `Upkeep step ${action.step}`
       : `Reviewed Sassato installation for ${action.repository} from checkout ${action.checkout}`;
     lines.push(`${operation} · ${action.ended ? 'ended' : `until ${action.end}`}`);
