@@ -906,30 +906,32 @@ console.log(JSON.stringify({ session_id: 'fixture', response: ${JSON.stringify(J
 `;
 }
 
-function syntheticVertex(f, worker) {
+/** `filesFirst`: the worker's part runs before the model is asked, as the CLI does it. */
+function syntheticVertex(f, worker, { signIn = 200, model = 200, filesFirst = false } = {}) {
   const vertex = vertexCredentialFixture(f.dir);
   const preload = join(f.dir, 'launcher-transport.mjs');
   const event = { candidates: [{ content: { role: 'model', parts: [{ text: 'synthetic inference' }] } }] };
   writeFileSync(preload, `
 globalThis.fetch = async (target, init) => {
   if (init.method !== 'POST' || init.redirect !== 'error') throw new Error('Unexpected fixture request options');
-  if (target.href === 'https://oauth2.googleapis.com/token') return Response.json(${JSON.stringify(refreshedFixture)});
+  if (target.href === 'https://oauth2.googleapis.com/token') return Response.json(${JSON.stringify(refreshedFixture)}, { status: ${signIn} });
   if (target.href === ${JSON.stringify('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' + vertex.serviceAccount + ':generateAccessToken')} &&
       init.headers.authorization === ${JSON.stringify('Bearer ' + userAccessToken)}) return Response.json(${JSON.stringify(issuedFixture())});
   if (target.href === ${JSON.stringify('https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'))} &&
       init.headers.authorization === ${JSON.stringify('Bearer ' + vertexAccessToken)}) {
     return new Response(${JSON.stringify('data: ' + JSON.stringify(event) + '\n\n')}, {
-      headers: { 'content-type': 'text/event-stream' },
+      status: ${model}, headers: { 'content-type': 'text/event-stream' },
     });
   }
   throw new Error('Unexpected fixture target');
 };
 `);
-  const script = `
+  const inference = `
 const response = await fetch('https://gemini-worker.invalid/v1beta1/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse',
   { method: 'POST', body: ${JSON.stringify(inferenceBody)} });
 if (!(await response.text()).includes('synthetic inference')) process.exit(1);
-` + worker;
+`;
+  const script = filesFirst ? worker + inference : inference + worker;
   return { vertex, preload, script };
 }
 
@@ -1002,9 +1004,9 @@ for (const [purpose, verdict, review, invalid] of [
   });
 }
 
-function openLaunch(f, forRole, worker, first) {
+function openLaunch(f, forRole, worker, first, upstream) {
   const { id: task, version: taskVersion } = addTask(f.s, { title: 'Synthetic open build', forRole });
-  const { vertex, preload, script } = syntheticVertex(f, worker);
+  const { vertex, preload, script } = syntheticVertex(f, worker, upstream);
   const profile = { claimOpen: true, taskVersion, runtimeMode: 'plain', vertex, assignment: assignmentFixture(f.dir),
     toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) }, expiresAt: Date.now() + 60_000 };
   const events = action => f.s.all('SELECT actor,detail FROM events WHERE action=? ORDER BY id', action)
@@ -1047,7 +1049,7 @@ for (const forRole of ['gemini-worker', undefined]) {
     const { task, taskVersion, profile, events, start } = openLaunch(f, forRole, 'process.exit(1);');
     const output = start();
     assert.equal(output.status, 4, output.stderr);
-    assert.match(output.stderr, /did not complete with a verified relay/);
+    assert.match(output.stderr, /CLI exited with code 1 and its file relay never signed in/);
     const returned = f.s.task(task);
     assert.equal(returned.status, 'open');
     assert.equal(returned.owner, null);
@@ -1065,6 +1067,65 @@ for (const forRole of ['gemini-worker', undefined]) {
     assert.match(repeated.stderr, /profile was already consumed/);
   });
 }
+
+const relayMissing = /file relay never signed in to the launcher\.\n(?:It ended before[^\n]*\n)?Nobody signs that relay in by hand[^\n]*operator who prepared the profile can mend it/;
+const vertexRefused = /sign-in to Vertex was refused or out of reach\. The human whose Google sign-in[^\n]*can mend it/;
+/** A made-up key, put together here so that no scanner takes the file for a leak. */
+const madeUpKey = ['AI', 'za', 'Sy0'.repeat(12)].join('');
+/** The refusal's text as an operator reads it. */
+const said = ({ status, stderr }) => { assert.equal(status, 4, stderr); return `${JSON.parse(stderr).error}\n`; };
+/** Written before the exit, whatever the pipe does. */
+const failing = (words, code) => `import { writeSync } from 'node:fs'; writeSync(2, ${JSON.stringify(words)}); process.exit(${code});`;
+
+for (const [what, worker, expected, absent = []] of [
+  ['its exit code and last words', failing('Starting\n\u001b[31mError: settings.json is not valid\u001b[0m\n', 7),
+    [/CLI exited with code 7 /, relayMissing, /\nThe last lines the CLI wrote on stderr:\n  \| Starting\n  \| Error: settings\.json is not valid\n/], [vertexRefused, /\[31m/, /wrote nothing/]],
+  ['that it wrote nothing', failing('', 9), [/CLI exited with code 9 /, relayMissing, /\nThe CLI wrote nothing on stderr\.\n/], [/last lines/]],
+  ['the end of a very long text', failing(Array.from({ length: 80 }, (_, n) => `line ${n} ${'word '.repeat(200)}`).join('\n'), 5),
+    [/CLI exited with code 5 /, /  \| line 72 word/, /  \| line 79 word[^\n]*…\n/], [/line 71 /]],
+  ['no key, token or address to sign in at', failing(`key ${madeUpKey} refused\nplain words\nrefresh_token: tulip\nlast words\n`
+    + 'Open https://accounts.example.com/o/oauth2/auth?code=tulip or accounts.example.com/device as someone@example.com\n', 6),
+    [/CLI exited with code 6 /, /\[a line left out: it may hold a key or a password\]/, /  \| Open \[address\] or \[address\] as \[address\]\n/],
+    [new RegExp(madeUpKey.slice(0, 12)), /tulip/, /example\.com/]],
+  ['a relay that never signed in, by itself', 'process.exit(0);', [/CLI exited with code 0 and /, relayMissing], [vertexRefused]],
+  ['a signal', "process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000);", [/CLI was ended by SIGTERM /, relayMissing]],
+]) {
+  test(`a failed operator launch says ${what} (T7161)`, linux, t => {
+    const f = fixture(t), { task, events, start } = openLaunch(f, undefined, worker), text = said(start());
+    for (const words of expected) assert.match(text, words);
+    for (const words of absent) assert.doesNotMatch(text, words);
+    assert.ok(text.length < 3500, `${text.length} characters`);
+    assert.equal(f.s.task(task).status, 'open'); assert.equal(events('gemini-worker-claim-released').length, 1);
+  });
+}
+
+for (const [what, upstream, expected, absent] of [
+  ['the refused sign-in to Vertex', { signIn: 400 }, vertexRefused, /with status/],
+  ['the status Vertex answered with', { model: 404 }, /Vertex answered the last request to the model with status 404\./, vertexRefused],
+]) {
+  test(`a failed operator launch names ${what} beside a relay that had signed in (T7161)`, linux, t => {
+    const f = fixture(t), text = said(openLaunch(f, undefined, completingWorker('builder'), undefined, { ...upstream, filesFirst: true }).start());
+    assert.match(text, /CLI exited with code 1 after its file relay had signed in\./);
+    assert.match(text, expected); assert.doesNotMatch(text, absent); assert.doesNotMatch(text, relayMissing);
+    assert.match(text, /\n  \| .*inference was refused or unavailable/);
+  });
+}
+
+test('a CLI that dies with the relay open is named, not the connection it broke (T7161)', linux, t => {
+  // An answer nobody read is left in the socket, so its end is a reset for the launcher.
+  const dying = `
+import { readFileSync, writeSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import { join } from 'node:path';
+const settings = JSON.parse(readFileSync(join(process.env.HOME, '.gemini', 'settings.json')));
+const [address, ticket] = settings.mcpServers['sassato-worker-files'].args.slice(-2);
+const socket = createConnection(address).pause();
+socket.write(readFileSync(ticket)); socket.write(${JSON.stringify(JSON.stringify(initialize) + '\n')});
+setTimeout(() => { writeSync(2, 'Bad settings\\n'); process.exit(7); }, 500);
+`;
+  const text = said(openLaunch(fixture(t), undefined, dying).start());
+  assert.match(text, /CLI exited with code 7 after its file relay had signed in\.\n/); assert.match(text, /  \| Bad settings\n/);
+});
 
 /** T7055: the relay starts building jobs on a standing grant made from the first job's profile. */
 function standingBuild(t, worker = completingWorker('builder'), grantChanges = {}) {
@@ -1120,7 +1181,7 @@ test('one standing grant starts several ordinary building jobs, each written on 
 test('a failed building job gives its task back and the next try needs no new word (T7055)', linux, t => {
   const f = standingBuild(t, 'process.exit(1);'), task = f.job();
   for (const n of [1, 2]) {
-    assert.match(f.start(task).stderr, /did not complete with a verified relay/);
+    assert.match(f.start(task).stderr, /CLI exited with code 1 and its file relay never signed in/);
     assert.equal(f.s.task(task).status, 'open'); assert.deepEqual(f.uses(), Array(n).fill('failed'));
   }
   assert.deepEqual(f.onTask(task).map(use => use.outcome), ['started', 'failed', 'started', 'failed']);
@@ -1586,6 +1647,18 @@ test('a checkout reservation failure rolls back builder session registration', {
   assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', role + '.lock')), false);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
+
+for (const runtimeMode of ['sandbox', 'plain']) {
+  test(`offline worker preflight says the CLI's exit code and last words (${runtimeMode}, T7161)`,
+    { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces) }, async t => {
+      const f = fixture(t);
+      const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, failing('Bad settings\n', 7))) };
+      const reference = f.write(f.leased('gemini-worker'), { runtimeMode, toolPolicy });
+      const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+      await assert.rejects(preflightGeminiWorker(f.s, profile, python), error => error.code === 4 &&
+        /CLI exited with code 7 /.test(error.message) && /  \| Bad settings$/.test(error.message));
+    });
+}
 
 const installedRuntime = process.env.SASSATO_TEST_GEMINI_RUNTIME;
 test('pinned Gemini CLI connects to the private worker relay offline', { skip: !namespaces || !installedRuntime }, async t => {

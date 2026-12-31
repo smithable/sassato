@@ -31,6 +31,8 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
   let channel: Awaited<ReturnType<typeof openGeminiWorkerMcpChannel>> | undefined;
   let inference: Awaited<ReturnType<typeof openGeminiWorkerVertexChannel>> | undefined;
   let closed: Promise<void> | undefined;
+  // What the CLI is told only as "refused or unavailable": kept here for the operator.
+  let signInFailed = false, refusedStatus: number | undefined;
 
   function close() {
     return closed ??= (async () => {
@@ -67,8 +69,25 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
     if (transport) {
       const authorized = () => canRun() && transport.canRun() === true;
       const send: VertexLauncherTransport['send'] = (url, init) => transport.send(url, init);
+      const signIn = createGeminiWorkerVertexAuthorization(profile, authorized, send);
       inference = await openGeminiWorkerVertexChannel(profile, {
-        canRun: authorized, accessToken: createGeminiWorkerVertexAuthorization(profile, authorized, send), send,
+        canRun: authorized,
+        async send(url, init) {
+          const response = await send(url, init);
+          refusedStatus = response.ok ? undefined : response.status;
+          return response;
+        },
+        async accessToken(signal) {
+          try {
+            const token = await signIn(signal);
+            signInFailed = false;
+            return token;
+          } catch (error) {
+            // A stopped worker or a dropped request says nothing about the sign-in; one that ran out of time does.
+            if ((!signal.aborted || signal.reason?.name === 'TimeoutError') && authorized()) signInFailed = true;
+            throw error;
+          }
+        },
       });
       adapter = stageGeminiWorkerVertexAdapter(directory, inference.scope, inference);
     }
@@ -91,7 +110,7 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
         GEMINI_CLI_TRUSTED_FOLDERS_PATH: trust,
         ...adapter,
       },
-      authenticated: mcp.authenticated, activity: mcp.activity, close,
+      authenticated: mcp.authenticated, inferenceFault: () => ({ signInFailed, refusedStatus }), activity: mcp.activity, close,
       completionInstructions: geminiWorkerCompletionInstructions(profile.purpose),
       async reconcileCompletion(text: string) {
         check(closed, 'Close the Gemini worker relay before reconciling its completion report', 4);
