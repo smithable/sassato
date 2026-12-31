@@ -25,7 +25,8 @@ interface WorkerProcess {
 interface WorkerExecutable { dev: bigint; ino: bigint }
 type StagedRuntime = Awaited<ReturnType<typeof stageGeminiWorkerRuntime>>;
 type WorkerTransport = Pick<VertexLauncherTransport, 'canRun' | 'send'>;
-interface WorkerCommand { args: readonly string[]; input?: Buffer; maxBuffer?: number }
+/** `still`: asked in the transaction that records the launch, for what the command was made from. */
+interface WorkerCommand { args: readonly string[]; input?: Buffer; maxBuffer?: number; still?: () => void }
 interface WorkerOutput { stdout: string; stderr: string }
 
 const effortGuidance: ReadonlyMap<string, string> = new Map([
@@ -138,6 +139,7 @@ async function completeGeminiWorker(store: Store, profile: Readonly<WorkerProfil
       ].join('\n\n')],
     input: readGeminiWorkerAssignment(profile),
     maxBuffer: 256 * 1024,
+    still: () => check(workerEffort(store, profile) === effort, 'The effort asked of this task changed while its launch was made ready; launch it again', 4),
   }), async (staged, output) => {
     let envelope: { response?: unknown; error?: unknown } | null;
     try { envelope = JSON.parse(output.stdout); }
@@ -263,6 +265,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       const claim = store.tx(() => {
         checkGeminiWorkerAssignment(store, profile.role, profile, vertex, standing !== undefined);
         check(!abort.signal.aborted, 'Gemini worker preflight was interrupted before launch', 4);
+        invocation.still?.();
         let claim: ReturnType<typeof claimGeminiWorkerTask>;
         if (launchDigest !== undefined) {
           requireUnusedGeminiWorkerProfile(store, launchDigest);

@@ -6,7 +6,7 @@ import { levelList, withLevel } from '../dist/category-levels.js';
 import { setRole } from '../dist/coordination.js';
 import { pick } from '../dist/pick.js';
 import { placementCheck } from '../dist/placement.js';
-import { reassign } from '../dist/reassign.js';
+import { reassign, reassignRound } from '../dist/reassign.js';
 import { installReplayConfiguration } from '../dist/standing-install.js';
 import { startEffort } from '../dist/task-effort.js';
 import { takeTask, updateTask } from '../dist/tasks.js';
@@ -93,12 +93,26 @@ test('the exception: a named role or a human sets a lower MUST on a web task; no
 
 test('a lower MUST from before the level is no exception until somebody who may sets it again (T7082)', (t) => {
   const f = fixture(t), made = ['human', 'lead', 'sol-1'].map((maker) => f.as(maker, () => f.task('The page is slow', { category: 'sassato', area: 'ui', must: 'tier-2/medium', needs: undefined }))), [web] = made;
-  on(f); assert.deepEqual(made.map((id) => refused(f, id, 'sol-1').length), [1, 1, 1], 'whoever set it, it was of no level');
+  on(f); assert.deepEqual(made.map((id) => refused(f, id, 'sol-1', { starting: true }).length), [1, 1, 1], 'whoever set it, it was of no level');
   give(f, web, { must: 'tier-2/medium' }); assert.deepEqual(refused(f, web, 'sol-1', { starting: true }), []);
   setWorkspaceSettings(f.s, { category_levels: { ...LEVELS, levels: { ...LEVELS.levels, docs: 'tier-2/high' } } });
   assert.deepEqual(refused(f, web, 'sol-1', { starting: true }), [], 'another category\'s level changes nothing here');
   setWorkspaceSettings(f.s, { category_levels: { ...LEVELS, levels: { sassato: 'tier-1/xhigh' } } });
-  assert.equal(refused(f, web, 'sol-1').length, 1, 'its own does');
+  assert.equal(refused(f, web, 'sol-1', { starting: true }).length, 1, 'its own does');
+});
+
+test('a lower MUST that waited for the holder counts from when it was asked for (T7082)', (t) => {
+  for (const [when, expected] of [['before', 1], ['after', 0]]) {
+    const f = on(fixture(t), { levels: { docs: 'tier-1/high' }, except: LEVELS.except }), level = () => setWorkspaceSettings(f.s, { category_levels: LEVELS });
+    const web = f.task('The page is slow', { category: 'sassato', area: 'ui', must: 'tier-1/high', needs: undefined });
+    f.s.run("UPDATE tasks SET owner='opus-1',status='doing' WHERE id=?", Number(web.slice(1))); f.live('opus-1', { launch: web });
+    if (when === 'after') level();
+    assert.match(give(f, web, { to: null, must: 'tier-2/medium' }).reassigned, /^waits: /);
+    if (when === 'before') level();
+    f.s.run('DELETE FROM managed_transitions'); f.s.run('DELETE FROM managed_workers'); f.as('lead', () => reassignRound(f.s, () => {}));
+    assert.deepEqual([f.s.task(web).owner, f.s.task(web).must_effort], [null, 'medium'], 'it took effect');
+    assert.equal(refused(f, web, 'sol-1', { starting: true }).length, expected, `asked ${when} the level`);
+  }
 });
 
 test('a worker does not take its task out of the category; those who may except one do', (t) => {

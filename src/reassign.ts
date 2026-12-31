@@ -177,7 +177,7 @@ export function settleReassign(s: Store, row: Row, how: Row): Row | undefined {
   const asked = pendingReassign(s, row);
   if (!asked) return undefined;
   let to: Pick<Asked, 'to' | 'kind'> = asked, detail: Row = {};
-  const free = withLevel(s, { ...row, ...asked.marks, owner: null, for_role: asked.to, for_kind: asked.kind, ...(asked.marks.must_effort ? { level_by: asked.by } : {}) });
+  const free = withLevel(s, { ...row, ...asked.marks, owner: null, for_role: asked.to, for_kind: asked.kind, ...(asked.marks.must_effort ? { level_by: asked.by, level_event: asked.event } : {}) });
   // What fitted when it was asked may not now. The holder is done with it all the same, so it goes to any worker that fits.
   try { detail = placement(s, free, asked.reason); }
   catch (error) { if (!(error instanceof AppError)) throw error; to = { to: null, kind: null }; detail = { refused: error.message }; }

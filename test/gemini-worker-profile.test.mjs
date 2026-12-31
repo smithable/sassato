@@ -1207,6 +1207,26 @@ test('a building job runs at the effort its category asks for, and at its own wh
   });
 });
 
+test('a category level raised while the launch is made ready stops it before anything is written (T7082)', linux, t => {
+  const f = standingBuild(t, completingWorker('builder', null, 'high')), task = f.job();
+  setWorkspaceSettings(f.s, { category_levels: { levels: { engine: 'tier-3/high' }, except: [] } });
+  const raise = join(f.dir, 'raise.mjs'), path = join(f.dir, 'at-staging.mjs'), dist = name => new URL(`../dist/${name}.js`, import.meta.url).href;
+  writeFileSync(raise, `import { Store } from ${JSON.stringify(dist('storage'))}; import { setWorkspaceSettings } from ${JSON.stringify(dist('workspace-settings'))};
+const s = new Store(${JSON.stringify(f.s.path)}, 'human'); s.use('fixture');
+setWorkspaceSettings(s, { category_levels: { levels: { engine: 'tier-3/xhigh' }, except: [] } }); s.close();`);
+  // The launcher opens its channel after it has made the command's effort out and before it records the launch.
+  writeFileSync(path, `import net from 'node:net'; import { execFileSync } from 'node:child_process';
+const listen = net.Server.prototype.listen; let raised = false;
+net.Server.prototype.listen = function (...args) {
+  if (!raised) { raised = true; const { SASSATO_ROLE: _, ...env } = process.env; execFileSync(process.execPath, [${JSON.stringify(raise)}], { env }); }
+  return listen.apply(this, args);
+};`);
+  const output = f.start(task, {}, { first: ['--import', path] });
+  assert.equal(output.status, 4, output.stderr); assert.match(output.stderr, /effort asked of this task changed/);
+  assert.deepEqual(f.uses(), []); assert.equal(consumed(f), 0); assert.equal(f.s.task(task).status, 'open');
+  const again = f.start(task); assert.doesNotMatch(again.stderr, /effort asked of this task changed/);
+});
+
 test('a use stays open when its claim cannot be given back (T7055)', linux, t => {
   const f = standingBuild(t, 'process.exit(1);'), task = f.job();
   f.s.run("CREATE TRIGGER keep_claim BEFORE UPDATE OF status ON tasks WHEN OLD.status='doing' AND NEW.status='open' BEGIN SELECT RAISE(ABORT,'fixture'); END");
