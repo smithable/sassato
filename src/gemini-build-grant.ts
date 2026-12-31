@@ -32,6 +32,8 @@ function setupOf(p: Readonly<WorkerProfile>): string {
     vertex.project, vertex.location, vertex.serviceAccount, vertex.adc, vertex.adcDigest])).digest('hex');
 }
 const repositoryOf = (s: Store, p: Readonly<WorkerProfile>): string => String(registeredCheckout(s, p.checkout).repository_id);
+/** Sorted, each as often as it is named: two lists are the same or they are not. */
+const guardsOf = (p: Readonly<WorkerProfile>): string[] => (p.toolPolicy?.guards ?? []).map(guard => guard.digest).sort();
 /** Asked when a grant is made and at each launch, never in the checks of a running job: it asks Git. Sassato is never built so. */
 export function buildOrigin(s: Store, p: Readonly<WorkerProfile>): string {
   const git = (...args: string[]) => execFileSync('git', ['-C', String(registeredCheckout(s, p.checkout).root), ...args],
@@ -52,15 +54,15 @@ export function parseBuildAction(s: Store, profile: Buffer, models: unknown, min
   check(Array.isArray(models) && models.length >= 1 && models.length <= 8 && new Set(models).size === models.length &&
     models.every(model => typeof model === 'string' && geminiModelRefusal(model, true) === undefined), 'A Gemini build grant lists 1 to 8 distinct models Gemini may run on Vertex', 4);
   return { kind: 'gemini-build', role: p.role, repository: repositoryOf(s, p), origin: buildOrigin(s, p), models: [...models as string[]],
-    guards: p.toolPolicy!.guards.map(guard => guard.digest), setup, maxProfileMinutes: integer(minutes, 'profile lifetime in minutes', 1, 1440) };
+    guards: guardsOf(p), setup, maxProfileMinutes: integer(minutes, 'profile lifetime in minutes', 1, 1440) };
 }
 
 /** `from`: the time a launch is admitted; without it the job runs already and only its scope is asked again. */
 export function coversBuild(s: Store, action: BuildAction, p: Readonly<WorkerProfile>, expiresAt: string | null, from?: number): boolean {
-  const guards = p.toolPolicy?.guards.map(guard => guard.digest) ?? [];
+  const guards = guardsOf(p);
   return p.role === action.role && p.workspace === s.workspace && action.models.includes(p.model) && setupOf(p) === action.setup &&
     // A guard is a program the launcher runs, so the set is the approved one, no more and no less.
-    guards.length === action.guards.length && action.guards.every(digest => guards.includes(digest)) && repositoryOf(s, p) === action.repository &&
+    guards.length === action.guards.length && action.guards.every((digest, index) => guards[index] === digest) && repositoryOf(s, p) === action.repository &&
     (from === undefined || p.expiresAt > from && p.expiresAt <= from + action.maxProfileMinutes * 60_000) &&
     expiresAt !== null && p.expiresAt <= Date.parse(expiresAt);
 }

@@ -1189,6 +1189,16 @@ test('a standing grant covers no other setup, guard, lifetime or caller (T7055)'
   });
 });
 
+test('a guard named twice in the grant leaves no room for another (T7055)', linux, t => {
+  const f = standingBuild(t), task = f.job(), { toolPolicy } = f.base, [guard] = toolPolicy.guards;
+  const beside = (name, body) => { const path = join(f.dir, name); writeFileSync(path, body); return { path, digest: createHash('sha256').update(body).digest('hex') }; };
+  const twin = beside('twin-guard.mjs', 'process.exit(0)'), other = beside('extra-guard.mjs', 'process.exit(0);'); assert.equal(twin.digest, guard.digest);
+  toolPolicy.guards = [guard, twin];
+  const by = previewStandingGrant(f.s, f.spec()).grant; issueStandingGrant(f.s, by);
+  assert.match(f.start(task, { toolPolicy: { ...toolPolicy, guards: [guard, other] } }, { by }).stderr, /outside the standing grant/);
+  const output = f.start(task, { toolPolicy: { ...toolPolicy, guards: [twin, guard] } }, { by }); assert.equal(output.status, 0, output.stderr);
+});
+
 test('no standing grant covers building sassato or a repository without a name on GitHub (T7055)', linux, t => {
   const f = standingBuild(t), task = f.job();
   const show = previewStandingGrant(f.s, f.spec()); assert.equal(show.actions[0].origin, 'example/fixture');
