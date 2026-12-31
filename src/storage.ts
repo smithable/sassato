@@ -134,7 +134,8 @@ export class Store {
     if (this.depth) return;
     for (const fn of this.deferred.splice(0)) try { fn(); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); }
   }
-  tx<T>(fn: () => T): T {
+  /** `aside`: a side step of a command, which waits one busy timeout and leaves the command its own retries. */
+  tx<T>(fn: () => T, aside = false): T {
     if (this.depth) return fn();
     // A supervised watch can outlive a writer. Retry only lock acquisition, before any
     // callback or delivery runs. Each attempt already waits for SQLite's busy timeout.
@@ -142,7 +143,7 @@ export class Store {
       try { this.db.exec('BEGIN IMMEDIATE'); this.busyExhausted = false; break; }
       catch (error) {
         const code = (error as { errcode?: number }).errcode;
-        if (!this.onBusy || this.busyExhausted || code === undefined || (code & 255) !== 5) throw error;
+        if (aside || !this.onBusy || this.busyExhausted || code === undefined || (code & 255) !== 5) throw error;
         // Cleanup writes on this connection get one normal timeout until the lock clears.
         if (attempt >= 4) { this.busyExhausted = true; throw error; }
         try { this.onBusy(attempt); } catch { throw error; }

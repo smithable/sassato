@@ -1,13 +1,15 @@
 import { supervisorStatus } from '../dist/supervisor-monitor.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask } from '../dist/tasks.js';
-import { context, processIdentity } from '../dist/coordination.js';
+import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { addTask, blockTask } from '../dist/tasks.js';
+import { context, processIdentity, send } from '../dist/coordination.js';
 import { contextDelta } from '../dist/context-brief.js';
 import { pick } from '../dist/pick.js';
 import { runJob, enqueue, admit, machine } from '../dist/jobs.js';
@@ -273,3 +275,70 @@ test('the round recording a new build defers start-all and the next fresh round 
   await act(sup, Date.now() + 2000, io);
   assert.equal(log.filter(e => e.event === 'start-all' && e.summary).length, 1);
 });
+
+/** A hold whose 45 minutes are over and whose end nothing has recorded. */
+const over = (s) => s.event('hold', 'install', 'set', { reason: 'upgrade', build: null }, new Date(Date.now() - (HOLD_MINUTES + 1) * 60_000).toISOString());
+
+test('with nothing to record, no command takes the write lock for the hold (T6526)', t => {
+  const f = fixture(t), human = f.store('human'), other = f.store('b');
+  const s = f.store('a'), asked = t.mock.method(s.db, 'exec');
+  const none = () => { assert.equal(settleHold(s, undefined, old), undefined); assert.equal(asked.mock.callCount(), 0); };
+  other.db.exec('BEGIN IMMEDIATE');
+  none(); // no hold was ever set
+  other.db.exec('ROLLBACK');
+  setHold(human, 'install', 'upgrade', old);
+  other.db.exec('BEGIN IMMEDIATE');
+  none(); // one in force, and this build is not the new one
+  other.db.exec('ROLLBACK');
+  clearHold(human, 'install', old);
+  other.db.exec('BEGIN IMMEDIATE');
+  none(); // cleared
+  other.db.exec('ROLLBACK');
+});
+
+test('a busy database leaves an ended hold to the next command, and that command its own retries (T6526)', t => {
+  const f = fixture(t), other = f.store('b'), busy = [];
+  over(f.store('human'));
+  const s = new Store(f.db, 'a', { busyTimeout: 1, onBusy: n => busy.push(n) }); s.use('team'); t.after(() => s.close());
+  other.db.exec('BEGIN IMMEDIATE');
+  assert.equal(settleHold(s), undefined);
+  assert.deepEqual(busy, [], 'one wait, no retry');
+  assert.throws(() => s.tx(() => {}), e => (e.errcode & 255) === 5);
+  assert.deepEqual(busy, [1, 2, 3], 'the command still has all of its own');
+  other.db.exec('ROLLBACK');
+  assert.match(settleHold(s).how, /45 minutes passed/);
+  assert.equal(settleHold(s), undefined, 'once');
+  assert.equal(holdEvents(s).filter(e => e.action === 'cleared').length, 1);
+});
+
+test('an error that is not a busy database is still told (T6526)', t => {
+  const f = fixture(t); over(f.store('human'));
+  const s = f.store('a');
+  t.mock.method(s, 'event', () => { throw new Error('disk full'); });
+  assert.throws(() => settleHold(s), /disk full/);
+});
+
+for (const [name, args] of [['wake', (_, since) => ['wake', '--since', String(since), '--settle', '0', '--timeout', '20']], ['resolve', blocker => ['resolve', blocker, 'answered']]])
+  test(`${name} succeeds without a word about the hold when its end finds the database locked (T6526)`, async t => {
+    const f = fixture(t), human = f.store('human'), a = f.store('a');
+    const task = addTask(human, { title: 'Waits', owner: 'a' });
+    const blocker = blockTask(a, task.id, { kind: 'other', waitingOn: 'b', body: 'an answer' });
+    const since = human.get('SELECT max(id) id FROM events').id;
+    saveNotificationProgress(a, { cursor: since, expected_version: 0 });
+    send(human, ['a'], 'News for the wake', { urgent: true });
+    over(human);
+    const waited = join(f.db, '..', 'waited');
+    human.db.exec('BEGIN IMMEDIATE');
+    const run = spawn(process.execPath, ['--import', new URL('./fixtures/first-lock-short.mjs', import.meta.url).href, 'bin/sassato.js', ...args(blocker.id, since), '--db', f.db, '--as', 'a', '--workspace', 'team'],
+      { env: { ...process.env, SASSATO_TEST_FIRST_LOCK: waited }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let said = ''; for (const stream of [run.stdout, run.stderr]) stream.on('data', d => { said += d; });
+    const ended = new Promise(done => run.on('exit', done));
+    // The lock is let go only after the hold's end has met it.
+    while (!existsSync(waited) && run.exitCode === null) await new Promise(r => setTimeout(r, 20));
+    human.db.exec('ROLLBACK');
+    assert.equal(await ended, 0, said);
+    assert.equal(existsSync(waited), true, 'the lock was met');
+    assert.doesNotMatch(said, /hold|locked/);
+    assert.equal(holdEvents(human).some(e => e.action === 'cleared'), false, 'not recorded by this command');
+    assert.match(settleHold(a).how, /45 minutes passed/, 'the next one records it');
+  });

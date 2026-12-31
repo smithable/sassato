@@ -14,6 +14,7 @@ import { releaseWait } from './supervisor-release.js';
 import { readFileSync } from 'node:fs';
 import type { Store, Row } from './storage.js';
 import { check, text } from './errors.js';
+import { isSqliteBusy } from './sqlite-busy.js';
 import { send, processIdentity, sessionState } from './coordination.js';
 
 export const HOLD_MINUTES = 45;
@@ -64,14 +65,18 @@ function builtAfter(s: Store, since: number): { build: string; seen: number; bui
   return [...out].map(([build, times]) => ({ build, ...times }));
 }
 
-/** Says this build exists, once on the machine, and only when it was built after a hold that is set: with no hold, a command writes nothing (an event would read as news to every waiter). */
-function recordBuild(s: Store, me: Build | undefined, at = Date.now()): void {
+/** Whether this build is still to be recorded: it was built after the hold in force, and no workspace has seen it. */
+function unseen(s: Store, me: Build | undefined, at: number): me is Build {
   // Only while the hold is still in force: one already ended (its time, or another new build) needs no record. The
   // record carries the very time it was judged by, so no record is dated after the deadline, however late it is written.
   const hold = me && holdActive(s, at);
-  if (!me || !hold || Date.parse(me.built_at) <= Date.parse(hold.set_at)) return;
-  for (const w of workspaces(s)) if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='build' AND entity_id=? LIMIT 1", w, me.build)) return;
-  s.event('build', me.build, 'seen', { built_at: me.built_at }, new Date(at).toISOString());
+  if (!me || !hold || Date.parse(me.built_at) <= Date.parse(hold.set_at)) return false;
+  return !workspaces(s).some((w) => s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='build' AND entity_id=? LIMIT 1", w, me.build));
+}
+
+/** Says this build exists, once on the machine, and only when it was built after a hold that is set: with no hold, a command writes nothing (an event would read as news to every waiter). */
+function recordBuild(s: Store, me: Build | undefined, at = Date.now()): void {
+  if (unseen(s, me, at)) s.event('build', me.build, 'seen', { built_at: me.built_at }, new Date(at).toISOString());
 }
 
 /**
@@ -209,22 +214,32 @@ export function clearHold(s: Store, kind: string, me = ownBuildInfo()): Row {
   });
 }
 
+/** An ended hold not yet recorded as such, with how it ended, in the workspace that set it only. */
+function ended(s: Store, at: number): { hold: Hold; how: string } | undefined {
+  const hold = recorded(s);
+  const how = hold && hold.workspace_id === s.ws ? endedBy(s, hold, at) : undefined;
+  return how ? { hold: hold!, how } : undefined;
+}
+
 /** Records an ended hold, in the workspace that set it only. */
 function settle(s: Store, at: number, me: Build | undefined): Row | undefined {
-  const hold = recorded(s);
-  if (!hold || hold.workspace_id !== s.ws) return undefined;
-  const how = endedBy(s, hold, at);
-  return how ? clear(s, hold, how, 'itself', me) : undefined;
+  const over = ended(s, at);
+  return over && clear(s, over.hold, over.how, 'itself', me);
 }
 
 /**
  * Says this build exists (once on the machine) and records a hold that ended by itself, once, in the workspace that set
  * it, with the line to the live roles there and hassist saying which way it ended. Called by every writing command and
  * by the supervisor's round. Nothing when none ended.
+ * A side step of the command it rides on (T6526): it takes the write lock only when there is something to record, waits
+ * for it once, and leaves the record to the next command when the database stays busy.
  */
 export function settleHold(s: Store, at?: number, me = ownBuildInfo()): Row | undefined {
+  const looked = at ?? Date.now();
+  if (!unseen(s, me, looked) && !ended(s, looked)) return undefined;
   // The time is taken inside the write transaction, after the record: a writer that waited for the lock is not early.
-  return s.tx(() => { recordBuild(s, me, at ?? Date.now()); return settle(s, at ?? Date.now(), me); });
+  try { return s.tx(() => { recordBuild(s, me, at ?? Date.now()); return settle(s, at ?? Date.now(), me); }, true); }
+  catch (error) { if (isSqliteBusy(error)) return undefined; throw error; }
 }
 
 /** What hold show gives: the hold in force, or the last one of any workspace and how it ended. */
