@@ -1181,10 +1181,12 @@ end date:
   Only on a grant may a folder go from one task to the next, and only after that role's own released jobs, clean at the
   profile's commit.
 - One job runs at a time. Each is written on its task (`gemini-build`: grant, use, profile, model, outcome) and on the grant. A
-  failed job gives the task back, and the next try needs a new profile and no new word. When launcher and worker are both
-  certainly gone, as after a restart of the machine, the next launch of that role on a grant, this one or a newer, releases the
-  folder, gives that task back and closes the use as failed. If it is for the same task it then stops, since the task has a new version: make its profile again. A launcher that
-  died without a restart also leaves its launch lock, which is a human's to clear (`launch-unlock`).
+  failed job gives the task back, and the next try needs a new profile and no new word. A task that somebody edited meanwhile
+  stays claimed until its lease ends, as after any launch.
+- **A killed launcher is settled by the human.** When the launcher itself is killed, or the machine restarts in the middle of a
+  job, the use stays open and nothing more starts on the grant. The role's launch lock, folder and task claim are recovered as after
+  any Gemini launch, and then the human runs `grant reconcile G1 GU1 failed` from their own terminal; the relay cannot. So start no
+  job that can reach into the hours when the machine restarts by itself.
 - A STOP of the human, the relay or the worker, revoking the grant or its end date ends a running job. `expiresAt` is required.
 
 A message with standing words ("you have standing approval for this") is no grant: it approves one action, like any other.

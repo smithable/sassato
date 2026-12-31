@@ -456,24 +456,6 @@ export function checkGeminiWorkerClaim(s: Store, row: Row, role: string, version
     return { act, role, findings };
   });
 }
-/**
- * Gives back the claim of a launch on a standing grant that could not do so itself (T7055); its caller has made sure that nothing of
- * it runs. An edit of the task meanwhile leaves the claim the launch's own; a later change of its holder or state does not.
- */
-export function releaseInterruptedClaim(s: Store, task: string, role: string, version: number): void {
-  s.requireHuman();
-  const current = s.task(task);
-  if (current.status !== 'doing' || current.owner !== role) return;
-  const claim = s.get(`SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='gemini-worker-claimed'
-    AND json_extract(detail,'$.after.version')=?`, s.ws, task, version);
-  check(claim, 'The interrupted claim has no record', 4);
-  const since = (...keys: string[]) => !!s.get(`SELECT 1 FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>?
-    AND (${keys.map(key => `json_type(detail,'$.after.${key}') IS NOT NULL`).join(' OR ')})`, s.ws, task, claim.id);
-  if (since('owner', 'status', 'lease_until')) return;
-  const { owner, reviewed_by, review_note, for_role } = JSON.parse(claim.detail).before as Row;
-  change(s, current, { owner, status: 'open', lease_until: null, reviewed_by, review_note, ...(for_role === undefined || since('for_role') ? {} : { for_role }) },
-    'gemini-worker-claim-released', { role, claimed_version: version, interrupted: true });
-}
 export function claimGeminiWorker(s: Store, task: string, role: string, version: number) {
   return s.tx(() => {
     const row = s.task(task);

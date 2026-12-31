@@ -11,7 +11,6 @@ import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority, checkGeminiWor
 import { admitBuild, recordStandingRefusal, type BuildUse } from './standing-grants.js';
 import { readGeminiFile } from './gemini-review-runtime.js';
 import { stageGeminiWorkerRuntime } from './gemini-worker-runtime.js';
-import { releaseInterruptedClaim } from './tasks.js';
 import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
 import { acquireLaunchLock } from './launch.js';
 import type { Store } from './storage.js';
@@ -102,12 +101,8 @@ export async function launchGeminiWorker(store: Store, role: string, file: strin
     }, digest, standing);
   } catch (error) {
     // The worker has ended and its checkout is released, so only the launch can still give its own claim back.
-    try {
-      const claim = geminiWorkerClaim(profile);
-      claim?.release();
-      if (standing && claim) releaseInterruptedClaim(store, profile.task, profile.role, claim.version);
-    }
-    // A use on a standing grant stays open then: the next launch settles it, claim included.
+    try { geminiWorkerClaim(profile)?.release(); }
+    // A use on a standing grant stays open then, so that nothing starts on it before somebody has looked.
     catch { check(false, 'Gemini worker failed and its claim could not be released; inspect the task before retrying', 4); }
     if (standing?.begun()) standing.end('failed');
     else if (grant !== undefined) recordStandingRefusal(store, grant, 'admission', error instanceof AppError ? error.code : 1);
@@ -215,7 +210,6 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       const binding = profile.purpose === 'reviewer'
         ? bindGeminiReviewerCheckout(store, input, profile.taskVersion)
         : bindCheckout(store, { ...input, provider: 'gemini' });
-      if (launchDigest !== undefined) store.event('gemini-worker', launchDigest, 'bound', { binding: String(binding.id), session });
       return { binding: String(binding.id), session };
     });
   }
@@ -291,8 +285,6 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
         const start = pid === undefined ? null : processIdentity(pid);
         check(pid && start, 'Gemini worker preflight could not verify its launch process', 4);
         const launched = { pid, start };
-        // Known from the claim on, before the worker has a session: a launcher that dies in between leaves it on record (T7055).
-        if (launchDigest !== undefined) store.event('gemini-worker', launchDigest, 'spawned', launched);
         observeProvider = sandbox
           ? () => providerChild(launched, command, executable)
           : () => verifyProvider(launched, command, executable);
