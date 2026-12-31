@@ -1150,6 +1150,32 @@ test('what a killed launcher left is settled by the next launch, once its worker
   await f.started(task); revokeStandingGrant(f.s, by); await ended; assert.deepEqual(showStandingGrant(f.s, by).uses.map(use => use.outcome), ['failed']);
 });
 
+test('a worker that was started and never registered holds its use while it lives (T7055)', linux, async t => {
+  const f = standingBuild(t, 'setInterval(() => {}, 1000);'), task = f.job(), child = f.start(task, {}, { run: spawn }), closed = once(child, 'close');
+  await f.started(task);
+  const { pid } = f.s.get('SELECT pid FROM sessions WHERE role=?', f.role), gone = async pid => { for (let n = 0; processIdentity(pid); n++) { assert.ok(n < 100); await delay(50); } };
+  // The stand-in worker first speaks through its launcher and would end without it: this gives it the time.
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
+  child.kill('SIGKILL'); await gone(child.pid);
+  // As if the launcher had died a moment earlier: no session, no binding and no record of one.
+  f.s.run('PRAGMA foreign_keys=OFF'); f.s.run('DELETE FROM checkout_bindings'); f.s.run('DELETE FROM sessions'); f.s.run('PRAGMA foreign_keys=ON');
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/); assert.equal(f.s.task(task).status, 'doing');
+  process.kill(pid, 'SIGKILL'); await closed; await gone(pid);
+  assert.notEqual(f.start(f.job()).status, 0);
+  assert.deepEqual(f.uses(), ['failed']); assert.equal(f.s.task(task).status, 'open');
+});
+
+test('a use stays open when its claim cannot be given back, and the next launch settles both (T7055)', linux, t => {
+  const f = standingBuild(t, 'process.exit(1);'), task = f.job();
+  f.s.run("CREATE TRIGGER keep_claim BEFORE UPDATE OF status ON tasks WHEN OLD.status='doing' AND NEW.status='open' BEGIN SELECT RAISE(ABORT,'fixture'); END");
+  assert.match(f.start(task).stderr, /its claim could not be released/);
+  assert.deepEqual(f.uses(), ['unknown']); assert.equal(f.s.task(task).status, 'doing');
+  f.s.run('DROP TRIGGER keep_claim');
+  // The next launch is for another task: it settles the first and then runs, and fails, itself.
+  const next = f.job(); assert.match(f.start(next).stderr, /did not complete with a verified relay/);
+  assert.deepEqual(f.uses(), ['failed', 'failed']); assert.equal(f.s.task(task).status, 'open'); assert.equal(f.s.task(next).status, 'open');
+});
+
 test('what an interrupted job left is told from a later one of the same task (T7055)', linux, async t => {
   const f = standingBuild(t, 'setInterval(() => {}, 1000);'), task = f.job(), child = f.start(task, {}, { run: spawn }), closed = once(child, 'close');
   await f.started(task);

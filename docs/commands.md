@@ -1167,7 +1167,8 @@ end date:
 
 - The template is a builder profile with `claimOpen`, `vertex`, `assignment` and a pinned `cli`. The grant keeps its role, its
   repository, its guards (by digest), its Vertex project and account, its CLI and its way to run. A new CLI version or another
-  guard is another grant. Task, version, commit, assignment and lifetime are each job's own.
+  guard is another grant; a job brings no guard of its own, since a guard is a program. Task, version, commit, assignment and
+  lifetime are each job's own.
 - The repository's origin is on GitHub, and the preview names it. Sassato is never built on a standing grant.
 - The task must be made ordinary by somebody, since nobody is asked for each job. It has a category that a person or a session
   set (one filled in from its words does not count; `--category` with the same name sets it), and a MUST of tier-3. Tier-2 needs

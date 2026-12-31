@@ -107,11 +107,10 @@ export async function launchGeminiWorker(store: Store, role: string, file: strin
       claim?.release();
       if (standing && claim) releaseInterruptedClaim(store, profile.task, profile.role, claim.version);
     }
+    // A use on a standing grant stays open then: the next launch settles it, claim included.
     catch { check(false, 'Gemini worker failed and its claim could not be released; inspect the task before retrying', 4); }
-    finally {
-      if (standing?.begun()) standing.end('failed');
-      else if (grant !== undefined) recordStandingRefusal(store, grant, 'admission', error instanceof AppError ? error.code : 1);
-    }
+    if (standing?.begun()) standing.end('failed');
+    else if (grant !== undefined) recordStandingRefusal(store, grant, 'admission', error instanceof AppError ? error.code : 1);
     throw error;
   }
 }
@@ -292,6 +291,8 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
         const start = pid === undefined ? null : processIdentity(pid);
         check(pid && start, 'Gemini worker preflight could not verify its launch process', 4);
         const launched = { pid, start };
+        // Known from the claim on, before the worker has a session: a launcher that dies in between leaves it on record (T7055).
+        if (launchDigest !== undefined) store.event('gemini-worker', launchDigest, 'spawned', launched);
         observeProvider = sandbox
           ? () => providerChild(launched, command, executable)
           : () => verifyProvider(launched, command, executable);

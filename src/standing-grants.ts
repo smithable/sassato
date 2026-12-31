@@ -451,10 +451,13 @@ function settleInterruptedBuilds(s: Store, role: string): void {
     JOIN standing_grants g ON g.id=u.grant_id WHERE g.workspace_id=? AND u.finished_at IS NULL ORDER BY u.id`, s.ws)) {
     const action = (JSON.parse(use.scope) as Scope).actions[use.action_index];
     if (action?.kind !== 'gemini-build' || action.role !== role || !positivelyGone(use.pid, use.process_identity)) continue;
-    // Both are written by the launch itself under its profile's digest, which is used once: they are this use's and no later one's.
+    // These are written by the launch itself under its profile's digest, which is used once: they are this use's and no later one's.
     const written = (what: string) => s.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='gemini-worker' AND entity_id=? AND action=?`, s.ws, use.request_digest, what)?.detail;
-    const consumed = written('consumed'), bound = written('bound');
+    const consumed = written('consumed'), bound = written('bound'), spawned = written('spawned');
     if (consumed) {
+      // Its process may live on without a session, when the launcher died before it registered one.
+      const child = spawned && JSON.parse(spawned) as { pid: number; start: string };
+      if (!child || !positivelyGone(child.pid, child.start)) continue;
       const { task, claim_version } = JSON.parse(consumed) as { task: string; claim_version: number };
       if (bound) releaseInterruptedBinding(s, role, task, JSON.parse(bound).binding);
       releaseInterruptedClaim(s, task, role, claim_version);
