@@ -31,7 +31,9 @@ import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completio
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { openReads } from '../dist/supervisor-reads.js';
-import { addTask, blockTask, claimGeminiWorker, noteTask, submitTask } from '../dist/tasks.js';
+import { addTask, blockTask, claimGeminiWorker, noteTask, submitTask, updateTask } from '../dist/tasks.js';
+import { issueStandingGrant, previewStandingGrant, reconcileStandingUse, revokeStandingGrant, showStandingGrant } from '../dist/standing-grants.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 
 const linux = { skip: process.platform !== 'linux' };
 const python = '/usr/bin/python3';
@@ -1063,6 +1065,201 @@ for (const forRole of ['gemini-worker', undefined]) {
     assert.match(repeated.stderr, /profile was already consumed/);
   });
 }
+
+/** T7055: the relay starts building jobs on a standing grant made from the first job's profile. */
+function standingBuild(t, worker = completingWorker('builder'), grantChanges = {}) {
+  const f = fixture(t), role = 'gemini-worker';
+  f.s.run(`INSERT INTO roles(workspace_id,name,kind,provider,model) VALUES(?,'hassist','agent','claude','claude-opus-5-6'),(?,'lead','agent','claude','claude-opus-5-6'),(?,'other-relay','agent','claude','claude-opus-5-6')`, f.s.ws, f.s.ws, f.s.ws);
+  setWorkspaceSettings(f.s, { human_relays: { human: ['hassist', 'other-relay'] }, said_relays: ['hassist', 'other-relay'], orchestrator: 'lead' });
+  const git = (...args) => execFileSync('git', ['-C', f.worktree, ...args], { encoding: 'utf8' });
+  git('remote', 'add', 'origin', 'https://github.com/example/fixture.git');
+  const ordinary = { category: 'engine', must: 'tier-3/medium' };
+  const job = (options = {}) => addTask(f.s, { title: 'Synthetic ordinary build', forRole: role, ...ordinary, ...options }).id;
+  const { vertex, preload, script } = syntheticVertex(f, worker);
+  const base = { claimOpen: true, runtimeMode: 'plain', vertex, assignment: assignmentFixture(f.dir),
+    toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) } };
+  const write = (task, changes = {}) => f.write(task, { ...base, taskVersion: f.s.task(task).version, expiresAt: Date.now() + 60_000, ...changes });
+  const spec = (changes = {}) => {
+    const path = join(f.dir, 'grant.json');
+    writeFileSync(path, JSON.stringify({ human: 'human', relay: 'hassist', expiresAt: new Date(Date.now() + 3_600_000).toISOString(), exclusions: [],
+      actions: [{ kind: 'gemini-build', profile: write(job()).file, models: ['gemini-helium'], maxProfileMinutes: 5 }], ...changes }));
+    return path;
+  };
+  const grant = previewStandingGrant(f.s, spec(grantChanges)).grant;
+  issueStandingGrant(f.s, grant);
+  const start = (task, changes, { caller = 'hassist', by = grant, run = spawnSync } = {}) => {
+    const { file, digest } = write(task, changes);
+    return run(process.execPath, ['--import', preload, cli, 'launch', role, '--gemini-worker-profile', file, '--profile-digest', digest,
+      '--approved-by-human', by, '--db', f.s.path, '--as', 'human', '--workspace', 'fixture', '--json'],
+    { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: caller, SASSATO_WORKER_TOKEN: '', SASSATO_WORKER_GENERATION: '' } });
+  };
+  const uses = () => showStandingGrant(f.s, grant).uses.map(use => use.outcome).reverse();
+  const onTask = task => f.s.all("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='gemini-build' ORDER BY id", task).map(event => JSON.parse(event.detail));
+  const started = async task => { for (let n = 0; !f.s.get("SELECT 1 FROM checkout_bindings WHERE task_id=? AND released_at IS NULL", Number(task.slice(1))); n++) { assert.ok(n < 200, 'the job never started'); await delay(50); } };
+  return { ...f, role, job, base, spec, grant, start, uses, onTask, started, git };
+}
+
+test('one standing grant starts several ordinary building jobs, each written on its task (T7055)', linux, t => {
+  const f = standingBuild(t), first = f.job(), second = f.job();
+  const output = f.start(first); assert.equal(output.status, 0, output.stderr);
+  assert.deepEqual(f.onTask(first).map(use => [use.grant, use.use, use.outcome, use.relayed_by]), [[f.grant, 'GU1', 'started', 'hassist'], [f.grant, 'GU1', 'succeeded', 'hassist']]);
+  // The builder left its file in the folder: the next job is given a clean one, as today.
+  assert.match(f.start(second).stderr, /clean linked worktree/);
+  rmSync(join(f.worktree, 'result.txt'));
+  const again = f.start(second); assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(f.uses(), ['succeeded', 'succeeded']); assert.equal(f.s.task(second).owner, f.role);
+  assert.equal(showStandingGrant(f.s, f.grant).state, 'issued', 'it does not end with a job');
+  // Without a standing grant a folder stays with the task it had.
+  rmSync(join(f.worktree, 'result.txt')); const third = f.job();
+  assert.throws(() => f.preview(third, { ...f.base, taskVersion: f.s.task(third).version }), /bound to a different assignment/);
+  // Nor does a grant open a folder that another role has worked in.
+  f.s.run("UPDATE checkout_bindings SET role='author' WHERE task_id=?", Number(first.slice(1)));
+  assert.match(f.start(third).stderr, /bound to a different assignment/);
+});
+
+test('a failed building job gives its task back and the next try needs no new word (T7055)', linux, t => {
+  const f = standingBuild(t, 'process.exit(1);'), task = f.job();
+  for (const n of [1, 2]) {
+    assert.match(f.start(task).stderr, /did not complete with a verified relay/);
+    assert.equal(f.s.task(task).status, 'open'); assert.deepEqual(f.uses(), Array(n).fill('failed'));
+  }
+  assert.deepEqual(f.onTask(task).map(use => use.outcome), ['started', 'failed', 'started', 'failed']);
+});
+
+test('what a killed launcher left holds the grant until the human settles it (T7055)', linux, async t => {
+  const f = standingBuild(t, 'setInterval(() => {}, 1000);'), task = f.job(), child = f.start(task, {}, { run: spawn }), closed = once(child, 'close');
+  await f.started(task);
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/, 'one job at a time');
+  const { pid } = f.s.get('SELECT pid FROM sessions WHERE role=?', f.role);
+  child.kill('SIGKILL'); process.kill(pid, 'SIGKILL'); await closed;
+  for (let n = 0; processIdentity(pid) || processIdentity(child.pid); n++) { assert.ok(n < 100); await delay(50); }
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
+  assert.deepEqual(f.uses(), ['unknown']); assert.equal(f.s.task(task).status, 'doing');
+  reconcileStandingUse(f.s, f.grant, 'GU1', 'failed'); assert.deepEqual(f.uses(), ['failed']);
+});
+
+test('a use stays open when its claim cannot be given back (T7055)', linux, t => {
+  const f = standingBuild(t, 'process.exit(1);'), task = f.job();
+  f.s.run("CREATE TRIGGER keep_claim BEFORE UPDATE OF status ON tasks WHEN OLD.status='doing' AND NEW.status='open' BEGIN SELECT RAISE(ABORT,'fixture'); END");
+  assert.match(f.start(task).stderr, /its claim could not be released/);
+  assert.deepEqual(f.uses(), ['unknown']); assert.equal(f.s.task(task).status, 'doing');
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
+});
+
+test('a standing grant covers no other setup, guard, lifetime or caller (T7055)', linux, async t => {
+  const f = standingBuild(t), task = f.job(), { toolPolicy, vertex } = f.base, extra = join(f.dir, 'extra-guard.mjs');
+  writeFileSync(extra, 'process.exit(0);');
+  const other = { path: extra, digest: createHash('sha256').update('process.exit(0);').digest('hex') };
+  const outside = /outside the standing grant/;
+  for (const [label, changes, message, options] of [
+    ['another guard', { toolPolicy: { ...toolPolicy, guards: [other] } }, outside],
+    ['one guard more', { toolPolicy: { ...toolPolicy, guards: [...toolPolicy.guards, other] } }, outside],
+    ['another model', { model: 'gemini-4-neon' }, outside],
+    ['a longer lifetime', { expiresAt: Date.now() + 6 * 60_000 }, outside],
+    ['another way to run', { runtimeMode: 'sandbox' }, outside],
+    ['another project', { vertex: { ...vertex, project: 'other-project' } }, outside],
+    ['another CLI', { toolPolicy: { ...toolPolicy, cli: { ...toolPolicy.cli, bundleDigest: '0'.repeat(64) } } }, outside],
+    ['a reviewer', { purpose: 'reviewer', claimOpen: undefined }, /needs a builder profile/],
+    ['a task that is claimed already', { claimOpen: undefined }, /needs a builder profile/],
+    ['another relay', {}, /Only the named relay/, { caller: 'other-relay' }],
+    ['a grant that does not exist', {}, /not found/, { by: 'G99' }],
+  ]) await t.test(label, () => {
+    const output = f.start(task, changes, options);
+    assert.equal(output.status === 0, false); assert.match(output.stderr, message);
+    assert.equal(f.s.task(task).status, 'open'); assert.deepEqual(f.uses(), []);
+  });
+});
+
+test('a guard named twice in the grant leaves no room for another (T7055)', linux, t => {
+  const f = standingBuild(t), task = f.job(), { toolPolicy } = f.base, [guard] = toolPolicy.guards;
+  const beside = (name, body) => { const path = join(f.dir, name); writeFileSync(path, body); return { path, digest: createHash('sha256').update(body).digest('hex') }; };
+  const twin = beside('twin-guard.mjs', 'process.exit(0)'), other = beside('extra-guard.mjs', 'process.exit(0);'); assert.equal(twin.digest, guard.digest);
+  toolPolicy.guards = [guard, twin];
+  const by = previewStandingGrant(f.s, f.spec()).grant; issueStandingGrant(f.s, by);
+  assert.match(f.start(task, { toolPolicy: { ...toolPolicy, guards: [guard, other] } }, { by }).stderr, /outside the standing grant/);
+  const output = f.start(task, { toolPolicy: { ...toolPolicy, guards: [twin, guard] } }, { by }); assert.equal(output.status, 0, output.stderr);
+});
+
+test('no standing grant covers building sassato or a repository without a name on GitHub (T7055)', linux, t => {
+  const f = standingBuild(t), task = f.job();
+  const show = previewStandingGrant(f.s, f.spec()); assert.equal(show.actions[0].origin, 'example/fixture');
+  for (const [url, message] of [['git@github.com:smithable/sassato.git', /No standing grant covers building Sassato/], ['https://github.com/Smithable/Sassato', /No standing grant covers building Sassato/], [f.dir, /origin is on GitHub/]]) {
+    f.git('remote', 'set-url', 'origin', url);
+    assert.throws(() => previewStandingGrant(f.s, f.spec()), message); assert.match(f.start(task).stderr, message);
+  }
+  f.git('remote', 'set-url', 'origin', 'https://github.com/example/another.git');
+  assert.match(f.start(task).stderr, /origin is no longer example\/fixture/);
+  f.git('remote', 'set-url', 'origin', 'https://github.com/example/fixture.git');
+  writeFileSync(join(f.worktree, 'package.json'), '{"name":"sassato"}'); f.git('add', 'package.json');
+  f.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Named');
+  assert.match(f.start(task, { head: f.git('rev-parse', 'HEAD').trim() }).stderr, /No standing grant covers building Sassato/);
+  assert.deepEqual(f.uses(), []);
+});
+
+test('a standing grant covers only a task somebody has made ordinary (T7055)', linux, async t => {
+  const f = standingBuild(t);
+  const as = (role, act) => { f.s.actor = role; try { return act(); } finally { f.s.actor = 'human'; } };
+  const update = (task, changes) => updateTask(f.s, task, { version: f.s.task(task).version, ...changes });
+  for (const [label, make, message] of [
+    ['no category', () => f.job({ category: undefined }), /has no category/],
+    ['no level', () => f.job({ must: undefined }), /has no MUST/],
+    ['critical', () => f.job({ critical: true }), /critical, or work on sassato/],
+    ['work on sassato', () => f.job({ category: 'sassato' }), /critical, or work on sassato/],
+    ['tier-2 without a word', () => f.job({ must: 'tier-2/medium' }), /tier-2 and the orchestrator has not noted/],
+    ['tier-2 with the word of another', () => { const task = f.job({ must: 'tier-2/medium' }); as('author', () => noteTask(f.s, task, 'Gemini may build this')); return task; }, /tier-2 and the orchestrator has not noted/],
+    ['tier-2 whose text changed after the word', () => { const task = f.job({ must: 'tier-2/medium' }); as('lead', () => noteTask(f.s, task, 'Gemini may build this')); update(task, { body: 'And the sign-in too' }); return task; }, /has not noted .* as it stands/],
+    ...[['a word inside a sentence', ['Do not write "Gemini may build this" here']], ['a word taken back', ['Gemini may build this', 'On reflection Gemini should leave this alone']]].map(([label, notes]) =>
+      [label, () => { const task = f.job({ must: 'tier-2/medium' }); as('lead', () => notes.forEach(note => noteTask(f.s, task, note))); return task; }, /tier-2 and the orchestrator has not noted/]),
+    ['tier-2 whose category changed after the word', () => { const task = f.job({ must: 'tier-2/medium' }); as('lead', () => noteTask(f.s, task, 'Gemini may build this')); update(task, { category: 'studio' }); return task; }, /has not noted .* as it stands/],
+    ['tier-2 whose category asks for another level since the word', () => { const task = f.job({ must: 'tier-2/medium', category: 'scripts' }); as('lead', () => noteTask(f.s, task, 'Gemini may build this')); setWorkspaceSettings(f.s, { category_levels: { levels: { scripts: 'tier-2/high' } } }); return task; }, /has not noted .* as it stands/],
+    ['a category filled in from its words', () => { setWorkspaceSettings(f.s, { category_signs: [{ category: 'docs', title: ['handbook'] }] }); return f.job({ category: undefined, title: 'Mend the handbook' }); }, /filled in from its words/],
+    ['a category whose level is higher', () => { setWorkspaceSettings(f.s, { category_levels: { levels: { studio: 'tier-1/high' } } }); return f.job({ category: 'studio' }); }, /asks for tier-1/],
+  ]) await t.test(label, () => {
+    const task = make(), output = f.start(task);
+    assert.equal(output.status, 4, output.stderr); assert.match(output.stderr, message);
+    assert.equal(f.s.task(task).status, 'open'); assert.deepEqual(f.uses(), []);
+  });
+  await t.test('the same category set by hand opens the way', () => {
+    const task = f.job({ category: undefined, title: 'Mend the handbook too' }); assert.equal(f.s.task(task).category, 'docs');
+    update(task, { category: 'docs' }); const output = f.start(task); assert.equal(output.status, 0, output.stderr);
+  });
+});
+
+test('a tier-2 building job starts on the orchestrator\'s word on the task as it stands (T7055)', linux, t => {
+  const f = standingBuild(t, undefined, {}), task = f.job({ must: 'tier-2/medium' });
+  f.s.actor = 'lead'; noteTask(f.s, task, 'Small and plain.\nGemini may build this.'); f.s.actor = 'human';
+  // The fixture's worker is a tier-3 model, so what refuses now is its placement and no longer the grant.
+  const output = f.start(task); assert.doesNotMatch(output.stderr, /standing grant does not cover/);
+});
+
+test('a revoked or stopped building grant starts nothing, and one without an end is not made (T7055)', linux, t => {
+  const f = standingBuild(t), task = f.job();
+  assert.throws(() => previewStandingGrant(f.s, f.spec({ expiresAt: null })), /needs an end date/);
+  for (const [role, message] of [[f.role, /Stop requested for gemini-worker/], ['hassist', /A STOP is active|Stop requested/]]) {
+    requestStop(f.s, [role]); assert.match(f.start(task).stderr, message);
+    f.s.run('UPDATE stop_requests SET cleared_at=? WHERE role=?', new Date().toISOString(), role);
+  }
+  revokeStandingGrant(f.s, f.grant); assert.match(f.start(task).stderr, /not active/);
+  assert.equal(f.s.task(task).status, 'open'); assert.deepEqual(f.uses(), []);
+  assert.ok(showStandingGrant(f.s, f.grant).history.some(event => event.action === 'refused'));
+});
+
+test('a running building job ends when its grant, its relay or its task no longer allows it (T7055)', linux, async t => {
+  for (const [label, stop] of [
+    ['revoked', f => revokeStandingGrant(f.s, f.grant)],
+    ['STOP of the relay', f => requestStop(f.s, ['hassist'])],
+    ['made critical', (f, task) => updateTask(f.s, task, { version: f.s.task(task).version, critical: true })],
+  ]) await t.test(label, async t => {
+    const f = standingBuild(t, 'setInterval(() => {}, 1000);'), task = f.job(), child = f.start(task, {}, { run: spawn });
+    t.after(() => child.kill('SIGKILL'));
+    const closed = once(child, 'close');
+    for (let n = 0; !f.onTask(task).length; n++) { assert.ok(n < 200, 'the job never started'); await delay(50); }
+    stop(f, task);
+    const [exit] = await closed; assert.equal(exit, 4);
+    assert.deepEqual(f.uses(), ['failed']); assert.deepEqual(f.onTask(task).map(use => use.outcome), ['started', 'failed']);
+    assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
+  });
+});
 
 test('a launch refused before its start leaves the open build task at its version', linux, t => {
   const f = fixture(t);

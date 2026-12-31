@@ -70,7 +70,7 @@ export function stageGeminiWorkerGuards(options: GuardOptions) {
     const root = request.root === 'worktree' ? worktree : scratch;
     const read = request.operation === 'read';
     const input = JSON.stringify({
-      hook_event_name: 'PreToolUse', tool_name: read ? 'Read' : 'Write', cwd: worktree,
+      hook_event_name: 'PreToolUse', tool_name: read ? 'Read' : 'Write', cwd: worktree, scratch,
       tool_input: { file_path: join(root, request.path), ...(read ? {} : { content: request.text }) },
     });
     const deadline = performance.now() + 2000;
