@@ -1275,9 +1275,16 @@ Store.prototype.event = function (...args) {
 });
 
 test('legacy uses without a start barrier still need manual reconciliation (T7067)', linux, t => {
-  const f = standingBuild(t), task = f.job();
-  assert.equal(f.start(task, {}, { first: atStart(f, "process.kill(process.pid, 'SIGKILL');") }).signal, 'SIGKILL');
-  f.s.run("UPDATE events SET detail=json_remove(detail,'$.gated') WHERE entity='gemini-worker' AND action='consumed'");
+  const f = standingBuild(t), task = f.job(), path = join(f.dir, 'legacy.mjs');
+  // Write the old shape at consumption time. History is append-only.
+  writeFileSync(path, `import { Store } from '${new URL('../dist/storage.js', import.meta.url).href}';
+const event = Store.prototype.event;
+Store.prototype.event = function (...args) {
+  if (args[0] === 'gemini-worker' && args[2] === 'consumed') delete args[3].gated;
+  return event.apply(this, args);
+};`);
+  const first = ['--import', path, ...atStart(f, "process.kill(process.pid, 'SIGKILL');")];
+  assert.equal(f.start(task, {}, { first }).signal, 'SIGKILL');
   assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
   reconcileStandingUse(f.s, f.grant, 'GU1', 'failed');
   assert.deepEqual(f.uses(), ['failed']);
