@@ -28,10 +28,11 @@ import { createGeminiWorkerVertexAuthorization } from '../dist/gemini-worker-ver
 import { stageGeminiWorkerRuntime } from '../dist/gemini-worker-runtime.js';
 import { preflightGeminiWorker, rehearseGeminiWorkerCompletion } from '../dist/gemini-worker-preflight.js';
 import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completion.js';
-import { acquireLaunchLock } from '../dist/launch.js';
+import { launchLockPath } from '../dist/launch-admission.js';
+import { acquireLaunchLock, unlockLaunch } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { openReads } from '../dist/supervisor-reads.js';
-import { addTask, blockTask, claimGeminiWorker, noteTask, submitTask, updateTask } from '../dist/tasks.js';
+import { addTask, blockTask, claimGeminiWorker, noteTask, releaseTask, renewTask, submitTask, updateTask } from '../dist/tasks.js';
 import { issueStandingGrant, previewStandingGrant, reconcileStandingUse, renderStandingGrants, revokeStandingGrant, showStandingGrant } from '../dist/standing-grants.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 
@@ -1075,9 +1076,11 @@ function standingBuild(t, worker = completingWorker('builder'), grantChanges = {
   git('remote', 'add', 'origin', 'https://github.com/example/fixture.git');
   const ordinary = { category: 'engine', must: 'tier-3/medium' };
   const job = (options = {}) => addTask(f.s, { title: 'Synthetic ordinary build', forRole: role, ...ordinary, ...options }).id;
-  const { vertex, preload, script } = syntheticVertex(f, worker);
+  // A crash fixture must survive the relay's death even in the middle of registration.
+  const { vertex, preload, script } = syntheticVertex(f, worker ?? '');
+  const source = worker === null ? 'setInterval(() => {}, 1000);' : script;
   const base = { claimOpen: true, runtimeMode: 'plain', vertex, assignment: assignmentFixture(f.dir),
-    toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) } };
+    toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, source)) } };
   const write = (task, changes = {}) => f.write(task, { ...base, taskVersion: f.s.task(task).version, expiresAt: Date.now() + 60_000, ...changes });
   const spec = (changes = {}, inProfile = {}) => {
     const path = join(f.dir, 'grant.json');
@@ -1126,16 +1129,80 @@ test('a failed building job gives its task back and the next try needs no new wo
   assert.deepEqual(f.onTask(task).map(use => use.outcome), ['started', 'failed', 'started', 'failed']);
 });
 
-test('what a killed launcher left holds the grant until the human settles it (T7055)', linux, async t => {
-  const f = standingBuild(t, 'setInterval(() => {}, 1000);'), task = f.job(), child = f.start(task, {}, { run: spawn }), closed = once(child, 'close');
+async function waitGone(pid) {
+  for (let n = 0; processIdentity(pid); n++) {
+    assert.ok(n < 200, 'fixture process did not stop');
+    await delay(50);
+  }
+}
+
+async function interruptBuild(t) {
+  const f = standingBuild(t, null), task = f.job();
+  const child = f.start(task, {}, { run: spawn }), closed = once(child, 'close');
+  let pid, start;
+  t.after(() => {
+    child.kill('SIGKILL');
+    if (pid && processIdentity(pid) === start) process.kill(pid, 'SIGKILL');
+  });
   await f.started(task);
-  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/, 'one job at a time');
-  const { pid } = f.s.get('SELECT pid FROM sessions WHERE role=?', f.role);
-  child.kill('SIGKILL'); process.kill(pid, 'SIGKILL'); await closed;
-  for (let n = 0; processIdentity(pid) || processIdentity(child.pid); n++) { assert.ok(n < 100); await delay(50); }
+  ({ pid, process_start: start } = f.s.get('SELECT * FROM sessions WHERE role=?', f.role));
   assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
-  assert.deepEqual(f.uses(), ['unknown']); assert.equal(f.s.task(task).status, 'doing');
-  reconcileStandingUse(f.s, f.grant, 'GU1', 'failed'); assert.deepEqual(f.uses(), ['failed']);
+  child.kill('SIGKILL');
+  await closed;
+  await waitGone(child.pid);
+  assert.equal(processIdentity(pid), start);
+  const kill = async () => { process.kill(pid, 'SIGKILL'); await waitGone(pid); };
+  return { f, task, kill };
+}
+
+test('a live worker holds the use, then a replacement grant recovers the renewed claim and original binding (T7067)', linux, async t => {
+  const { f, task, kill } = await interruptBuild(t);
+  revokeStandingGrant(f.s, f.grant);
+  const by = previewStandingGrant(f.s, f.spec()).grant;
+  issueStandingGrant(f.s, by);
+  const next = f.job();
+  assert.match(f.start(next, {}, { by }).stderr, /in-flight or unreconciled use/);
+  assert.throws(() => unlockLaunch(f.s, [f.role]), /still running/);
+  assert.deepEqual(f.uses(), ['unknown']);
+  await kill();
+  renewTask(f.s, task); renewTask(f.s, task);
+  assert.match(f.start(next).stderr, /not active/);
+  assert.deepEqual(f.uses(), ['unknown']);
+  assert.match(f.start(next, {}, { by }).stderr, /a human clears it with launch-unlock/);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.deepEqual(f.onTask(task).map(use => [use.outcome, use.interrupted]), [['started', undefined], ['failed', true]]);
+  assert.equal(f.s.task(task).status, 'open');
+  assert.equal(f.s.task(task).owner, null);
+  assert.equal(f.s.task(task).lease_until, null);
+  assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions WHERE ended_at IS NULL').n, 0);
+  assert.deepEqual(unlockLaunch(f.s, [f.role]).unlocked, [f.role]);
+});
+
+test('a task edited during its interrupted job keeps its lease (T7067)', linux, async t => {
+  const { f, task, kill } = await interruptBuild(t);
+  updateTask(f.s, task, { version: f.s.task(task).version, body: 'More work' });
+  const edited = renewTask(f.s, task);
+  await kill();
+  assert.match(f.start(f.job()).stderr, /launch-unlock/);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.equal(f.s.task(task).version, edited.version);
+  assert.equal(f.s.task(task).lease_until, edited.lease_until);
+});
+
+test('a later job of the same role and task keeps its own claim and binding (T7067)', linux, async t => {
+  const { f, task, kill } = await interruptBuild(t);
+  await kill();
+  const first = f.s.get('SELECT * FROM checkout_bindings WHERE released_at IS NULL');
+  f.s.run('UPDATE checkout_bindings SET released_at=? WHERE id=?', new Date().toISOString(), first.id);
+  releaseTask(f.s, task, 'Returned by hand');
+  const later = claimGeminiWorker(f.s, task, f.role, f.s.task(task).version);
+  f.s.run('INSERT INTO checkout_bindings SELECT ?,workspace_id,task_id,role,checkout_id,working_dir,cwd_device,cwd_inode,session_row_id,provider,provider_session_id,mode,created_at,NULL FROM checkout_bindings WHERE id=?', 'later', first.id);
+  assert.notEqual(f.start(f.job()).status, 0);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.equal(f.s.task(task).version, later.version);
+  assert.equal(f.s.task(task).status, 'doing');
+  assert.equal(f.s.get("SELECT released_at FROM checkout_bindings WHERE id='later'").released_at, null);
 });
 
 /** A launcher that meets `act` in the place of the worker's start: every other program it runs, it runs. */
@@ -1154,8 +1221,66 @@ test('a launcher killed just before the worker starts has written the use, the p
   assert.equal(output.signal, 'SIGKILL', output.stderr);
   assert.deepEqual(f.uses(), ['unknown']); assert.equal(consumed(f), 1);
   assert.deepEqual([f.s.task(task).status, f.s.task(task).owner], ['doing', f.role]);
-  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/, 'nothing starts until the human has looked');
-  reconcileStandingUse(f.s, f.grant, 'GU1', 'failed'); assert.deepEqual(f.uses(), ['failed']);
+  // The machine restarted. The lock is from another boot and one new launch both settles and runs.
+  const path = launchLockPath(f.s, f.role), lock = JSON.parse(readFileSync(path));
+  writeFileSync(path, JSON.stringify({ ...lock, identity: '00000000-0000-0000-0000-000000000000:12' }));
+  const again = f.start(f.job());
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(f.uses(), ['failed', 'succeeded']);
+  assert.equal(f.s.task(task).status, 'open');
+});
+
+test('SIGKILL after spawning but before recording the pid never starts the provider (T7067)', linux, async t => {
+  const f = standingBuild(t, null), task = f.job(), path = join(f.dir, 'pid');
+  const first = atStart(f, `
+    const reader = real(program, args, ...rest);
+    process.getBuiltinModule('fs').writeFileSync(${JSON.stringify(path)}, String(reader.pid));
+    process.kill(process.pid, 'SIGKILL');`);
+  const result = f.start(task, {}, { first });
+  assert.equal(result.signal, 'SIGKILL', result.stderr);
+  const pid = Number(readFileSync(path));
+  assert.ok(pid > 0);
+  const start = processIdentity(pid);
+  t.after(() => { if (start && processIdentity(pid) === start) process.kill(pid, 'SIGKILL'); });
+  await waitGone(pid);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE action='spawned'").n, 0);
+  assert.match(f.start(f.job()).stderr, /launch-unlock/);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.equal(f.s.task(task).status, 'open');
+});
+
+test('a real worker survives a launcher killed during registration and holds the use without a session (T7067)', linux, async t => {
+  const f = standingBuild(t, null), task = f.job(), path = join(f.dir, 'kill.mjs');
+  writeFileSync(path, `import { Store } from '${new URL('../dist/storage.js', import.meta.url).href}';
+const event = Store.prototype.event;
+Store.prototype.event = function (...args) {
+  const result = event.apply(this, args);
+  if (args[0] === 'gemini-worker' && args[2] === 'bound') process.kill(process.pid, 'SIGKILL');
+  return result;
+};`);
+  const result = f.start(task, {}, { first: ['--import', path] });
+  assert.equal(result.signal, 'SIGKILL', result.stderr);
+  const { pid, start } = JSON.parse(f.s.get("SELECT detail FROM events WHERE entity='gemini-launch' AND action='spawned'").detail);
+  t.after(() => { if (processIdentity(pid) === start) process.kill(pid, 'SIGKILL'); });
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+  assert.equal(processIdentity(pid), start);
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
+  assert.throws(() => unlockLaunch(f.s, [f.role]), /still running/);
+  assert.deepEqual(f.uses(), ['unknown']);
+  process.kill(pid, 'SIGKILL');
+  await waitGone(pid);
+  assert.match(f.start(f.job()).stderr, /launch-unlock/);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.equal(f.s.task(task).status, 'open');
+});
+
+test('legacy uses without a start barrier still need manual reconciliation (T7067)', linux, t => {
+  const f = standingBuild(t), task = f.job();
+  assert.equal(f.start(task, {}, { first: atStart(f, "process.kill(process.pid, 'SIGKILL');") }).signal, 'SIGKILL');
+  f.s.run("UPDATE events SET detail=json_remove(detail,'$.gated') WHERE entity='gemini-worker' AND action='consumed'");
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
+  reconcileStandingUse(f.s, f.grant, 'GU1', 'failed');
+  assert.deepEqual(f.uses(), ['failed']);
 });
 
 test('a launch approved by itself has its profile and claim written before its worker starts, too (T7082)', linux, t => {
@@ -1232,7 +1357,12 @@ test('a use stays open when its claim cannot be given back (T7055)', linux, t =>
   f.s.run("CREATE TRIGGER keep_claim BEFORE UPDATE OF status ON tasks WHEN OLD.status='doing' AND NEW.status='open' BEGIN SELECT RAISE(ABORT,'fixture'); END");
   assert.match(f.start(task).stderr, /its claim could not be released/);
   assert.deepEqual(f.uses(), ['unknown']); assert.equal(f.s.task(task).status, 'doing');
-  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
+  assert.notEqual(f.start(f.job()).status, 0);
+  assert.deepEqual(f.uses(), ['unknown']);
+  f.s.run('DROP TRIGGER keep_claim');
+  assert.match(f.start(f.job()).stderr, /did not complete with a verified relay/);
+  assert.deepEqual(f.uses(), ['failed', 'failed']);
+  assert.equal(f.s.task(task).status, 'open');
 });
 
 test('a standing grant covers no other setup, guard, lifetime or caller (T7055)', linux, async t => {

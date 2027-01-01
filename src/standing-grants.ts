@@ -3,7 +3,11 @@ import { existsSync } from 'node:fs';
 import { AppError, check, id, integer, name, now, safe } from './errors.js';
 import { activeStop } from './control.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
-import { processIdentity } from './coordination.js';
+import { currentBinding, releaseCheckout } from './checkouts.js';
+import { sessionsGone } from './supervisor-sessions.js';
+import { releaseInterruptedClaim } from './tasks.js';
+import { geminiChildGone } from './gemini-spawn.js';
+import { bootOf, endSession, processIdentity } from './coordination.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { launchLockPath } from './launch-admission.js';
 import { permitsSaidLink } from './said.js';
@@ -436,6 +440,46 @@ export function reconcileStandingUse(s: Store, value: string, useRef: string, ou
   });
 }
 
+// A digest is consumed once. The binding and session are recorded together by that launch.
+// A later job may already own the same folder and task, even under the same role.
+function releaseInterruptedBinding(s: Store, role: string, task: string, binding: string, session: string): void {
+  if (!s.get('SELECT 1 FROM checkout_bindings WHERE workspace_id=? AND id=? AND released_at IS NULL', s.ws, binding)) return;
+  const actor = s.actor;
+  s.actor = role;
+  try {
+    const current = currentBinding(s, task);
+    check(current.id === binding && current.provider_session_id === session, 'Interrupted Gemini binding changed', 4);
+    if (!s.get('SELECT ended_at FROM sessions WHERE id=?', current.session_row_id)?.ended_at) endSession(s, session);
+    releaseCheckout(s);
+  } finally { s.actor = actor; }
+}
+
+// The next authorized build for this role can settle even an expired or revoked grant.
+// Older launchers without the start barrier still need manual reconciliation.
+function settleInterruptedBuilds(s: Store, role: string): void {
+  for (const use of s.all(`SELECT u.*,g.scope FROM standing_grant_uses u JOIN standing_grants g ON g.id=u.grant_id
+    WHERE g.workspace_id=? AND u.finished_at IS NULL ORDER BY u.id`, s.ws)) {
+    const action = (JSON.parse(use.scope) as Scope).actions[use.action_index];
+    if (action?.kind !== 'gemini-build' || action.role !== role) continue;
+    const written = (what: string) => {
+      const row = s.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='gemini-worker' AND entity_id=? AND action=?`,
+        s.ws, use.request_digest, what);
+      return row && JSON.parse(row.detail);
+    };
+    const launch = written('consumed');
+    check(launch?.gated === true && launch.role === role && bootOf(use.process_identity) && positivelyGone(use.pid, use.process_identity)
+      && geminiChildGone(s, role, use.pid, use.process_identity, use.request_digest) && sessionsGone(s, role),
+      'Gemini role has an in-flight or unreconciled use', 4);
+    const bound = written('bound');
+    if (bound) releaseInterruptedBinding(s, role, launch.task, bound.binding, bound.session);
+    releaseInterruptedClaim(s, launch.task, role, launch.claim_version);
+    const grant = `G${use.grant_id}`;
+    finish(s, grantRow(s, grant), use.id, 'failed', true);
+    s.event('task', launch.task, 'gemini-build', { grant, use: `GU${use.id}`, profile_digest: use.request_digest,
+      model: launch.model, outcome: 'failed', interrupted: true });
+  }
+}
+
 export interface BuildUse { begin(): void; check(): void; end(outcome: 'succeeded' | 'failed'): void; begun(): boolean }
 /**
  * Lets one building job in on a standing grant (T7055). The launch then runs on the human's word, as one approved by its exact
@@ -446,12 +490,23 @@ export function admitBuild(s: Store, grant: string, profile: Readonly<WorkerProf
   let use: number | undefined;
   // The record decides: a start or an end whose transaction was taken back did not happen.
   const open = () => use !== undefined && !!s.get('SELECT 1 FROM standing_grant_uses WHERE id=? AND request_digest=? AND finished_at IS NULL', use, digest);
-  const { row, index } = s.snapshot(() => { checkStandingGrant(s, grant, action); return admit(s, grant, action); }), approved = (JSON.parse(row.scope) as Scope).actions[index] as BuildAction;
+  const { row, index } = s.snapshot(() => admit(s, grant, action)), approved = (JSON.parse(row.scope) as Scope).actions[index] as BuildAction;
   check(buildOrigin(s, profile) === approved.origin, `The repository's origin is no longer ${approved.origin}, which the grant names`, 4);
   s.relayApproval = { workspace: s.ws, human: row.human, relay: row.relay, entry: row.source_entry, words: '' };
+  // Commit recovery separately: giving a claim back invalidates a profile for that same task.
+  s.tx(() => { admit(s, grant, action); settleInterruptedBuilds(s, profile.role); });
+  s.snapshot(() => checkStandingGrant(s, grant, action));
   const onTask = (outcome: string) => s.event('task', profile.task, 'gemini-build', { grant, use: `GU${use}`, profile_digest: digest, model: profile.model, outcome });
   return {
-    begin: () => s.tx(() => { const n = reserveStandingUse(s, grant, action, digest); startStandingUse(s, grant, n, action); use = n; onTask('started'); }),
+    begin: () => s.tx(() => {
+      // Another launch could have run between admission and acquiring the role lock.
+      admit(s, grant, action);
+      settleInterruptedBuilds(s, profile.role);
+      const n = reserveStandingUse(s, grant, action, digest);
+      startStandingUse(s, grant, n, action);
+      use = n;
+      onTask('started');
+    }),
     check: () => { if (use !== undefined) checkRunningStandingUse(s, grant, use, action); },
     end: outcome => s.tx(() => { finishStandingUse(s, grant, use!, outcome); onTask(outcome); }),
     begun: open,

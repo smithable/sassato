@@ -11,12 +11,13 @@ import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority, checkGeminiWor
   requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
 import { admitBuild, recordStandingRefusal, type BuildUse } from './standing-grants.js';
 import { readGeminiFile } from './gemini-review-runtime.js';
+import { gatedCommand, recordSpawn } from './gemini-spawn.js';
 import { stageGeminiWorkerRuntime } from './gemini-worker-runtime.js';
 import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
 import { acquireLaunchLock } from './launch.js';
 import type { Store } from './storage.js';
 import { effortRank } from './task-levels.js';
-import { REVIEW_SEVERITIES, reviewTask } from './tasks.js';
+import { releaseInterruptedClaim, REVIEW_SEVERITIES, reviewTask } from './tasks.js';
 
 interface WorkerProcess {
   pid: number;
@@ -104,7 +105,11 @@ export async function launchGeminiWorker(store: Store, role: string, file: strin
     }, digest, standing);
   } catch (error) {
     // The worker has ended and its checkout is released, so only the launch can still give its own claim back.
-    try { geminiWorkerClaim(profile)?.release(); }
+    try {
+      const claim = geminiWorkerClaim(profile);
+      if (standing && claim) store.tx(() => releaseInterruptedClaim(store, profile.task, role, claim.version));
+      else claim?.release();
+    }
     // A use on a standing grant stays open then, so that nothing starts on it before somebody has looked.
     catch { check(false, 'Gemini worker failed and its claim could not be released; inspect the task before retrying', 4); }
     if (standing?.begun()) standing.end('failed');
@@ -221,7 +226,9 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       const binding = profile.purpose === 'reviewer'
         ? bindGeminiReviewerCheckout(store, input, profile.taskVersion)
         : bindCheckout(store, { ...input, provider: 'gemini' });
-      return { binding: String(binding.id), session };
+      const reserved = { binding: String(binding.id), session };
+      if (standing && launchDigest) store.event('gemini-worker', launchDigest, 'bound', reserved);
+      return reserved;
     });
   }
 
@@ -273,6 +280,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
           claim = claimGeminiWorkerTask(store, profile);
           store.event('gemini-worker', launchDigest, 'consumed', {
             role: profile.role, task: profile.task, task_version: profile.taskVersion, checkout: profile.checkout,
+            gated: true, model: profile.model,
             ...(claim ? { claim_version: claim.version } : {}),
           });
         }
@@ -281,7 +289,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       if (claim) keepGeminiWorkerClaim(profile, claim);
       // The use, the profile and the claim are on record before anything runs: a launcher killed from here on leaves them open.
       authority();
-      const child = execFile(program, args, {
+      const child = execFile('/usr/bin/python3', gatedCommand(0, [program, ...args]), {
         cwd: staged.cwd, env: staged.env, ...(launchDigest === undefined ? { timeout: 20_000 } : {}),
         maxBuffer: invocation.maxBuffer ?? 64 * 1024, killSignal: 'SIGKILL',
       }, (error, stdout, stderr) => resolve(error ? null : { stdout, stderr }));
@@ -297,11 +305,12 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
         child.kill('SIGKILL');
       }, { once: true });
       child.stdin?.on('error', interrupt);
-      child.stdin?.end(invocation.input);
-      const pid = child.pid;
-      const start = pid === undefined ? null : processIdentity(pid);
-      check(pid && start, 'Gemini worker preflight could not verify its launch process', 4);
-      const launched = { pid, start };
+      const launched = store.tx(() => {
+        authority();
+        return recordSpawn(store, profile.role, launchDigest ?? randomUUID(), child.pid);
+      });
+      child.stdin!.write('1');
+      child.stdin!.end(invocation.input);
       observeProvider = sandbox
         ? () => providerChild(launched, command, executable)
         : () => verifyProvider(launched, command, executable);
