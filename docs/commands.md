@@ -1570,6 +1570,12 @@ starting the worker, then stops the process when the task or profile loses
 authority. It records the reconciled completion report in task history with
 the profile digest after releasing the session and checkout binding.
 
+When the CLI ends without a completed run, the refusal says how: its exit code or
+signal, the seconds it ran, a reason from a fixed list and whether it ever reached
+the file relay, as in `exit 41 after 0.7 s, sign-in refused; the relay was never
+authenticated`. The same stands in the task's history (`gemini-worker-stopped`). The
+CLI's own output is not shown or kept, since it can hold the assignment or file text.
+
 Set `claimOpen` to `true` in a builder's profile when nobody holds its task yet,
 and `taskVersion` to the version of the open task. The task must be free to take
 by the ordinary task and placement rules, and be for this role or for no role. One
