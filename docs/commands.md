@@ -1183,10 +1183,16 @@ end date:
 - One job runs at a time. Each is written on its task (`gemini-build`: grant, use, profile, model, outcome) and on the grant. A
   failed job gives the task back, and the next try needs a new profile and no new word. A task that somebody edited meanwhile
   stays claimed until its lease ends, as after any launch.
-- **A killed launcher is settled by the human.** When the launcher itself is killed, or the machine restarts in the middle of a
-  job, the use stays open and nothing more starts on the grant. The role's launch lock, folder and task claim are recovered as after
-  any Gemini launch, and then the human runs `grant reconcile G1 GU1 failed` from their own terminal; the relay cannot. So start no
-  job that can reach into the hours when the machine restarts by itself.
+- **If the launcher dies**, the next authorized build for that role checks both the launcher and its child, even if the
+  worker never registered a session. A live or uncertain process holds the use. Once both are gone, the launch releases
+  that job's own binding, returns its claim and records failure on the task and grant. A renewal alone keeps the same
+  claim. An edited task keeps its lease. A later binding or claim stays untouched.
+- A replacement grant works even if the original grant expired or was revoked. After a reboot the launch lock clears
+  automatically. In the same boot a human still clears it with `launch-unlock ROLE` after the processes exit. If recovery
+  changed the version of the task being launched, make a fresh profile. Jobs started before this change still require
+  manual reconciliation from the human's terminal (`grant reconcile G1 GU1 failed`).
+- Gemini workers and reviews use `/usr/bin/python3` to wait for their process identity to be written before running the
+  approved command. If the launcher dies before that write, the waiting process exits without running the command.
 - A STOP of the human, the relay or the worker, revoking the grant or its end date ends a running job. `expiresAt` is required.
 
 A message with standing words ("you have standing approval for this") is no grant: it approves one action, like any other.

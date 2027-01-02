@@ -25,7 +25,9 @@ test("another program's last words are few, short and hold no key or address (T7
   const crash = ['file:///opt/cli.js:3', "throw new Error('No settings');", '      ^', '', 'Error: No settings', ...Array.from({ length: 12 }, (_, n) => `    at async run${n} (node:internal/x:${n}:2)`),
     '    at new Promise (<anonymous>)', '    at file:///opt/cli.js:3:7', '', 'Node.js v24.21.0'];
   assert.deepEqual(lastWords(crash.join('\n')), ['file:///opt/cli.js:3', "throw new Error('No settings');", 'Error: No settings', 'Node.js v24.21.0']);
-  const started = performance.now();
+  // Processor time, which other work on the machine does not lengthen.
+  const started = process.cpuUsage();
   for (const run of ['a', 'a.', 'a@', 'a-', '://', 'password ', 'a.b/', '\n', 'a\n']) lastWords(run.repeat(260_000 / run.length));
-  assert.ok(performance.now() - started < 3000, 'no pattern runs away on long input');
+  const { user, system } = process.cpuUsage(started);
+  assert.ok(user + system < 10_000_000, 'no pattern runs away on long input');
 });

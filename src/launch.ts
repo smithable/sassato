@@ -16,6 +16,7 @@ import { validateRoleOptions } from './role-options.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { assertWorkAllowed } from './control.js';
 import { workspaceSettings, roleAutocompact, roleRemoteControl, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
+import { geminiChildGone } from './gemini-spawn.js';
 import { launchGeminiReview } from './gemini-review.js';
 import { askedEnvironment } from './model-ran.js';
 import { checkClaudeOptions, effectiveClaude, type Effective } from './claude-model.js';
@@ -350,6 +351,7 @@ export function unlockLaunch(store:Store,roles:string[]):{unlocked:string[]} {
       check(typeof lock.pid==='number'&&Number.isSafeInteger(lock.pid)&&lock.pid>0&&typeof lock.identity==='string'&&lock.identity,
         `Unverifiable lock for ${role}; inspect ${path} manually`,4);
       check(positivelyGone(lock.pid,lock.identity),`Launcher for ${role} is still running or its exit is uncertain`,4);
+      check(geminiChildGone(store,role,lock.pid,lock.identity),`Gemini process for ${role} is still running or its exit is uncertain`,4);
       unlinkSync(path);unlocked.push(role);
       if(store.relay)store.event('launch-lock',role,'unlocked',{pid:lock.pid,identity:lock.identity});
     }
