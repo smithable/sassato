@@ -7,7 +7,7 @@ import { assignmentEstimate, MACHINE_DEMANDS, MAX_EXPECTED_ACTIVE_MINUTES, recor
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
-import { closingNote, closingNotes, evidenceOf, missingPaths, requireLines, verifyOf, type ClosingLines } from './verify-line.js';
+import { builds, closingNote, closingNotes, evidenceOf, handoverOf, missingPaths, requireLines, verifyOf, type ClosingLines } from './verify-line.js';
 import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
 import { type Store, type Row, type Param } from './storage.js';
@@ -768,6 +768,8 @@ function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOp
   if (advisory || !human(s)) requireLines(taskId(row), {
     evidence: !advisory && Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
     verify: Boolean(row.johan_feedback) && !verifyOf(closingNotes(s, taskId(row))),
+    handover: !advisory && Boolean(options.evidence) && Boolean(workspaceSettings(s).handover_lines) && builds(row)
+      && !handoverOf(closingNotes(s, taskId(row), s.requireActor())),
   });
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
