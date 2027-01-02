@@ -4,7 +4,7 @@
 import { categoryLevel, ruled } from './category-levels.js';
 import { contextLine } from './context-brief.js';
 import { check } from './errors.js';
-import { once } from './look.js';
+import { inLook, once } from './look.js';
 import type { Row, Store } from './storage.js';
 import { mustOf } from './task-levels.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
@@ -34,7 +34,9 @@ const begun = (s: Store, row: Row): boolean => !!row.owner && (['doing', 'review
   AND action IN ('claimed','gemini-worker-claimed','gemini-review-claimed','released') ORDER BY id DESC LIMIT 1`, s.ws, `T${row.id}`)?.action.endsWith('claimed') === true);
 
 /** Whether the task waits for its level. Never without the setting. */
-export const waitsForLevel = (s: Store, row: Row): boolean => required(s) && ruled(row) && !mustOf(row) && !categoryLevel(s, row) && !apart(s, row) && !begun(s, row) && !carriesQuestion(s, row);
+export const waitsForLevel = (s: Store, row: Row): boolean => !mustOf(row) && ruled(row) && required(s) && !categoryLevel(s, row) && !apart(s, row) && !begun(s, row) && !carriesQuestion(s, row);
+/** The rows without those that wait; what is the same for all of them is read once. */
+export const withoutWaiting = (s: Store, rows: Row[]): Row[] => required(s) ? inLook(s, () => rows.filter((row) => !waitsForLevel(s, row))) : rows;
 /** For a take or a start: refuses the task that waits, and says who ends the wait. */
 export function assertHasLevel(s: Store, row: Row): void {
   check(!waitsForLevel(s, row), `T${row.id} waits for its level: ${setters(s).join(', ') || workspaceSettings(s).orchestrator || 'the orchestrator'} or a human gives it one (sassato reassign T${row.id} --must TIER/EFFORT --reason TEXT --expect ${row.version}), and until then nobody is given it`, 4);
@@ -44,11 +46,11 @@ export function assertStillWaits(s: Store, before: Row, after: Row): void {
   check(after.human_only || ruled(after) || maySet(s) || !waitsForLevel(s, before), `T${before.id} waits for its level: only ${setters(s).join(', ')} or a human makes it a review or a feedback note`, 3);
 }
 
-const openRows = (s: Store): Row[] => once(s, ['open-without-level'], () => s.all(`SELECT id,version,kind,title,category,work_type,human_only,needs,must_effort,owner,for_role,status,priority,created_at,
+const openRows = (s: Store): Row[] => inLook(s, () => once(s, ['open-without-level'], () => s.all(`SELECT id,version,kind,title,category,work_type,human_only,needs,must_effort,owner,for_role,status,priority,created_at,
     (t.not_before IS NULL OR t.not_before<=?) AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done') AS free
-  FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.human_only=0 ORDER BY t.priority DESC,t.id`, new Date().toISOString(), s.ws).filter((row) => waitsForLevel(s, row)));
+  FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.human_only=0 ORDER BY t.priority DESC,t.id`, new Date().toISOString(), s.ws).filter((row) => waitsForLevel(s, row))));
 /** For a list of tasks `t`: the condition that leaves out those that wait for a level. */
 export function levelSql(s: Store): string {
   const waiting = required(s) ? openRows(s) : [];

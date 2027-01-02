@@ -10,7 +10,7 @@ import { classesFor, roleClasses, roleRuns, newWorkerKinds, placementCheck, type
 import { isFableScope, isModelTier, isUiSpecialistWork, MODEL_TIERS } from './model-needs.js';
 import { mustOf } from './task-levels.js';
 import { withLevel } from './category-levels.js';
-import { toPlace, waitsForLevel } from './level-gate.js';
+import { toPlace, withoutWaiting } from './level-gate.js';
 import { settingRefusal, wouldDecide } from './workers.js';
 import { delayText, type TaskDelay } from './task-readiness.js';
 import { now } from './errors.js';
@@ -170,7 +170,7 @@ export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: bo
   const at = now(), ready: Row[] = [], deferred: Row[] = [];
   for (const row of rows) (row.not_before && row.not_before > at ? deferred : ready).push(withLevel(s, row));
   // T7350: what waits for its level is given out nowhere, and is the orchestrator's to place.
-  return { rows: ready.filter((row) => !waitsForLevel(s, row)), barred, deferred };
+  return { rows: withoutWaiting(s, ready), barred, deferred };
 }
 
 function placedFor(s: Store, row: Row, role: string | undefined, starting = false): Finding[] | undefined {
