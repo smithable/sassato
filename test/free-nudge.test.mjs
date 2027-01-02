@@ -62,6 +62,17 @@ test('a role free for 12 minutes with a task in hand is asked why, again after 1
   assert.equal(f.events('free').length, 2);
 });
 
+test('a task the role does not own is ready for it, never in hand, to the role and to the one told (T5980)', async (t) => {
+  const f = fixture(t), task = f.as('lead', () => addTask(f.s, { title: 'Named for b', forRole: 'b' }));
+  f.s.run("UPDATE receipts SET state='done' WHERE recipient='b'");
+  f.as('b', () => markBusy(f.s, 'free'));
+  const first = await f.wait('b');
+  assert.match(first.nudge.text, new RegExp(`marked free for \\d+ minutes, and ${task.id} is ready for you \\(nudge 1 of 2`));
+  assert.equal((await f.wait('b')).nudge.count, 2);
+  assert.equal((await f.wait('b', 1500)).reason, 'timeout');
+  assert.match(f.as('lead', () => inbox(f.s, { peek: true })).at(-1).body, new RegExp(`with ${task.id} ready for it and answered neither`));
+});
+
 test('an idle reason holds the free nudge until something changes for the role, as its own message says (T2903)', async (t) => {
   const f = fixture(t);
   f.holds(); f.as('b', () => markBusy(f.s, 'free'));
