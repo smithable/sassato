@@ -191,7 +191,7 @@ test('the hour starts when a task begins to wait, however old it and the setting
   const at = (hour) => { t.mock.timers.setTime(start + hour * HOUR); hours = hour; }, look = (after) => { f.as('opus-3', () => tellStalls(f.s, start + (hours + after) * HOUR)); };
   const begins = (id, what, change) => { change(); assert.ok(placed(f).includes(id), what); look(0.7); assert.equal(told(id), 0, `${what}: not within the hour`); look(1.4); assert.equal(told(id), 1, what); };
   levels({ levels: { docs: 'tier-2/medium', design: 'tier-2/medium' }, except: ['lead'] });
-  const kept = plain(f, 'Kept by its category', { priority: 80, category: 'docs' }), moved = plain(f, 'Moved', { priority: 80, category: 'design' }), his = plain(f, 'The orchestrator\'s own', { priority: 80, forRole: 'lead' }, 'lead');
+  const kept = plain(f, 'Kept by its category', { priority: 80, category: 'docs' }), moved = plain(f, 'Moved', { priority: 80, category: 'design' }, 'lead'), his = plain(f, 'The orchestrator\'s own', { priority: 80, forRole: 'lead' }, 'lead');
   at(10); look(0); assert.deepEqual(placed(f), []);
   begins(kept, 'its category loses its level', () => levels({ levels: { design: 'tier-2/medium' }, except: ['lead'] }));
   at(20); begins(moved, 'moved to a category without one, whose old category then loses its own', () => { change(f, moved, { category: 'scripts' }, 'lead'); levels(null); });
