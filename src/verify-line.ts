@@ -38,9 +38,9 @@ export function verifyOf(notes: string[]): string | null {
 }
 
 /** The notes and submissions of a task's current closing (T3758), newest first: nothing from before its last reopen counts. */
-export function closingNotes(s: Store, task: string, actor?: string): string[] {
-  const cut = (s.all("SELECT MAX(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='reopened'", s.ws, task) as Row[])[0]?.id ?? 0;
-  return (s.all("SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted') AND id>? AND json_extract(detail,'$.aside') IS NULL AND (? IS NULL OR actor=?) ORDER BY id DESC", s.ws, task, cut, actor ?? null, actor ?? null) as Row[]).map((e) => String(JSON.parse(e.detail).note ?? ''));
+export function closingNotes(s: Store, task: string, actor?: string, from: 'events' | 'events_all' = 'events'): string[] {
+  const cut = (s.all(`SELECT MAX(id) AS id FROM ${from} WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='reopened'`, s.ws, task) as Row[])[0]?.id ?? 0;
+  return (s.all(`SELECT detail FROM ${from} WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted') AND id>? AND json_extract(detail,'$.aside') IS NULL AND (? IS NULL OR actor=?) ORDER BY id DESC`, s.ws, task, cut, actor ?? null, actor ?? null) as Row[]).map((e) => String(JSON.parse(e.detail).note ?? ''));
 }
 
 /**
@@ -62,8 +62,26 @@ export function evidenceOf(notes: string[]): string | null {
   return null;
 }
 
+/** T7350: what the next one on the same subject should know, in one line of the closing note, or that there is nothing. */
+export const HANDOVER_FORM = "Hand-over: <what the next one on this subject should know, in five short sentences at most>   (or: Hand-over: none)\n  e.g. Hand-over: the limit is counted in two places, here and in the import. The import's test needs a full build first.";
+const HANDOVER = /^[ \t*-]*Hand-?over:[ \t*]*(.*)$/i, NOTHING = /^none[ \t]*[.!]?$/i;
+/** The last Hand-over line of these notes (newest first), without its label: 'none', or a text of ten characters or more; null when there is none. */
+export function handoverOf(notes: string[]): string | null {
+  for (const note of notes) {
+    const lines = note.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const said = HANDOVER.exec(lines[i])?.[1].trim();
+      if (said && NOTHING.test(said)) return 'none';
+      if (said && said.length >= 10) return said;
+    }
+  }
+  return null;
+}
+/** The categories whose work builds something: with the setting handover_lines on, an agent's done on one of them asks for the line. */
+export const HANDOVER_CATEGORIES = ['engine', 'studio', 'service', 'scripts', 'sassato'];
+
 /** What `done` writes in the closing note itself (T3758). Any part may be left out: a line an earlier note holds still counts. */
-export interface ClosingLines { result?: string; evidence?: string; noEvidence?: string; verify?: string }
+export interface ClosingLines { result?: string; evidence?: string; noEvidence?: string; verify?: string; handover?: string }
 /** The closing note of these lines, each checked as the line it becomes; null when none was given. */
 export function closingNote(lines: ClosingLines): string | null {
   check(lines.evidence === undefined || lines.noEvidence === undefined, 'Give --evidence or --no-evidence, not both');
@@ -79,19 +97,21 @@ export function closingNote(lines: ClosingLines): string | null {
   line('--evidence', 'Evidence', lines.evidence, (l) => evidenceOf([l]), EVIDENCE_FORM);
   line('--no-evidence', 'No evidence', lines.noEvidence, (l) => evidenceOf([l]), EVIDENCE_FORM);
   line('--verify', 'Verify', lines.verify, (l) => verifyOf([l]), VERIFY_FORM);
+  line('--handover-note', 'Hand-over', lines.handover, (l) => handoverOf([l]), HANDOVER_FORM);
   return out.length ? out.join('\n') : null;
 }
 
 /** Refuses a close whose lines are missing: names each, why this task needs it, and the command that adds it and closes. */
-export function requireLines(task: string, missing: { evidence: boolean; verify: boolean }): void {
-  const names = [missing.evidence && 'Evidence', missing.verify && 'Verify'].filter(Boolean);
+export function requireLines(task: string, missing: { evidence: boolean; verify: boolean; handover?: boolean }): void {
+  const names = [missing.evidence && 'Evidence', missing.verify && 'Verify', missing.handover && 'Hand-over'].filter(Boolean);
   if (!names.length) return;
-  const command = `sassato done ${task}${missing.evidence ? ' --result "what came of it" --evidence "what shows it"' : ''}${missing.verify ? ' --verify "PAGE, release | COMMAND"' : ''}`;
+  const command = `sassato done ${task}${missing.evidence ? ' --result "what came of it" --evidence "what shows it"' : ''}${missing.verify ? ' --verify "PAGE, release | COMMAND"' : ''}${missing.handover ? ' --handover-note "what the next one should know, or none"' : ''}`;
   throw new AppError([
     `${task} is not closed: the ${names.join(' line and the ')} line ${names.length > 1 ? 'are' : 'is'} missing. Add what is missing and repeat; the task is still yours and needs no hand-over. In one step:`,
     `  ${command}`,
     ...(missing.evidence ? [`Evidence, because a session closes the task: a note or submission by you on it needs a line, with at least ten characters after the label (in --ref, or in another role's note, it does not count):\n${EVIDENCE_FORM}`] : []),
     ...(missing.verify ? [`Verify, because this task is marked Johan feedback: a note or submission on it needs a line (in --ref it does not count):\n${VERIFY_FORM}`] : []),
+    ...(missing.handover ? [`Hand-over, because this task built something and the next one on the same subject starts without your context: a note or submission by you on it needs a line:\n${HANDOVER_FORM}`] : []),
   ].join('\n'), 4, `missing line: ${names.join(', ')}`);
 }
 
