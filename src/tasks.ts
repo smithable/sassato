@@ -7,7 +7,7 @@ import { assignmentEstimate, MACHINE_DEMANDS, MAX_EXPECTED_ACTIVE_MINUTES, recor
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
-import { closingNote, closingNotes, evidenceOf, missingPaths, requireLines, verifyOf, type ClosingLines } from './verify-line.js';
+import { builds, closingNote, closingNotes, evidenceOf, handoverOf, missingPaths, requireLines, verifyOf, type ClosingLines } from './verify-line.js';
 import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
 import { type Store, type Row, type Param } from './storage.js';
@@ -19,7 +19,7 @@ import { once } from './look.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { marksPatch, pendingReassign, settleReassign } from './reassign.js';
-import { mustOf, taskLevels } from './task-levels.js';
+import { levelText, mustOf, taskLevels } from './task-levels.js';
 import { assertKeepsLevel, withLevel } from './category-levels.js';
 import { categoryBySigns } from './category-signs.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
@@ -27,7 +27,7 @@ import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
 import { isModelTier, isUiSpecialistWork, TASK_NEEDS, type ModelTier } from './model-needs.js';
 import { enforcePlacement, isCritical, placementCheck, reportLine, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
-import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
+import { currentReservation, holdOf, isKind, kindCannot, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
@@ -214,6 +214,8 @@ export function placedKind(s: Store, task: Row, kind: string, act: Act, reason?:
   }
   const subject = tier ? tierKindSubject(s, kind, task, tier, act === 'read') : kindSubject(kind);
   const result = enforcePlacement(s, { act, role: kind, task, subject, ...extra }, reason);
+  // T4783: written all the same, as for a named role, but the one who writes it hears that nothing will take it.
+  if (act === 'route' && kindCannot(s, kind, task)) reportLine(`T${task.id} is for '${kind}', and no worker of that kind does it: it asks for ${mustOf(task) ? levelText(mustOf(task)) : task.needs ?? 'opus, as --needs is not set'}. It waits until its --needs or --must, or the kind, is changed`);
   return result ? { placement: result } : {};
 }
 /** T4155 D5: the slots of a kind named by role, each asked what context it brings; --context needs one of them. */
@@ -766,6 +768,8 @@ function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOp
   if (advisory || !human(s)) requireLines(taskId(row), {
     evidence: !advisory && Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
     verify: Boolean(row.johan_feedback) && !verifyOf(closingNotes(s, taskId(row))),
+    handover: !advisory && Boolean(options.evidence) && Boolean(workspaceSettings(s).handover_lines) && builds(row)
+      && !handoverOf(closingNotes(s, taskId(row), s.requireActor())),
   });
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);

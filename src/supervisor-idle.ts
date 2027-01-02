@@ -10,6 +10,8 @@ import { openStart } from './supervisor-start.js';
 import { readHeld } from './supervisor-reads.js';
 import { WAITING_TASK_SQL } from './task-readiness.js';
 import { now } from './errors.js';
+import { activeStop } from './control.js';
+import { firstIdFrom } from './log-search.js';
 
 /** After a request the worker withdrew, a new one waits this long (T4227). */
 export const IDLE_RETRY_MS = 3_600_000;
@@ -68,13 +70,45 @@ export function endAtReady(s: Store, w: Row): void {
   if (endsAtReady(s, w)) s.event('supervisor-idle', w.role, 'requested', { worker_id: w.id, generation: w.generation, message: null, at_ready: true });
 }
 
+/** The mail that keeps the generation: sent to it, read or not, and not acknowledged. T6609: a generation that wrote ready
+ * can acknowledge nothing more, and mail sent after that is the next generation's. */
+const keptBy = (s: Store, w: Row): string[] => s.all(`SELECT r.message_id id FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e
+    WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) ORDER BY r.message_id`, s.ws, w.role, readyEvent(s, w)).map((r) => `M${r.id}`);
+const NAMED = 20;
+const some = (ids: string[]): string => `${ids.slice(0, NAMED).join(' ')}${ids.length > NAMED ? ` and ${ids.length - NAMED} more` : ''}`;
+
+/** What keeps a generation that has no task and no read left, or undefined: it is busy, or nothing keeps it (T4844). */
+export const keptIdle = (s: Store, w: Row): string | undefined => tasksLeft(s, w) ? undefined : workBlocker(s, w);
+
+/** How long a generation with no work may leave its mail before it is told. */
+export const MAIL_KEEPS_MS = 10 * 60_000;
+/**
+ * T4844: a generation that could be asked to finish, but for mail it has not acknowledged, is told once which mail that is.
+ * Without it the worker waits for work, the supervisor waits for the worker, and its place is taken all the while. Not while
+ * it still writes, nor within ten minutes of the newest of that mail.
+ */
+export function tellKept(s: Store, at: number): { role: string; mail: string[] }[] {
+  const told: { role: string; mail: string[] }[] = [];
+  for (const w of s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running' ORDER BY role", s.ws)) {
+    if (notListed(s, w.role) || tasksLeft(s, w) || activeStop(s, [w.role])) continue;
+    const mail = keptBy(s, w), since = new Date(at - MAIL_KEEPS_MS).toISOString();
+    if (!mail.length || s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws, w.role)
+      || s.get('SELECT 1 FROM messages WHERE workspace_id=? AND id=? AND created_at>?', s.ws, Number(mail.at(-1)!.slice(1)), since)
+      || s.get('SELECT 1 FROM events WHERE workspace_id=? AND id>=? AND actor=? AND created_at>? LIMIT 1', s.ws, firstIdFrom(s, since), w.role, since)
+      || s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id=? AND action='mail-told' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? LIMIT 1`, s.ws, w.role, w.id, w.generation)) continue;
+    const sent = send(s, [w.role], `You hold no task, and mail you have not acknowledged keeps you from ending and your place from other work: ${some(mail)}. Handle what is left of it, then acknowledge it and this mail: sassato ack M1 M2 (sassato inbox lists it). This is said once.`, { urgent: true });
+    s.event('supervisor-idle', w.role, 'mail-told', { worker_id: w.id, generation: w.generation, message: sent.id, mail: mail.length });
+    told.push({ role: String(w.role), mail });
+  }
+  return told;
+}
+
 /** The same guards without the human's list: what the generation still has to do. */
 export function workBlocker(s: Store, w: Row, ready?: boolean): string | undefined {
   const left = tasksLeft(s, w, ready);
   if (left) return left;
-  // T6609: a generation that wrote ready can acknowledge nothing more. Mail sent after that is the next generation's.
-  if (s.get(`SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e
-    WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1`, s.ws,w.role,readyEvent(s,w))) return 'has mail not done';
+  const mail = keptBy(s, w);
+  if (mail.length) return `has mail not done: ${some(mail)}`;
   if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role)) return 'has a job waiting or running';
   if (placed(s, w.role) && openStart(s, w.role)) return 'has a start asked for';
   const next = ready ? undefined : awaitedBy(s, w.role, Date.now());

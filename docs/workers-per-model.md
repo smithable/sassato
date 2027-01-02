@@ -27,7 +27,8 @@ One workspace setting, `workers`: an ordered list of entries `MODEL[+ADVISOR]=N`
     claude-opus-5-6=4, claude-sonnet-5-6+claude-opus-5-6=2, claude-opus-5-5=0
 
 - `sassato workers` shows each entry with its number, the sessions running on it, and the ready tasks
-  that wait with the reason.
+  that wait with the reason. A worker that has no task and is kept all the same is named with what keeps
+  it. When that is only mail it has not acknowledged, for ten minutes, the supervisor tells it once (T4844).
 - `sassato workers set MODEL[+ADVISOR] N` changes one number. It is allowed for a human and for the
   roles in `workers_setters`, a list only a human sets. A number changes nothing that is running.
 - A model that is not listed has the number 0.

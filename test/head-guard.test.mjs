@@ -11,7 +11,7 @@ import { headClaims } from '../dist/head-guard.js';
 
 const cli = resolve('bin/sassato.js');
 const OLD = 'e63ccc5837e7eaa5e2f7978fb89b3ee86b84642c', NEWER = '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-const repositories = { app: 'example/app' };
+const repositories = { app: 'example/app', cloud: 'example/cloud' };
 
 // gh answers `pr view N -R repo --json state,headRefOid` from a table of pull request number to [state, head]; no entry exits 1.
 function fixture(t, heads) {
@@ -63,4 +63,21 @@ test('not held: the right head, an old and the new commit on one line, a second 
   assert.equal(to('builder', `app#772 head ${NEWER.slice(0, 8)}`), 0);
   assert.equal(to('worker', `app#772 head ${NEWER.slice(0, 8)}`, 'alice'), 0);
   assert.equal(f.sent(), 8);
+});
+
+test('the commit of one pull request on the line of another, in another repository, is the first one\'s when GitHub says so (T4835)', t => {
+  const f = fixture(t, { 772: ['OPEN', OLD], 773: ['OPEN', OLD], 43: ['OPEN', NEWER] }), sha = OLD.slice(0, 8);
+  const status = text => f.run(['send', 'worker', text]).status;
+  assert.equal(status(`Approved example/app#772 ${OLD}.\nMerge example/cloud#43 first, then the commit ${sha}.`), 0);
+  assert.equal(status(`app#772 (head ${sha}) is read.\nNow example/cloud#43, which waits on ${OLD}, can be fixed`), 0);
+  // Held still: written beside the second as well; of the same repository; beside no other; or not the other's head.
+  assert.equal(status(`app#772 at ${sha}\nexample/cloud#43 at ${sha}`), 4);
+  assert.equal(status(`app#772 at ${sha}\nFor cloud#43 the head is ${sha}, I said cloud#43 head ${sha}`), 4);
+  assert.equal(status(`example/cloud#43 first, then the commit ${sha}`), 4);
+  const g = fixture(t, { 772: ['OPEN', OLD], 773: ['OPEN', NEWER] });
+  assert.equal(g.run(['send', 'worker', `app#772 at ${sha}\napp#773 comes after commit ${sha}`]).status, 4);
+  const h = fixture(t, { 772: ['OPEN', '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'], 43: ['OPEN', NEWER] });
+  const out = h.run(['send', 'worker', `app#772 at ${sha}\ncloud#43 comes after commit ${sha}`]);
+  assert.equal(out.status, 4);
+  assert.match(out.stderr, /example\/app#772: the mail names .*\n\s+example\/cloud#43: the mail names/);
 });

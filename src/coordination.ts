@@ -10,6 +10,7 @@ import { messageIsNow } from './wait-digest.js';
 import { contextDelta,contextLine,paceRow,remainingContextEvents } from './context-brief.js';
 import { ruleBrief } from './rules.js';
 import { roleNotesPointer } from './role-notes.js';
+import { handoversText } from './handover-lines.js';
 import { accessSync, constants, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Store, type Row } from './storage.js';
@@ -483,6 +484,7 @@ export interface ContextData {
   counts: Record<string,number>; sections: Record<string,Row[]>; brief?:boolean; delta?:boolean; line_length?:number; rules?:Row; closes?: string;
   remaining_events?:number;
   standing_notes?: ReturnType<typeof roleNotesPointer>;
+  handovers?: string;
 }
 /** A consistent, bounded read snapshot. The cursor stops before omitted fact/answer events; repeat delivery is possible, lost delivery is not. It is never an acknowledgement. */
 export function context(s: Store, options: { since?: number; limit?: number; brief?:boolean; lineLength?:number } = {}): ContextData {
@@ -585,7 +587,11 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     }
     if (paging || data.cursor<cursor) data.remaining_events=remainingContextEvents(s,data.cursor,cursor);
     // The rules are never cut short: a set read in part is no answer (T1276).
-    if (options.brief) data.rules = ruleBrief(s,actor);
+    if (options.brief) {
+      data.rules = ruleBrief(s,actor);
+      const left = handoversText(s,actor);
+      if (left) data.handovers = left;
+    }
     return data;
   });
 }
@@ -640,7 +646,7 @@ export function renderContext(data: ContextData): string {
     if (end) lines.push(end);
   }
   lines.push(data.brief?'Full records: sas show ID. Context does not mark mail read; ack finishes mail.':'Context does not mark mail read. Keep this cursor for --since; use inbox to read, ack to finish.');
-  if(data.brief)return [...lines.map(line=>contextLine(line,data.line_length??200)),...(data.rules?renderRules(data):[])].join('\n');
+  if(data.brief)return [...lines.map(line=>contextLine(line,data.line_length??200)),...(data.handovers?[data.handovers]:[]),...(data.rules?renderRules(data):[])].join('\n');
   let result = lines.slice(0,39).join('\n');
   if (lines.length > 39 || result.length > 5_900) result = `${result.slice(0,5_850)}\n[Truncated; use detailed commands.]`;
   return result;
