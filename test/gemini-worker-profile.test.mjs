@@ -1005,11 +1005,11 @@ for (const [purpose, verdict, review, invalid] of [
   });
 }
 
-function openLaunch(f, forRole, worker, first, upstream) {
+function openLaunch(f, forRole, worker, first, upstream, changes = {}) {
   const { id: task, version: taskVersion } = addTask(f.s, { title: 'Synthetic open build', forRole });
   const { vertex, preload, script } = syntheticVertex(f, worker, upstream);
   const profile = { claimOpen: true, taskVersion, runtimeMode: 'plain', vertex, assignment: assignmentFixture(f.dir),
-    toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) }, expiresAt: Date.now() + 60_000 };
+    toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) }, expiresAt: Date.now() + 60_000, ...changes };
   const events = action => f.s.all('SELECT actor,detail FROM events WHERE action=? ORDER BY id', action)
     .map(event => ({ actor: event.actor, ...JSON.parse(event.detail) }));
   return { task, taskVersion, profile, events, start: () => f.launch(task, profile, [], preload, first) };
@@ -1180,6 +1180,30 @@ test('one standing grant starts several ordinary building jobs, each written on 
   f.s.run("UPDATE checkout_bindings SET role='author' WHERE task_id=?", Number(first.slice(1)));
   assert.match(f.start(third).stderr, /bound to a different assignment/);
 });
+
+const privateWords = 'words of the assignment';
+for (const [name, runtimeMode, worker, exit, signal, reason, relay] of [
+  ['the CLI gives its own exit code', 'plain', 'process.exit(41);', 41, null, 'sign-in refused', false],
+  ['the CLI gives its own exit code in the sandbox', 'sandbox', 'process.exit(52);', 52, null, 'settings refused', false],
+  ['the relay worked and the CLI failed', 'plain', completingWorker('builder') + 'process.exit(1);', 1, null, 'no known reason', true],
+  ['the CLI ended well and never used the relay', 'plain', '', 0, null, 'it ended as if all went well', false],
+  ['the CLI was killed', 'plain', "process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000);", null, 'SIGTERM', 'no known reason', false],
+]) {
+  test(`a failed launch is kept in the task's history in words of our own: ${name} (T7114)`, { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces) }, t => {
+    const f = fixture(t);
+    const { task, events, start } = openLaunch(f, 'gemini-worker', `console.error(${JSON.stringify(privateWords)});\n${worker}`, [], undefined, { runtimeMode });
+    const output = start();
+    assert.equal(output.status, 4, output.stderr);
+    assert.match(JSON.parse(output.stderr).error, new RegExp(`\\nThe CLI ran for \\d+\\.\\d s: ${reason}\\.\\n`));
+    const [{ actor, role, profile_digest: digest, ms, ...record }, ...more] = events('gemini-worker-stopped');
+    assert.deepEqual([actor, role, more.length], ['human', 'gemini-worker', 0]);
+    assert.match(digest, /^[a-f0-9]{64}$/);
+    assert.ok(Number.isInteger(ms) && ms >= 0);
+    assert.deepEqual(record, { exit, signal, reason, relay });
+    assert.equal(f.s.get('SELECT count(*) AS n FROM events WHERE detail LIKE ?', `%${privateWords}%`).n, 0);
+    assert.equal(f.s.task(task).status, 'open');
+  });
+}
 
 test('a failed building job gives its task back and the next try needs no new word (T7055)', linux, t => {
   const f = standingBuild(t, 'process.exit(1);'), task = f.job();
