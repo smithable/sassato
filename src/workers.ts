@@ -15,7 +15,7 @@ import { classesFor, doesTask, familyOf, isPreferredBy, placementCheck, waitingT
 import { levelText, mustOf, taskLevels } from './task-levels.js';
 import { levelSaid, withLevel } from './category-levels.js';
 import { readyRows } from './pick.js';
-import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
+import { idleBlocker, keptIdle, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
 import { areasClosedLast, releasedAt, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
 import { liveWorker, noRoomNow, PLACEMENT, placementRoles, startsAsked, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
@@ -392,6 +392,8 @@ export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
       sum, maximum_workers: maximum, workers_setters,
       acts: workers_names.length > 0, workers_names,
       ...(entries.length ? { limits: workers_limits.map((l) => ({ model: label(l), least: l.min, most: l.max })), proposal: currentProposal(s, io.now) } : {}),
+      // T4844: a worker with no task that is not ended holds its place, so it is named with what keeps it.
+      kept: places.flatMap((p) => { const w = p.state === 'running' ? liveWorker(s, p.role) : undefined, reason = w && keptIdle(s, w); return reason ? [{ role: p.role, reason }] : []; }),
       ...(would ? { decisions: lines, omitted: would.length - lines.length } : { decisions: [], none: !entries.length ? 'no number is set' : 'a STOP or an install hold stands: nothing starts or ends' }),
     };
   }));
@@ -407,6 +409,7 @@ export function renderWorkers(r: Row): string {
     ...(r.not_listed.length ? ['Not listed, so the number is 0:', ...r.not_listed.map(line)] : []),
     ...(r.maximum_workers !== null ? [`The numbers add up to ${r.sum}; the policy allows ${r.maximum_workers} workers.`] : []),
     ...(r.proposal ? renderProposal(r.proposal) : []),
+    ...(r.kept.length ? ['With no task, and kept:', ...r.kept.map((k: Row) => `  ${k.role} ${k.reason}`)] : []),
     ...(r.none && r.workers.length ? [`No decision to show: ${r.none}.`] : []),
     ...(r.decisions.length ? ['What the setting would decide, and what is decided today:', ...r.decisions.map((d: Row) => `  ${d.finished ? `${d.finished} finished` : d.read ? `${d.read} to read` : d.ready}: ${d.setting} (${d.reason}). Today: ${d.today}`)] : []),
     ...(r.omitted ? [`  and ${r.omitted} more (--limit)`] : []),

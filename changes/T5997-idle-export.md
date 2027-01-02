@@ -1,0 +1,4 @@
+- **Fixed:** `sassato workers` names each worker that has no task and is kept all the same, with the reason, and a worker that only mail it has not acknowledged keeps from ending is told so once, with the mail's numbers (T4844).
+- **Changed:** A task written for a kind (`--for 'sonnet-opus-*'`) whose workers do no such work says so at once; `--needs` left out reads opus (T4783).
+- **Fixed:** `remote export` takes a task again once its earlier export is over, as a new issue; before, a task taken back from a PC could never go out again (T5106).
+- **Fixed:** A mail on two pull requests of two repositories is no longer held because the line of the second names the head of the first (T4835).

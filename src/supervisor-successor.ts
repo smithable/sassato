@@ -7,7 +7,7 @@ import { verifySupervisedOptions } from './launch.js';
 import { sweepClaims } from './kind-mail.js';
 import { endedIn, silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
-import { idleAlreadyAsked, idleBlocker, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown } from './supervisor-idle.js';
+import { idleAlreadyAsked, idleBlocker, idleRequest, idleWorkFinished, readyEvent, requestIdleShutdown, tellKept } from './supervisor-idle.js';
 import { retireHeld, hasPendingRetirementHandoff, jobTarget } from './supervisor-retire.js';
 import { placementRound } from './supervisor-placement.js';
 import { assertStays, reassignRound } from './reassign.js';
@@ -986,6 +986,9 @@ async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
   // T4727: then the names under the workers setting, by that setting.
   try { workersRound(s, { log: io.log, room: io.room, now, blocked: (role) => blockedRole(s, role) || pendingRecovery.has(role) }); }
   catch (error) { io.log({ event: 'workers', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
+  // T4844: and a worker that only its mail keeps is told so.
+  try { for (const told of s.tx(() => tellKept(s, now))) io.log({ event: 'actuation', step: 'mail-told', ...told }); }
+  catch (error) { io.log({ event: 'actuation', step: 'mail-told', error: String((error as Error).message ?? error).slice(0, 500) }); }
   // T6227: before a role is looked at, so that a session asked to finish or replaced below is not one just told to go on.
   await effortRound(s, now, { log: io.log, clear: (role, w) => {
     startClear(s, role, now, io);

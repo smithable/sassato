@@ -19,7 +19,7 @@ import { once } from './look.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { marksPatch, pendingReassign, settleReassign } from './reassign.js';
-import { mustOf, taskLevels } from './task-levels.js';
+import { levelText, mustOf, taskLevels } from './task-levels.js';
 import { assertKeepsLevel, withLevel } from './category-levels.js';
 import { categoryBySigns } from './category-signs.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
@@ -27,7 +27,7 @@ import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
 import { isModelTier, isUiSpecialistWork, TASK_NEEDS, type ModelTier } from './model-needs.js';
 import { enforcePlacement, isCritical, placementCheck, reportLine, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
-import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
+import { currentReservation, holdOf, isKind, kindCannot, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
@@ -214,6 +214,8 @@ export function placedKind(s: Store, task: Row, kind: string, act: Act, reason?:
   }
   const subject = tier ? tierKindSubject(s, kind, task, tier, act === 'read') : kindSubject(kind);
   const result = enforcePlacement(s, { act, role: kind, task, subject, ...extra }, reason);
+  // T4783: written all the same, as for a named role, but the one who writes it hears that nothing will take it.
+  if (act === 'route' && kindCannot(s, kind, task)) reportLine(`T${task.id} is for '${kind}', and no worker of that kind does it: it asks for ${mustOf(task) ? levelText(mustOf(task)) : task.needs ?? 'opus, as --needs is not set'}. It waits until its --needs or --must, or the kind, is changed`);
   return result ? { placement: result } : {};
 }
 /** T4155 D5: the slots of a kind named by role, each asked what context it brings; --context needs one of them. */

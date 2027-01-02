@@ -2,7 +2,8 @@
 import { check } from './errors.js';
 import { firstIdFrom, searchLog } from './log-search.js';
 import { classesFor, doesTask, familyOf, reportLine, startSubject } from './placement.js';
-import { isTopReader, type ModelTier } from './model-needs.js';
+import { isTopReader, providerOfFamily, type ModelTier } from './model-needs.js';
+import { effortForTask } from './task-effort.js';
 import { once } from './look.js';
 import { mustOf } from './task-levels.js';
 import type { Row, Store } from './storage.js';
@@ -175,6 +176,13 @@ export function tierKindSubject(s: Store, kind: string, task: Row, tier: ModelTi
       return subject;
   }
   return { ...kindSubject(kind), provider: null };
+}
+/** T4783: no slot of the kind, and no entry of the workers setting that one of its slots could run on, does what the task asks. */
+export function kindCannot(s: Store, kind: string, task: Row): boolean {
+  const { family, advisor_family } = kindSubject(kind), provider = providerOfFamily(family) ?? null;
+  const entries = (workspaceSettings(s).workers ?? []).filter(e => familyOf(e.model) === family && (!advisor_family || familyOf(e.advisor) === advisor_family));
+  return !slotsOf(s, kind).slots.some(role => { const r = startSubject(s, role, task); return doesTask(task, { provider: r.provider ?? null, model: r.model ?? null, advisor: r.advisor_family, effort: r.effort ?? null }); })
+    && !entries.some(e => doesTask(task, { provider, model: e.model, advisor: e.advisor, effort: effortForTask(task, { provider, model: e.model, advisor: e.advisor }).effort }));
 }
 /** A kind must have a slot now to be written; the refusal lists what was left out. */
 export function requireSlots(s: Store, kind: string): void {
