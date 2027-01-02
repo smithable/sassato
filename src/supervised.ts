@@ -5,7 +5,7 @@ import { endAtReady, idleBlocker, idleRequest } from './supervisor-idle.js';
 import { randomUUID } from 'node:crypto';
 import type { Row, Store } from './storage.js';
 import { check, id, name, now, text } from './errors.js';
-import { ownCaller, sameWorker, saveHandover, settled } from './attended.js';
+import { ownCaller, ownConversation, sameWorker, saveHandover, settled } from './attended.js';
 import { activeStop } from './control.js';
 import { context, inbox, registerSession, sessionState, HANDOVER_LINE } from './coordination.js';
 import { assertBindingDirectory, bindCheckout, currentBinding } from './checkouts.js';
@@ -103,6 +103,7 @@ export function reconcileSupervised(s: Store, externalId: string): Row {
   permittedWrite(s, w);
   check(w.state === 'reconciling' && t.state === 'reconciling' && t.bootstrap_released_at, 'Bootstrap is not released for reconciliation', 4);
   text(externalId, 'provider conversation identity', 200);
+  ownConversation(w.provider, externalId);
   check(externalId !== w.external_id, 'A distinct conversation identity is required', 4);
   check(!s.get('SELECT id FROM sessions WHERE provider=? AND external_id=? AND (pid IS NULL OR pid!=? OR process_start IS NULL OR process_start!=?)', w.provider, externalId, w.pid, w.process_start), 'Conversation identity was already used by another process/generation', 4);
   const prior = w.binding_id ? currentBinding(s, snapshot.task_id) : null;
@@ -228,7 +229,7 @@ export function supervisedPrompt(s: Store, role: string, task: string, generatio
   const as = `--as ${role} --workspace ${s.workspace}`;
   return [
     `You are supervised generation ${generation} of the ${s.workspace} worker role ${role}, ${read ? `for the review of ${task}` : `on task ${task}`}. The supervisor started this conversation without a person and may replace it later.`,
-    `Before anything else, and before any write (each is refused until then): read sassato supervise assignment ${as}, sassato checkpoint show ${as}, sassato context ${as}, sassato inbox --peek ${as} and sassato show ${task} ${as}, then run sassato supervise reconcile --session-id ${thread ?? 'YOUR_ACTUAL_CONVERSATION_ID'} ${as}. This is a new conversation, never a resumed one. If it is refused, change nothing, report why with no other command, and remain idle.`,
+    `Before anything else, and before any write (each is refused until then): read sassato supervise assignment ${as}, sassato checkpoint show ${as}, sassato context ${as}, sassato inbox --peek ${as} and sassato show ${task} ${as}, then run sassato supervise reconcile --session-id ${thread ?? (codex ? 'YOUR_ACTUAL_CONVERSATION_ID' : '"$CLAUDE_CODE_SESSION_ID"')} ${as}. This is a new conversation, never a resumed one. If it is refused, change nothing, report why with no other command, and remain idle.`,
     'After it succeeds, carry on as below.',
     // T4727: the task is its author's; without this line a reader would look for work of its own.
     read ? `Your one piece of work is the review of ${task}, submitted for review${read.kind ? ` to ${read.kind}` : ' to you'} (E${read.submission}). The task stays its author's: do not take it or change it. Read what was submitted, then record your verdict on the version you read: sassato review ${task} --approve or --reject --expect VERSION --note TEXT ${as}. Take no other task. A new submission that asks you again is the same piece of work. After your verdict you are asked to finish.` : '',

@@ -360,7 +360,9 @@ who wants to release its reservation must separately verify exit and decide
 whether to retire it. Retirement clears its block.
 
 **A supervised worker's own steps.** The generation's first words tell it to read `supervise assignment` and its saved
-state, then `supervise reconcile --session-id ID`; every other write is refused until then. It works as any worker
+state, then `supervise reconcile --session-id ID`; every other write is refused until then. A Claude worker's ID is the one
+Claude Code sets for the conversation, `"$CLAUDE_CODE_SESSION_ID"`; another, such as the one in a claude.ai link, is refused.
+That catches a mix-up and is no barrier: where the variable is not set, the ID given is taken, and an empty one is refused. It works as any worker
 does, and hands over only when urgent mail from a human, the supervisor policy's controller role or the first role of the
 nudge chain asks it to (the first words name them; anyone else is answered in a line, and the waiter re-armed): its waiter delivers that mail and ends, it ends everything else,
 writes its brief and runs `supervise ready` as its last tool call. Nothing asks by itself yet (a full context, say):

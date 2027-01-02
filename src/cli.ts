@@ -208,6 +208,7 @@ Tasks:      add TITLE [--body TEXT] [--for ROLE] [--owner ROLE] [--human-only] [
               (spare tasks are listed apart and offered only to an idle role; update T1 --spare|--no-spare)
             show T1 | take T1 [--hours 4] | renew T1 | note T1 TEXT
             update T1 --expect VERSION [--title TEXT] [--body TEXT]
+              (add and update take --johan-feedback, the mark of a person's feedback: it closes with a Verify line; only a human clears it, by update --no-johan-feedback)
               (add and update take --not-before INSTANT; update --not-before none clears it)
               (add and update take --expected-active-minutes N and --expected-machine-demand light|normal|heavy; update accepts none)
               (add and update: --category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design, --size small|medium|large (none clears), --needs tier-1|tier-2|tier-3|sonnet|opus|core|review (unset reads opus), --effort low|medium|high|xhigh|max|none (unset means the model's default), --heavy|--no-heavy)
@@ -217,7 +218,8 @@ Tasks:      add TITLE [--body TEXT] [--for ROLE] [--owner ROLE] [--human-only] [
             handoff T1 ROLE SUMMARY | release T1 REASON
             reassign T1 --reason TEXT --expect VERSION [--to ROLE|KIND-*|none] [--must TIER/EFFORT|none] [--should MODEL[+ADVISOR]/EFFORT|none]
             [--priority N] (the orchestrator, any task; the human assistant, a waiting one nobody holds. MUST is the least that may do it, SHOULD what is preferred)
-            submit T1 SUMMARY [--reviewer ROLE[,ROLE]] | review T1 --approve|--reject --expect VERSION --note TEXT [--severity LEVEL] [--commit FULL_SHA --effort LEVEL]
+            submit T1 SUMMARY [--reviewer ROLE[,ROLE]] (again while it is in review, for a new head or another reader: the read starts over)
+            review T1 --approve|--reject --expect VERSION --note TEXT [--severity LEVEL] [--commit FULL_SHA --effort LEVEL, both and only with --approve]
             done T1 [--ref COMMIT] [--result TEXT] [--evidence TEXT | --no-evidence REASON] [--verify TEXT] [--handover-note TEXT|none] [--disposition work|administrative] (writes the closing note and closes, or does neither)
             drop T1 REASON | reopen T1 REASON
             confirm T1@VERSION [T2@VERSION ...] | confirm --reject T1@VERSION REASON (a second session confirms an agent's close, or gives it back; see workspace set --close-confirmers)
@@ -256,7 +258,7 @@ Stats:      stats [--since DATE] [--role ROLE] (read-only: mail unread times, ur
             stats tasks [--since DATE] [--json] (closed tasks with their figures, the sums per category, size, model and effort, and merged pull requests and their bugs per model)
             stats reporting [--since DATE] [--until DATE] (read-only effort, severity, CI and close coverage)
             stats import-evidence FILE (normalized execution and CI observations; a human records verified evidence)
-            stats import-tokens FILE (token figures per session span from a helper: role, session id, from, to, input, output, cached per line)
+            stats import-tokens FILE (a human; token figures per session span from a helper: role, session id, from, to, input, output, cached per line)
 Merges:     merge record PULL --commit SHA [--task T1,T2] [--model MODEL[,MODEL]] [--effort LEVEL] [--reader NAME,NAME] [--merged-at TIME]
               (for a merge script; PULL is owner/repo#12, a pull_repositories name with #12, or its URL; a second run changes nothing; without --model the task's holder wrote it)
             merge show PULL|COMMIT (read-only: its tasks, who wrote and read it, the bugs it caused) | merge remove PULL REASON (its recorder or a human)
@@ -435,7 +437,18 @@ export function readArgv(argv: string[]): {v:Record<string,string|boolean|undefi
     check(isIds(given),'--seen-closed takes task numbers separated by commas, or nothing');
     (closedIds??=[]).push(given);
   }
-  const {values,positionals}=parseArgs({args,options:opts,allowPositionals:true,strict:true});
+  let parsed: {values:Record<string,unknown>;positionals:string[]};
+  try { parsed=parseArgs({args,options:opts,allowPositionals:true,strict:true}); }
+  catch(error) {
+    // The message repeats what was typed. Only the option is kept of it, when it is a plain lowercase long one (T4133).
+    if ((error as NodeJS.ErrnoException).code==='ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+      const unknown=parseArgs({args,options:opts,allowPositionals:true,strict:false,tokens:true}).tokens.find(t=>t.kind==='option'&&!Object.hasOwn(opts,t.name));
+      const typed=unknown?.kind==='option'?unknown.rawName:'';
+      (error as Error).message=/^--[a-z]+(-[a-z]+)*$/.test(typed)?`Unknown option ${typed}`:'Unknown option';
+    }
+    throw error;
+  }
+  const {values,positionals}=parsed;
   // A repeated --ack or --seen-pr adds to the list (T1545, T2591), a repeated --command or --approves adds a line (T6226); any other option given twice keeps its last value, as before.
   const v:Record<string,string|boolean|undefined>={};
   for (const [key,value] of Object.entries(values)) v[key]=!Array.isArray(value)?value:key==='ack'||key==='seen-pr'?value.join(','):key==='command'||key==='approves'?joinCommands(key,value as string[]):value.at(-1);
@@ -1360,7 +1373,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'deferred-review close': {const id=arg('deferred review'),file=arg('file');empty();result=deferred.closeDeferredReview(s,id,readEvidenceJson(file));break;}
         case 'stats reporting': empty();result=reportingStats(s,{since:str('since'),until:str('until')});break;
         case 'stats import-evidence': {const file=arg('file');empty();s.requireHuman();result=importReportingEvidence(s,readEvidenceJson(file,1024*1024));break;}
-        case 'stats import-tokens': {const file=arg('file');empty();const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).size<=16*1024*1024,'The token file is larger than 16 MiB');body=readFileSync(fd,'utf8');}finally{closeSync(fd);}result=st.importTokens(s,body);break;}
+        case 'stats import-tokens': {const file=arg('file');empty();s.requireHuman();const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).size<=16*1024*1024,'The token file is larger than 16 MiB');body=readFileSync(fd,'utf8');}finally{closeSync(fd);}result=st.importTokens(s,body);break;}
         case 'pick': {empty();const load=str('load');check(load===undefined||Number.isFinite(Number(load))&&Number(load)>=0,'--load takes a number',2);result=withOpenPulls(s,pickWithAdvice(s,{slots:num('slots'),load:load===undefined?undefined:Number(load),mem:num('mem')}));break;}
         case 'stats': empty();result=str('day')!==undefined?(check(str('since')===undefined,'Use --day or --since, not both',2),timeTable(s,{day:str('day')!,role:str('role')})):st.stats(s,{since:str('since'),role:str('role')});break;
         case 'search': if(bool('archived')){result=ar.searchArchived(s,rest('query'),{type:str('type'),limit:num('limit')});break;}
@@ -1457,7 +1470,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     if ((error as NodeJS.ErrnoException)?.code==='ERR_PARSE_ARGS_UNKNOWN_OPTION') {
       const [first,second]=(words[0]==='task'?words.slice(1):words);
       const pair=first+' '+second;
-      message='Unknown option. '+optionUsage(Object.hasOwn(allowed,pair)?pair:first);
+      message=`${message}. ${optionUsage(Object.hasOwn(allowed,pair)?pair:first)}\nText that starts with a dash goes last, after --`;
     }
     console.error(wantsJson?JSON.stringify({error:message,code}):`sassato: ${message}`);process.exitCode=code;
   } finally {

@@ -66,10 +66,38 @@ test('misplaced and unknown options show syntax without echoing values or writin
       const r = cli(['--as', 'a', ...args, ...option]);
       assert.equal(r.status, 2, r.stderr);
       assert.equal(r.stdout, '');
-      assert.match(option.includes('--json') ? JSON.parse(r.stderr).error : r.stderr, syntax);
+      const said = option.includes('--json') ? JSON.parse(r.stderr).error : r.stderr;
+      assert.match(said, syntax);
+      // T4133: the option is named, and how to send text that starts with a dash.
+      if (flag === '--bogus') assert.match(said, /Unknown option --bogus\. Usage: [^\n]*\nText that starts with a dash goes last, after --$/m);
       assert.doesNotMatch(r.stderr, /SENTINEL/);
       assert.ok(!r.stderr.includes(dir));
       assert.deepEqual(snapshot(), before);
     }
   }
+});
+
+test('an unknown option is named only when it is a plain lowercase long one (T4133)', () => {
+  const said = (...args) => spawnSync(process.execPath, [resolve('bin/sassato.js'), 'take', 'T1', ...args], { encoding: 'utf8' }).stderr;
+  assert.match(said('--task-id=SENTINEL'), /^sassato: Unknown option --task-id\. Usage: sassato take/);
+  const odd = ['--Bogus', '--api_key', '--a1b2c3', '--ends-', '-z', '-zSENTINEL', '--räka', "--Bad '--private'", "--private' SENTINEL", "--private'. To specify SENTINEL"];
+  // Nor is another word typed beside it taken for it: an option that is known, one's value, or text after --.
+  const beside = [["--hours'junk", '--hours=4'], ["--private'junk", '--', '--private'], ['--Bad', '--body', '--private']];
+  for (const words of [...odd.map((word) => [word]), ...beside]) {
+    const answer = said(...words);
+    assert.match(answer, /^sassato: Unknown option\. Usage: sassato take/, words.join(' '));
+    for (const word of words.filter((word) => word !== '--')) assert.ok(!answer.includes(word), word);
+    assert.doesNotMatch(answer, /private|SENTINEL/, words.join(' '));
+  }
+});
+
+test('the usage names the feedback mark and says which flags go with an approval only (T4169, T4886)', () => {
+  const help = spawnSync(process.execPath, [resolve('bin/sassato.js'), '--help'], { encoding: 'utf8' }).stdout;
+  assert.match(help, /add and update take --johan-feedback/);
+  // What submit says since T5997 and done since T7350, on lines that both changed.
+  assert.match(help, /submit T1 SUMMARY \[--reviewer ROLE\[,ROLE\]\] \(again while it is in review, for a new head or another reader: the read starts over\)/);
+  assert.match(help, /done T1 .*\[--verify TEXT\] \[--handover-note TEXT\|none\] \[--disposition/);
+  assert.match(help, /review T1 --approve\|--reject .*\[--commit FULL_SHA --effort LEVEL, both and only with --approve\]/);
+  const refused = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'review', 'T1', '--bogus'], { encoding: 'utf8' }).stderr;
+  assert.match(refused, /Usage: sassato review T1 --approve\|--reject .*only with --approve\]/);
 });

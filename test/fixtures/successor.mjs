@@ -114,7 +114,9 @@ const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen+'.tmp')},JSON
 process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(seen+'.term-')}+process.env.SASSATO_WORKER_GENERATION,'');process.exit(143);});
 const taken=new Set(),box=${JSON.stringify(bin)};
 setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.cmd$/.exec(name);if(!m||taken.has(name)||!m[1].startsWith(process.env.SASSATO_WORKER_GENERATION+'-'))continue;taken.add(name);
-  require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20);
+  // A first word CLAUDE_CODE_SESSION_ID=ID is set for the command, as Claude Code does for each it runs.
+  const words=JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),own=/^CLAUDE_CODE_SESSION_ID=(.*)$/.exec(words[0]);if(own)words.shift();
+  require('node:child_process').execFile('sassato',words,{env:{...process.env,...(own?{CLAUDE_CODE_SESSION_ID:own[1]}:{})}},(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20);
 `,{mode:0o755});
     process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
     if(provider==='codex'){

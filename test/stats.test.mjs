@@ -296,7 +296,7 @@ test('the CLI imports a token file and prints stats tasks as text and JSON (T303
   const task=addTask(s,{title:'Closed',category:'scripts'});takeTask(s,task.id);noteTask(s,task.id,'Evidence: fixture work done');doneTask(s,task.id,{evidence:true});s.close();
   const file=join(dir,'tokens.tsv');writeFileSync(file,`a\ts1\t${ago(5)}\t${ago(0)}\t10\t20\t30\n`);
   const run=(...args)=>spawnSync(process.execPath,[cli,'--db',db,'--workspace','team','--as','a',...args],{env:{...process.env,SASSATO_ROLE:''},encoding:'utf8'});
-  const imported=run('stats','import-tokens',file,'--json');
+  const imported=spawnSync(process.execPath,[cli,'--db',db,'--workspace','team','--as','human','stats','import-tokens',file,'--json'],{env:{...process.env,SASSATO_ROLE:''},encoding:'utf8'});
   assert.equal(imported.status,0,imported.stderr);assert.equal(JSON.parse(imported.stdout).added,1);
   const json=run('stats','tasks','--json');
   assert.equal(json.status,0,json.stderr);assert.equal(JSON.parse(json.stdout).by_category[0].category,'scripts');

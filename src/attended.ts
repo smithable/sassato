@@ -153,10 +153,15 @@ export function attendedAssignment(s:Store):Row {
     ownCaller(s,w);return assignment;
   });
 }
+/** T5302: Claude Code gives the conversation's id to every command it runs, so another one (the id in a claude.ai link) is refused.
+ *  This catches a mix-up and is no barrier: where the variable is not set, the id given is taken, as for any other provider. */
+export function ownConversation(provider:string,externalId:string,own=process.env.CLAUDE_CODE_SESSION_ID):void {
+  check(provider!=='claude' || !own || externalId===own,'--session-id is not this conversation. Give the id Claude Code set for it: --session-id "$CLAUDE_CODE_SESSION_ID"',2);
+}
 export function reconcileAttended(s:Store,externalId:string):Row {
   const w=worker(s,s.requireActor()),t=latest(s,w),p=enrollment(s,w.role),snapshot=JSON.parse(w.context);ownCaller(s,w);permitted(s,p);
   check(w.state==='reconciling' && t.state==='reconciling' && t.bootstrap_released_at,'Bootstrap is not released for reconciliation',4);
-  check(externalId!==JSON.parse(t.payload).previous_external_id,'A distinct conversation identity is required',4);text(externalId,'provider conversation identity',200);
+  check(externalId!==JSON.parse(t.payload).previous_external_id,'A distinct conversation identity is required',4);text(externalId,'provider conversation identity',200);ownConversation(w.provider,externalId);
   check(!s.get('SELECT id FROM sessions WHERE provider=? AND external_id=? AND (pid IS NULL OR pid!=? OR process_start IS NULL OR process_start!=?)',w.provider,externalId,w.pid,w.process_start),'Conversation identity was already used by another process/generation',4);
   const priorBinding=w.binding_id?currentBinding(s,p.task):null;
   check(!priorBinding || priorBinding.id===w.binding_id,'Binding changed',4);

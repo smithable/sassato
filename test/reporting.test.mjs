@@ -196,6 +196,14 @@ test('reporting is read-only and the CLI imports normalized summaries under an e
   const cli = new URL('../bin/sassato.js', import.meta.url).pathname;
   const run = (...args) => spawnSync(process.execPath, [cli, '--db', path, '--workspace', 'team', ...args], { encoding: 'utf8' });
   assert.equal(run('stats', 'import-evidence', input, '--as', 'a').status, 3);
+  // T5868: token figures are a human's to import as well, and a refused file leaves nothing behind.
+  const tokens = join(dir, 'tokens.tsv'), spans = () => s.get('SELECT count(*) n FROM token_spans').n;
+  writeFileSync(tokens, 'a s1 2026-01-01T08:00:00Z 2026-01-01T09:00:00Z 10 2 5\n');
+  const refused = run('stats', 'import-tokens', tokens, '--as', 'a');
+  assert.deepEqual([refused.status, spans()], [3, 0], refused.stderr);
+  assert.match(refused.stderr, /requires a human role/);
+  const taken = run('stats', 'import-tokens', tokens, '--as', 'human');
+  assert.deepEqual([taken.status, spans()], [0, 1], taken.stderr);
   const brought = run('stats', 'import-evidence', input, '--as', 'human', '--json');
   assert.equal(brought.status, 0, brought.stderr);
   assert.equal(JSON.parse(brought.stdout).ci_observations_added, 1);

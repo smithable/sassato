@@ -35,7 +35,7 @@ export function concurrency(env = process.env) {
 
 export function testEnvironment(bin, inherited = process.env) {
   const env = Object.fromEntries(Object.entries(inherited).filter(([name]) =>
-    !name.startsWith('SASSATO_') || name.startsWith('SASSATO_TEST_')));
+    name !== 'CLAUDE_CODE_SESSION_ID' && (!name.startsWith('SASSATO_') || name.startsWith('SASSATO_TEST_'))));
   env.PATH = [bin, dirname(process.execPath), inherited.PATH].filter(Boolean).join(delimiter);
   env.SASSATO_DB = join(bin, 'scratch.db');
   return env;
