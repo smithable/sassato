@@ -17,7 +17,7 @@ import { supervisedPrompt } from '../dist/supervised.js';
 import { addDependency, addTask, doneTask, noteTask, reopenTask, takeTask } from '../dist/tasks.js';
 import { addTopic, closeTopic, linkTopic } from '../dist/topics.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
-import { HANDOVER_CATEGORIES, HANDOVER_FORM, handoverOf } from '../dist/verify-line.js';
+import { HANDOVER_CATEGORIES, HANDOVER_FORM, HANDOVER_RULE, handoverOf } from '../dist/verify-line.js';
 
 // T7350: the Hand-over line of a closing note, asked for on building work, and shown to a worker that starts on a related task.
 const ROLES = [{ name: 'lead', kind: 'agent', provider: 'claude' }, { name: 'builder', kind: 'agent', provider: 'claude', model: 'claude-opus-5-6' }, { name: 'other', kind: 'agent', provider: 'claude' }, { name: 'human', kind: 'human' }];
@@ -64,9 +64,18 @@ test('with the setting, an agent\'s done on building work asks for the line; eve
   refused(close('sassato', 'builder', { handover: 'two lines\nare not one' })[1], /--handover-note takes one line/);
   for (const category of ['docs', 'review', 'diagnosis', 'research', 'design', undefined]) close(category)[1]();
   close('sassato', 'human')[1]();
+  const review = f.add('A read of a change', { category: 'sassato', type: 'review' }); f.as('builder', () => { takeTask(f.s, review); doneTask(f.s, review, { evidence: true, lines }); });
   // A note of the closer's own holds it as well; another's does not.
   const [own, doneOwn] = close('engine'); f.as('builder', () => noteTask(f.s, own, 'Hand-over: none')); doneOwn();
   const [theirs, doneTheirs] = close('engine'); f.as('lead', () => noteTask(f.s, theirs, 'Hand-over: written by somebody else')); refused(doneTheirs, /Hand-over line is missing/);
+});
+
+test('the start text of a worker that builds says that the line is asked for, and no other start text does', (t) => {
+  const f = fixture(t), told = (more, read) => supervisedPrompt(f.s, 'builder', f.add('Work', more), 1, undefined, read).split('\n').includes(HANDOVER_RULE);
+  assert.equal(HANDOVER_RULE, 'The closing note of a building task carries a line Hand-over: with what the next one on the same subject should know, in five short sentences at most, or Hand-over: none.');
+  for (const category of HANDOVER_CATEGORIES) { assert.ok(told({ category }), category); assert.ok(!told({ category }, { submission: 1 }), `${category}, started for a review`); assert.ok(!told({ category, type: 'review' }), `${category}, a review task`); }
+  for (const category of ['docs', 'review', 'diagnosis', 'research', 'design', undefined]) assert.ok(!told(category ? { category } : {}), String(category));
+  setWorkspaceSettings(f.s, { handover_lines: false }); assert.ok(!told({ category: 'sassato' }));
 });
 
 test('the setting is off until a human switches it on, and off is as before', (t) => {
