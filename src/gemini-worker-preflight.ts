@@ -266,7 +266,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
     if (!reservation) {
       try { reservation = reserveWorker(provider); }
       catch (error) {
-        // A CLI that died while it was being registered is told by how it ended, and has signed in to nothing.
+        // A CLI that died while it was being registered is told by how it ended, and may run no tool.
         if (processIdentity(observed.pid) !== observed.start) return false;
         registrationFailure = error;
         interrupt();

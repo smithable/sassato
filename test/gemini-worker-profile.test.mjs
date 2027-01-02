@@ -1813,7 +1813,9 @@ test('a CLI that dies while it is being registered is told by how it ended (T716
     }
     return written;
   };
-  await assert.rejects(preflightGeminiWorker(f.s, profile, python), /CLI was ended by SIGKILL and its file relay never signed in/);
+  // The launcher's own look or the relay's first request registers it, whichever comes first: the relay may have signed in by then.
+  await assert.rejects(preflightGeminiWorker(f.s, profile, python),
+    /^AppError: Gemini worker CLI was ended by SIGKILL (after its file relay had signed in|and its file relay never signed in)/);
   assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
   assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings').n, 0);
 });
