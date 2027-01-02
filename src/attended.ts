@@ -153,7 +153,8 @@ export function attendedAssignment(s:Store):Row {
     ownCaller(s,w);return assignment;
   });
 }
-/** T5302: Claude Code gives the conversation's id to every command it runs, so another one (the id in a claude.ai link) is refused. */
+/** T5302: Claude Code gives the conversation's id to every command it runs, so another one (the id in a claude.ai link) is refused.
+ *  This catches a mix-up and is no barrier: where the variable is not set, the id given is taken, as for any other provider. */
 export function ownConversation(provider:string,externalId:string,own=process.env.CLAUDE_CODE_SESSION_ID):void {
   check(provider!=='claude' || !own || externalId===own,'--session-id is not this conversation. Give the id Claude Code set for it: --session-id "$CLAUDE_CODE_SESSION_ID"',2);
 }

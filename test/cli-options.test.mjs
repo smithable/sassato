@@ -80,15 +80,19 @@ test('misplaced and unknown options show syntax without echoing values or writin
 test('an unknown option is named only when it is a plain lowercase long one (T4133)', () => {
   const said = (...args) => spawnSync(process.execPath, [resolve('bin/sassato.js'), 'take', 'T1', ...args], { encoding: 'utf8' }).stderr;
   assert.match(said('--task-id=SENTINEL'), /^sassato: Unknown option --task-id\. Usage: sassato take/);
-  for (const odd of ['--Bogus', '--api_key', '--a1b2c3', '--ends-', '-z', '-zSENTINEL', '--räka']) {
+  for (const odd of ['--Bogus', '--api_key', '--a1b2c3', '--ends-', '-z', '-zSENTINEL', '--räka', "--Bad '--private'", "--private' SENTINEL", "--Bad. '--private'. To specify "]) {
     assert.match(said(odd), /^sassato: Unknown option\. Usage: sassato take/, odd);
     assert.ok(!said(odd).includes(odd), odd);
+    assert.doesNotMatch(said(odd), /private|SENTINEL/, odd);
   }
 });
 
 test('the usage names the feedback mark and says which flags go with an approval only (T4169, T4886)', () => {
   const help = spawnSync(process.execPath, [resolve('bin/sassato.js'), '--help'], { encoding: 'utf8' }).stdout;
   assert.match(help, /add and update take --johan-feedback/);
+  // What submit says since T5997 and done since T7350, on lines that both changed.
+  assert.match(help, /submit T1 SUMMARY \[--reviewer ROLE\[,ROLE\]\] \(again while it is in review, for a new head or another reader: the read starts over\)/);
+  assert.match(help, /done T1 .*\[--verify TEXT\] \[--handover-note TEXT\|none\] \[--disposition/);
   assert.match(help, /review T1 --approve\|--reject .*\[--commit FULL_SHA --effort LEVEL, both and only with --approve\]/);
   const refused = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'review', 'T1', '--bogus'], { encoding: 'utf8' }).stderr;
   assert.match(refused, /Usage: sassato review T1 --approve\|--reject .*only with --approve\]/);

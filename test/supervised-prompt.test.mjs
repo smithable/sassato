@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { supervisedPrompt } from '../dist/supervised.js';
+import { ownConversation } from '../dist/attended.js';
 import { setRole } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { fixture } from './fixtures/controller.mjs';
@@ -52,6 +53,15 @@ test('a fresh Claude worker is told where its conversation id is, and a Codex on
   assert.equal(asked(supervisedPrompt(f.s,'builder',f.task.id,1)),'"$CLAUDE_CODE_SESSION_ID"');
   f.s.actor='human';setRole(f.s,'builder',{provider:'codex',model:'gpt-6.3-astra'});
   assert.equal(asked(supervisedPrompt(f.s,'builder',f.task.id,1,'thread-1')),'thread-1');
+});
+
+test('a Claude conversation is known by the id Claude Code set, for a supervised and an attended worker alike (T5302)',()=>{
+  const refused=/--session-id is not this conversation\. Give the id Claude Code set for it/;
+  assert.throws(()=>ownConversation('claude','other','mine'),refused);
+  assert.doesNotThrow(()=>ownConversation('claude','mine','mine'));
+  // Where nothing is set, and for another provider, the id given is taken.
+  assert.doesNotThrow(()=>ownConversation('claude','any',''));
+  assert.doesNotThrow(()=>ownConversation('codex','any','mine'));
 });
 
 test('a fresh worker is told jq is missing when the PATH has none, and not when it has one (T4200)',t=>{

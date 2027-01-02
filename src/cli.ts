@@ -709,8 +709,8 @@ function readRoleNotesFile(file: string): string {
     return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer.subarray(0,size));
   } finally { closeSync(fd); }
 }
-/** The option a parser error names, when it is a plain lowercase long one; its value, and anything else, is never repeated. */
-const unknownFlag = (message: string): string => { const flag = / '(--[a-z]+(?:-[a-z]+)*)['=]/.exec(message)?.[1]; return flag ? ` ${flag}` : ''; };
+/** The option a parser error names first, when it is a plain lowercase long one; its value, and anything else typed, is never repeated. */
+const unknownFlag = (message: string): string => { const flag = /^Unknown option '(--[a-z]+(?:-[a-z]+)*)'(?:\. To specify |$)/.exec(message)?.[1]; return flag ? ` ${flag}` : ''; };
 /** Only quote published syntax. A parser error can include the entire --name=value token. */
 function optionUsage(command: string): string {
   if (Object.hasOwn(allowed,command)) {
