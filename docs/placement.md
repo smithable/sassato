@@ -174,11 +174,15 @@ and a `take` or a `supervise start` is refused with "waits for its level" and th
 say so too. The level itself wakes the one the task is for.
 
 - **Not asked:** reviews, human-only tasks, tasks for a human, notes titled Feedback without a category, tasks for the human
-  assistant or another coordinator, and a task sassato made to carry its owner's question to a human. A human takes any task.
+  assistant or another coordinator, and a task sassato itself made to carry its owner's question to a human (a rule proposal, or
+  a question asked with no task), until its text is changed or the question is withdrawn. A human takes any task.
 - **Work that has begun goes on:** a task somebody took and did not release, also when it is handed to another. Released, it
-  waits. Assigned by name but never taken, it waits.
+  waits. Assigned by name but never taken, it waits. A coordinator's own take does not begin it for the worker it is handed to.
 - **Schedules** carry no level, so each task a schedule makes for a worker waits for one. One for the human assistant does not.
-- **Way round.** Who may not give a level does not make a waiting task a review or a feedback note either.
+- **Way round.** Who may not give a level does not make work without one a review or a feedback note either, whoever it is for,
+  and a worker that holds a review, a note or a question's own task does not make it work.
+- **A changed setting wakes nobody.** When `--category-levels` gives a category its level, or `--levels-required off` ends every
+  wait, the supervisor's next round and the next nudge find the tasks. A task that loses its category's level begins to wait then.
 - **The orchestrator places them.** Its `context --brief` and its wake show `To place: N` and the five of highest priority that
   nothing but the level holds back; `tasks --no-level` lists them all. One of priority 50 or more that has waited an hour, counted
   from when it was ready or the setting was switched on, is told to it once by mail. The waiters' look for what stands still sends

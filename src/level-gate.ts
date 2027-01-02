@@ -1,7 +1,7 @@
 // T7350: who gives a task its level (level_setters), and the task that waits until it has one (levels_required). Both are a human's
 // settings and off until set. A task waits when it is work for an agent, has no MUST and no category that gives one, and nobody has
 // begun it: no list, offer, start or take gives it out, and the orchestrator is shown it to place.
-import { categoryLevel, ruled } from './category-levels.js';
+import { categoryLevel, NO_CATEGORY, ruled } from './category-levels.js';
 import { contextLine } from './context-brief.js';
 import { check } from './errors.js';
 import { inLook, once } from './look.js';
@@ -22,28 +22,43 @@ export function assertSetsLevel(s: Store): void {
   check(maySet(s), `Only ${setters(s).join(', ')} or a human sets --must, --should, --needs and --effort: leave it out, the orchestrator sets it`, 3);
 }
 
+const assistants = (s: Store): string[] => once(s, ['coordinators'], () => coordinators(workspaceSettings(s).orchestrator));
 /** A human's task, or one for the human assistant or another coordinator: no worker is given it. */
 const apart = (s: Store, row: Row): boolean => {
   const who = row.owner ?? row.for_role;
-  return !!who && (once(s, ['coordinators'], () => coordinators(workspaceSettings(s).orchestrator)).includes(who) || once(s, ['role', who], () => s.role(who)).kind === 'human');
+  return !!who && (assistants(s).includes(who) || once(s, ['role', who], () => s.role(who)).kind === 'human');
 };
-/** A task sassato made to carry its owner's question to a human builds nothing. */
-const carriesQuestion = (s: Store, row: Row): boolean => !!row.owner && !!s.get('SELECT 1 FROM questions q JOIN tasks t ON t.workspace_id=q.workspace_id AND t.id=q.task_id WHERE q.workspace_id=? AND q.task_id=? AND q.question=t.body LIMIT 1', s.ws, row.id);
-/** Somebody has taken it and it was not released since: it goes on, also when it is handed to another. */
-const begun = (s: Store, row: Row): boolean => !!row.owner && (['doing', 'review'].includes(String(row.status)) || s.get(`SELECT action FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
-  AND action IN ('claimed','gemini-worker-claimed','gemini-review-claimed','released') ORDER BY id DESC LIMIT 1`, s.ws, `T${row.id}`)?.action.endsWith('claimed') === true);
+/** The open tasks sassato itself made to carry their owner's question to a human (a rule proposal, a question with no task), still with that text. They build nothing. */
+const carriers = (s: Store): Set<number> => once(s, ['question-carriers'], () => new Set(s.all(`SELECT DISTINCT t.id FROM questions q JOIN tasks t ON t.workspace_id=q.workspace_id AND t.id=q.task_id AND t.body=q.question
+  WHERE q.workspace_id=? AND q.status!='cancelled' AND t.status NOT IN ('done','dropped') AND t.owner IS NOT NULL AND (EXISTS (SELECT 1 FROM rule_proposals p WHERE p.workspace_id=t.workspace_id AND p.task_id=t.id)
+    OR EXISTS (SELECT 1 FROM events_all e WHERE e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id AND e.action='created' AND json_extract(e.detail,'$.carries_question')=1))`, s.ws).map((row) => Number(row.id))));
+/** What a task made to carry a question says of it in its record. Only with one of the two settings: without them the record is as before. */
+export const carriesMark = (s: Store): Row => required(s) || setters(s).length ? { carries_question: true } : {};
+/** The open and blocked tasks somebody has taken that were not released since: they go on, also when they are handed to another. A coordinator's take begins no worker's task. */
+const begun = (s: Store): Set<number> => once(s, ['begun'], () => new Set(s.all(`SELECT t.id,(SELECT e.action FROM events_all e WHERE e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id
+    AND (e.action='released' OR e.action IN ('claimed','gemini-worker-claimed','gemini-review-claimed') AND e.actor NOT IN (SELECT value FROM json_each(?))) ORDER BY e.id DESC LIMIT 1) AS last
+  FROM tasks t WHERE t.workspace_id=? AND t.status IN ('open','blocked') AND t.kind='work' AND t.owner IS NOT NULL`, JSON.stringify(assistants(s)), s.ws).filter((row) => String(row.last).endsWith('claimed')).map((row) => Number(row.id))));
+const held = (s: Store, row: Row): boolean => !!row.owner && (['doing', 'review'].includes(String(row.status)) || begun(s).has(Number(row.id)));
+/** With levels_required: work that is asked for a level and has none, whoever it is for. */
+const unlevelled = (s: Store, row: Row): boolean => !mustOf(row) && ruled(row) && required(s) && !categoryLevel(s, row);
 
 /** Whether the task waits for its level. Never without the setting. */
-export const waitsForLevel = (s: Store, row: Row): boolean => !mustOf(row) && ruled(row) && required(s) && !categoryLevel(s, row) && !apart(s, row) && !begun(s, row) && !carriesQuestion(s, row);
+export const waitsForLevel = (s: Store, row: Row): boolean => unlevelled(s, row) && !apart(s, row) && !held(s, row) && !(row.owner && carriers(s).has(Number(row.id)));
 /** The rows without those that wait; what is the same for all of them is read once. */
 export const withoutWaiting = (s: Store, rows: Row[]): Row[] => required(s) ? inLook(s, () => rows.filter((row) => !waitsForLevel(s, row))) : rows;
 /** For a take or a start: refuses the task that waits, and says who ends the wait. */
 export function assertHasLevel(s: Store, row: Row): void {
   check(!waitsForLevel(s, row), `T${row.id} waits for its level: ${setters(s).join(', ') || workspaceSettings(s).orchestrator || 'the orchestrator'} or a human gives it one (sassato reassign T${row.id} --must TIER/EFFORT --reason TEXT --expect ${row.version}), and until then nobody is given it`, 4);
 }
-/** A task that waits is not made a review or a feedback note, which need no level, by those who may not give it one. */
+/**
+ * Those who may not give a level do not get round it by what the task is called. Work without a level is not made a review or a feedback
+ * note, whoever it is for just then; and a review, a note or a question's own task that a worker holds is not made work, since held work goes on.
+ */
 export function assertStillWaits(s: Store, before: Row, after: Row): void {
-  check(after.human_only || ruled(after) || maySet(s) || !waitsForLevel(s, before), `T${before.id} waits for its level: only ${setters(s).join(', ')} or a human makes it a review or a feedback note`, 3);
+  if (!required(s) || after.human_only || maySet(s)) return;
+  const who = `${setters(s).join(', ')} or a human`, exempt = !ruled(before) || after.body !== before.body && carriers(s).has(Number(before.id));
+  check(ruled(after) || !unlevelled(s, before), `T${before.id} has no level: only ${who} makes it a review or a feedback note`, 3);
+  check(!exempt || !unlevelled(s, after) || apart(s, after) || !held(s, after), `T${before.id} would be work without a level while ${after.owner} holds it: release it first, and it waits for its level, or ask ${who}`, 3);
 }
 
 const openRows = (s: Store): Row[] => inLook(s, () => once(s, ['open-without-level'], () => s.all(`SELECT id,version,kind,title,category,work_type,human_only,needs,must_effort,owner,for_role,status,priority,created_at,
@@ -75,10 +90,18 @@ export const gaveLevel = (s: Store, id: string, action: string, detail: Row): bo
 /** With levels_required: when the task last got a level or lost it; 0 when it never did. */
 export function levelChanged(s: Store, id: string): number {
   if (!required(s)) return 0;
-  const row = s.task(id);
-  const last = s.all("SELECT detail,created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('updated','reassigned') ORDER BY id DESC", s.ws, id).find((e) => change(s, row, JSON.parse(String(e.detail))) !== 0);
-  return last ? Date.parse(String(last.created_at)) : 0;
+  const row = s.task(id), last = s.all(`SELECT detail,created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('updated','reassigned')
+    AND (${LEVEL_KEYS.map((key) => `instr(detail,'"${key}"')`).join(' OR ')}) ORDER BY id DESC`, s.ws, id).find((e) => change(s, row, JSON.parse(String(e.detail))) !== 0);
+  return Math.max(last ? Date.parse(String(last.created_at)) : 0, mustOf(row) || !ruled(row) ? 0 : floorChanged(s, String(row.category ?? NO_CATEGORY)));
 }
+/** What a task's level is read from: an update of anything else gives or takes none. */
+const LEVEL_KEYS = ['needs', 'must_effort', 'category', 'work_type', 'title', 'human_only'];
+/** When the workspace last began or ceased to give a category a lowest level. */
+const floorChanged = (s: Store, category: string): number => once(s, ['category-floor-changed', category], () => {
+  const path = `category_levels.levels."${category}"`;
+  return Date.parse(String(s.get(`SELECT max(created_at) AS at FROM events_all WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'
+    AND (json_extract(detail,'$.before.${path}') IS NULL)!=(json_extract(detail,'$.settings.${path}') IS NULL)`, s.ws)?.at ?? 0)) || 0;
+});
 
 /** When levels_required was last switched on. */
 const switchedOn = (s: Store): number => Date.parse(String(s.get(`SELECT max(created_at) at FROM events_all WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'

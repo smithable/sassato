@@ -405,10 +405,11 @@ function tellToPlace(s: Store, now: number): boolean {
   if (!to || !s.snapshot(late).length) return false;
   if (to === actor) return true;
   s.tx(() => {
-    const rows = late();
+    // At most twenty in a mail; the others are told at the next look.
+    const all = late(), rows = all.slice(0, 20);
     if (!rows.length || s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role IN (?,?) AND cleared_at IS NULL", s.ws, actor, to)) return;
-    const mail = send(s, [to], [`Waiting for a level for more than an hour (${rows.length}), so nobody is given them: sassato reassign T1 --must TIER/EFFORT --reason TEXT --expect VERSION`,
-      ...rows.slice(0, 20).map(placeLine), ...(rows.length > 20 ? [`  and ${rows.length - 20} more: sassato tasks --no-level`] : []), "This is said once for each."].join("\n"), { watcher: true });
+    const mail = send(s, [to], [`Waiting for a level for more than an hour (${all.length}), so nobody is given them: sassato reassign T1 --must TIER/EFFORT --reason TEXT --expect VERSION`,
+      ...rows.map(placeLine), ...(all.length > rows.length ? [`  and ${all.length - rows.length} more, in the next mail: sassato tasks --no-level`] : []), "This is said once for each."].join("\n"), { watcher: true });
     for (const row of rows) s.event("to-place", `T${row.id}`, "told", { to, mail: Number(mail.id.slice(1)) });
   });
   return false;
