@@ -66,10 +66,30 @@ test('misplaced and unknown options show syntax without echoing values or writin
       const r = cli(['--as', 'a', ...args, ...option]);
       assert.equal(r.status, 2, r.stderr);
       assert.equal(r.stdout, '');
-      assert.match(option.includes('--json') ? JSON.parse(r.stderr).error : r.stderr, syntax);
+      const said = option.includes('--json') ? JSON.parse(r.stderr).error : r.stderr;
+      assert.match(said, syntax);
+      // T4133: the option is named, and how to send text that starts with a dash.
+      if (flag === '--bogus') assert.match(said, /Unknown option --bogus\. Usage: [^\n]*\nText that starts with a dash goes last, after --$/m);
       assert.doesNotMatch(r.stderr, /SENTINEL/);
       assert.ok(!r.stderr.includes(dir));
       assert.deepEqual(snapshot(), before);
     }
   }
+});
+
+test('an unknown option is named only when it is a plain lowercase long one (T4133)', () => {
+  const said = (...args) => spawnSync(process.execPath, [resolve('bin/sassato.js'), 'take', 'T1', ...args], { encoding: 'utf8' }).stderr;
+  assert.match(said('--task-id=SENTINEL'), /^sassato: Unknown option --task-id\. Usage: sassato take/);
+  for (const odd of ['--Bogus', '--api_key', '--a1b2c3', '--ends-', '-z', '-zSENTINEL', '--räka']) {
+    assert.match(said(odd), /^sassato: Unknown option\. Usage: sassato take/, odd);
+    assert.ok(!said(odd).includes(odd), odd);
+  }
+});
+
+test('the usage names the feedback mark and says which flags go with an approval only (T4169, T4886)', () => {
+  const help = spawnSync(process.execPath, [resolve('bin/sassato.js'), '--help'], { encoding: 'utf8' }).stdout;
+  assert.match(help, /add and update take --johan-feedback/);
+  assert.match(help, /review T1 --approve\|--reject .*\[--commit FULL_SHA --effort LEVEL, both and only with --approve\]/);
+  const refused = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'review', 'T1', '--bogus'], { encoding: 'utf8' }).stderr;
+  assert.match(refused, /Usage: sassato review T1 --approve\|--reject .*only with --approve\]/);
 });

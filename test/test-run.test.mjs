@@ -35,7 +35,7 @@ test('fixture processes get the worktree CLI path and no caller identity', () =>
   const inherited = {
     PATH: '/installed', CI: 'true', SASSATO_TEST_CONCURRENCY: '1',
     SASSATO_DB: '/worker/state.db', SASSATO_WORKSPACE: 'team', SASSATO_ROLE: 'sol-1',
-    SASSATO_WORKER_GENERATION: '1', SASSATO_WORKER_TOKEN: 'fixture-token',
+    SASSATO_WORKER_GENERATION: '1', SASSATO_WORKER_TOKEN: 'fixture-token', CLAUDE_CODE_SESSION_ID: 'the-session-that-runs-the-tests',
   };
   assert.deepEqual(testEnvironment('/test-bin', inherited), {
     PATH: ['/test-bin', dirname(process.execPath), '/installed'].join(delimiter), CI: 'true', SASSATO_TEST_CONCURRENCY: '1',

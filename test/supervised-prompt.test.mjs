@@ -47,6 +47,13 @@ test('only human configuration can add a handover asker, shared by prompt and se
   assert.match(supervisedPrompt(s,'builder',f.task.id,3),/from one of: human, reviewer\. /);
 });
 
+test('a fresh Claude worker is told where its conversation id is, and a Codex one is given its own (T5302)',t=>{
+  const f=fixture(t),asked=prompt=>/supervise reconcile --session-id (\S+) /.exec(prompt)[1];
+  assert.equal(asked(supervisedPrompt(f.s,'builder',f.task.id,1)),'"$CLAUDE_CODE_SESSION_ID"');
+  f.s.actor='human';setRole(f.s,'builder',{provider:'codex',model:'gpt-6.3-astra'});
+  assert.equal(asked(supervisedPrompt(f.s,'builder',f.task.id,1,'thread-1')),'thread-1');
+});
+
 test('a fresh worker is told jq is missing when the PATH has none, and not when it has one (T4200)',t=>{
   const f=fixture(t),dir=mkdtempSync(join(tmpdir(),'sassato-path-')),before=process.env.PATH;
   t.after(()=>{process.env.PATH=before;rmSync(dir,{recursive:true,force:true});});

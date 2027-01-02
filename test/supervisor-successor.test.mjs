@@ -1554,7 +1554,13 @@ test('a first start brings up the role on an open task it owns',async t=>{
   assert.equal(f.s.task(f.task.id).status,'open');
   await until(()=>existsSync(fake.seen),'the provider started');
   json(await fake.ask(1,'supervise','assignment'));
-  const reconciled=json(await fake.ask(1,'supervise','reconcile','--session-id','open-task-conversation'));
+  // T5302: the id Claude Code set for the conversation is the one that counts, and another is refused with nothing written.
+  const own='CLAUDE_CODE_SESSION_ID=open-task-conversation',events=()=>f.s.get('SELECT count(*) n FROM events').n,before=events();
+  const other=await fake.ask(1,own,'supervise','reconcile','--session-id','016jGKclaudeLink');
+  assert.equal(other.code,2,JSON.stringify(other));
+  assert.match(other.err,/--session-id is not this conversation\. Give the id Claude Code set for it/);
+  assert.deepEqual([worker(f).state,worker(f).external_id,events()],['reconciling',null,before]);
+  const reconciled=json(await fake.ask(1,own,'supervise','reconcile','--session-id','open-task-conversation'));
   assert.equal(reconciled.state,'running');
   assert.equal(reconciled.task,f.task.id);
   assert.equal(f.s.task(f.task.id).status,'open');

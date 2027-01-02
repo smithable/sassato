@@ -2760,7 +2760,7 @@ The import reads the supplied JSON summary. Do not include transcripts, provider
 }
 ```
 
-`sas stats import-tokens FILE` reads token figures a helper outside sassato writes: one line per session span,
+`sas stats import-tokens FILE --as HUMAN` reads token figures a helper outside sassato writes; an agent is refused, as for `import-evidence`: one line per session span,
 `role session-id from to input output cached`, tab or space separated, times in ISO form; an empty line or one that
 starts with # is skipped. A bad line refuses the whole file with its line number; the same span (role, session, from,
 to) imported again takes the newer figures. Input is all input, the cached part included; cached is the part read
