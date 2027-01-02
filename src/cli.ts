@@ -437,7 +437,18 @@ export function readArgv(argv: string[]): {v:Record<string,string|boolean|undefi
     check(isIds(given),'--seen-closed takes task numbers separated by commas, or nothing');
     (closedIds??=[]).push(given);
   }
-  const {values,positionals}=parseArgs({args,options:opts,allowPositionals:true,strict:true});
+  let parsed: {values:Record<string,unknown>;positionals:string[]};
+  try { parsed=parseArgs({args,options:opts,allowPositionals:true,strict:true}); }
+  catch(error) {
+    // The message repeats what was typed. Only the option is kept of it, when it is a plain lowercase long one (T4133).
+    if ((error as NodeJS.ErrnoException).code==='ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+      const unknown=parseArgs({args,options:opts,allowPositionals:true,strict:false,tokens:true}).tokens.find(t=>t.kind==='option'&&!Object.hasOwn(opts,t.name));
+      const typed=unknown?.kind==='option'?unknown.rawName:'';
+      (error as Error).message=/^--[a-z]+(-[a-z]+)*$/.test(typed)?`Unknown option ${typed}`:'Unknown option';
+    }
+    throw error;
+  }
+  const {values,positionals}=parsed;
   // A repeated --ack or --seen-pr adds to the list (T1545, T2591), a repeated --command or --approves adds a line (T6226); any other option given twice keeps its last value, as before.
   const v:Record<string,string|boolean|undefined>={};
   for (const [key,value] of Object.entries(values)) v[key]=!Array.isArray(value)?value:key==='ack'||key==='seen-pr'?value.join(','):key==='command'||key==='approves'?joinCommands(key,value as string[]):value.at(-1);
@@ -709,11 +720,6 @@ function readRoleNotesFile(file: string): string {
     return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer.subarray(0,size));
   } finally { closeSync(fd); }
 }
-/** The option a parser error names, when it is a plain lowercase long one typed by itself; its value, and anything else typed, is never repeated. */
-const unknownFlag = (message: string, argv: string[]): string => {
-  const flag = /^Unknown option '(--[a-z]+(?:-[a-z]+)*)'/.exec(message)?.[1];
-  return flag && argv.some((word) => word === flag || word.startsWith(`${flag}=`)) ? ` ${flag}` : '';
-};
 /** Only quote published syntax. A parser error can include the entire --name=value token. */
 function optionUsage(command: string): string {
   if (Object.hasOwn(allowed,command)) {
@@ -1464,7 +1470,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     if ((error as NodeJS.ErrnoException)?.code==='ERR_PARSE_ARGS_UNKNOWN_OPTION') {
       const [first,second]=(words[0]==='task'?words.slice(1):words);
       const pair=first+' '+second;
-      message=`Unknown option${unknownFlag(message,argv)}. ${optionUsage(Object.hasOwn(allowed,pair)?pair:first)}\nText that starts with a dash goes last, after --`;
+      message=`${message}. ${optionUsage(Object.hasOwn(allowed,pair)?pair:first)}\nText that starts with a dash goes last, after --`;
     }
     console.error(wantsJson?JSON.stringify({error:message,code}):`sassato: ${message}`);process.exitCode=code;
   } finally {
