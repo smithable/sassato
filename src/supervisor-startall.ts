@@ -8,7 +8,7 @@ import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
 import { isOwnedUnblockedOpenTask, listCheckouts } from './checkouts.js';
-import { waitsForLevel } from './level-gate.js';
+import { levelSql } from './level-gate.js';
 import { activeStop } from './control.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
@@ -30,8 +30,8 @@ export function planStart(s: Store, role: string, checkpointOf: (s: Store, role:
   if (checkpoint.state !== 'current') return `the checkpoint is ${checkpoint.state}: ${(checkpoint.reasons as string[] | undefined)?.[0] ?? 'save a new one'}`;
   let tasks = s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') AND human_only=0 ORDER BY id", s.ws, role);
   if (!tasks.length) {
-    tasks = s.all("SELECT id,status,owner,human_only,not_before FROM tasks WHERE workspace_id=? AND owner=? AND status='open' AND human_only=0 ORDER BY id", s.ws, role)
-      .filter(task => isOwnedUnblockedOpenTask(s, task, role) && !waitsForLevel(s, s.task(`T${task.id}`)));
+    tasks = s.all(`SELECT id,status,owner,human_only,not_before FROM tasks t WHERE workspace_id=? AND owner=? AND status='open' AND human_only=0 AND ${levelSql(s)} ORDER BY id`, s.ws, role)
+      .filter(task => isOwnedUnblockedOpenTask(s, task, role));
   }
   if (tasks.length !== 1) return tasks.length ? `${tasks.length} tasks are eligible: not guessed` : 'no eligible owned task';
   const task = `T${tasks[0].id}`;

@@ -14,7 +14,7 @@ import { tellStalls } from '../dist/stalls.js';
 import { installReplayConfiguration } from '../dist/standing-install.js';
 import { startNext } from '../dist/supervisor-next.js';
 import { startable } from '../dist/supervisor-start.js';
-import { addTask, askHuman, askHumanNew, assertTakes, doneTask, handoffTask, listTasks, releaseTask, showTask, takeTask, updateTask } from '../dist/tasks.js';
+import { addTask, askHuman, askHumanNew, assertTakes, doneTask, dropTask, handoffTask, listTasks, releaseTask, showTask, takeTask, updateTask } from '../dist/tasks.js';
 import { toPlace, toPlaceText } from '../dist/level-gate.js';
 import { wake } from '../dist/wake.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
@@ -92,10 +92,6 @@ test('levels_required: what is not asked', (t) => {
   not(plain(f, 'For the assistant', { forRole: 'hassist' }), 'hassist'); not(plain(f, 'The orchestrator\'s own', { forRole: 'lead' }), 'lead');
   const core = plain(f, 'Core', { category: 'sassato' }); not(core); assert.ok(picked(f).includes(core), 'its category gives it a level');
   const person = plain(f, 'Work a person takes'); assert.ok(placed(f).includes(person)); take(f, person, 'human');
-  const settled = (id) => { f.s.run("UPDATE questions SET status='answered' WHERE task_id=?", Number(id.slice(1))); f.s.run("UPDATE blockers SET status='resolved'"); f.s.run("UPDATE tasks SET status='open' WHERE id=?", Number(id.slice(1))); };
-  const carried = `T${f.as('opus-2', () => askHumanNew(f.s, 'Which one', { question: 'Which of the two?' })).task_id ?? f.s.get('SELECT max(id) n FROM tasks').n}`.replace(/^TT/, 'T');
-  settled(carried); not(carried, 'opus-2');
-  const rule = f.as('opus-3', () => proposeRule(f.s, 'a-rule', 'The text of a rule')).task; assert.ok(!placed(f).includes(rule));
   const sorted = plain(f, 'Feedback (workflow): now it is work', { category: 'scripts' }); assert.throws(() => take(f, sorted), WAITS);
 });
 
@@ -118,16 +114,15 @@ test('levels_required: one that waits is not made a review or a feedback note by
   const own = plain(f, 'The orchestrator\'s', {}, 'lead'); assert.deepEqual(placed(f), [id, own]); change(f, own, { type: 'review' }, 'lead'); change(f, id, { type: 'review' }, 'human'); assert.deepEqual(placed(f), []);
 });
 
-test('no way round: a question asked on ordinary work, a route by way of the assistant, a review taken and then made work', (t) => {
+test('no way round: a question and its own task, a route by way of the assistant, a review taken and then made work', (t) => {
   const f = required(fixture(t), { level_setters: ['lead'] }), open = (id) => { f.s.run("UPDATE blockers SET status='resolved'"); f.s.run("UPDATE tasks SET status='open' WHERE id=?", Number(id.slice(1))); };
   const own = (title, body) => plain(f, title, { body, owner: 'opus-1', forRole: 'opus-1' }, 'opus-1');
   // Its own body asked as a question, answered or withdrawn: still work nobody has levelled.
   for (const status of ['answered', 'cancelled']) { const id = own('Build it', `Build it (${status})`); f.as('opus-1', () => askHuman(f.s, id, { question: `Build it (${status})` })); f.s.run('UPDATE questions SET status=?', status); open(id); assert.throws(() => take(f, id), WAITS); }
-  // A task made to carry a question: not when the question is withdrawn, and not when its text becomes work.
-  const carry = (question) => { f.as('opus-1', () => askHumanNew(f.s, 'May I', { question })); return `T${f.s.get('SELECT max(id) n FROM tasks').n}`; };
-  const withdrawn = carry('May I do the first?'); f.s.run("UPDATE questions SET status='cancelled' WHERE task_id=?", Number(withdrawn.slice(1))); open(withdrawn); assert.throws(() => take(f, withdrawn), WAITS);
-  const grown = carry('May I do the second?'); f.s.run("UPDATE questions SET status='answered' WHERE task_id=?", Number(grown.slice(1))); open(grown); change(f, grown, { body: 'Build the second' }, 'opus-1'); assert.throws(() => take(f, grown), WAITS);
-  const taken = carry('May I do the third?'); f.s.run("UPDATE questions SET status='answered' WHERE task_id=?", Number(taken.slice(1))); open(taken); take(f, taken); assert.throws(() => change(f, taken, { body: 'Build the third' }, 'opus-1'), /would be work without a level/); change(f, taken, { priority: 20 }, 'opus-1');
+  // The task that carries a question or a rule proposal waits like other work once it is answered; its owner may drop it.
+  f.as('opus-1', () => askHumanNew(f.s, 'May I', { question: 'May I do it?' })); const asked = `T${f.s.get('SELECT max(id) n FROM tasks').n}`; assert.ok(!placed(f).includes(asked), 'it waits for the answer');
+  f.s.run("UPDATE questions SET status='answered'"); open(asked); assert.throws(() => take(f, asked), WAITS); assert.ok(placed(f).includes(asked)); f.as('opus-1', () => dropTask(f.s, asked, 'Answered: no'));
+  const rule = f.as('opus-3', () => proposeRule(f.s, 'a-rule', 'The text of a rule')).task; assert.ok(!placed(f).includes(rule));
   // By way of the assistant, in one step or two.
   const no = /only lead or a human makes it a review or a feedback note/, routed = plain(f, 'Routed', { forRole: 'hassist' });
   for (const way of [{ type: 'review' }, { forRole: null, type: 'review' }, { forRole: null, title: 'Feedback: routed' }]) assert.throws(() => change(f, routed, way, 'hassist'), no);
@@ -135,7 +130,15 @@ test('no way round: a question asked on ordinary work, a route by way of the ass
   // Taken by the assistant and handed on: the worker never began it.
   const handed = plain(f, 'Handed on', { forRole: 'hassist' }); take(f, handed, 'hassist'); f.as('hassist', () => handoffTask(f.s, handed, 'opus-1', 'Please build it')); assert.throws(() => take(f, handed), WAITS);
   // Taken as a review or a note, then made work.
-  for (const [made, way] of [[{ type: 'review' }, { type: null }], [{ category: 'review' }, { category: 'docs' }]]) { const id = plain(f, 'A read', made, 'opus-1'); take(f, id); for (const status of ['blocked', 'doing']) { f.s.run('UPDATE tasks SET status=? WHERE id=?', status, Number(id.slice(1))); assert.throws(() => change(f, id, way, 'opus-1'), /would be work without a level while opus-1 holds it/, status); } f.as('opus-1', () => releaseTask(f.s, id, 'Not mine')); change(f, id, way, 'opus-1'); assert.throws(() => take(f, id), WAITS); }
+  for (const [made, way] of [[{ type: 'review' }, { type: null }], [{ category: 'review' }, { category: 'docs' }]]) { const id = plain(f, 'A read', made, 'opus-1'); take(f, id); for (const status of ['blocked', 'doing']) { f.s.run('UPDATE tasks SET status=? WHERE id=?', status, Number(id.slice(1))); assert.throws(() => change(f, id, way, 'opus-1'), /would be work without a level, and it is taken: release it first/, status); } f.as('opus-1', () => releaseTask(f.s, id, 'Not mine')); change(f, id, way, 'opus-1'); assert.throws(() => take(f, id), WAITS); }
+  // The same by way of the assistant: handed to it, and taken by it or not, it is made work only after a release.
+  for (const taken of [false, true]) {
+    const id = plain(f, 'A read', { type: 'review' }, 'opus-1'); take(f, id); f.as('opus-1', () => handoffTask(f.s, id, 'hassist', 'Is it work?')); if (taken) take(f, id, 'hassist');
+    assert.throws(() => change(f, id, { type: null }, 'hassist'), /it is taken: release it first/);
+    f.as('hassist', () => releaseTask(f.s, id, 'It is work')); change(f, id, { type: null, forRole: 'opus-1' }, 'hassist'); assert.throws(() => take(f, id), WAITS);
+  }
+  // A note the assistant alone has had is sorted into work as before, and waits for the next one.
+  const note = plain(f, 'Feedback (workflow): a word', { forRole: 'hassist' }); take(f, note, 'hassist'); change(f, note, { category: 'scripts' }, 'hassist'); f.as('hassist', () => handoffTask(f.s, note, 'opus-1', 'Please build it')); assert.throws(() => take(f, note), WAITS);
 });
 
 test('the orchestrator\'s brief and wake show the five of highest priority, and nobody else\'s do', async (t) => {
@@ -169,6 +172,12 @@ test('the orchestrator is told once of those of priority 50 or more that have wa
   const levels = (value) => setWorkspaceSettings(f.s, { category_levels: value }); levels({ levels: { docs: 'tier-2/medium' }, except: [] });
   const kept = plain(f, 'Kept by its category', { priority: 80, category: 'docs' }); f.s.run('UPDATE tasks SET created_at=? WHERE id=?', new Date(Date.now() - 9 * HOUR).toISOString(), Number(kept.slice(1)));
   levels(null); assert.ok(placed(f).includes(kept)); look(0.5 * HOUR); assert.ok(!mail().some((m) => m.body.includes(`${kept} (`))); look(1.5 * HOUR); assert.ok(mail().some((m) => m.body.includes(`${kept} (`)));
+  // Moved from a category with a level to one without, and then that level is taken away: still counted from the last change.
+  levels({ levels: { docs: 'tier-2/medium' }, except: ['lead'] }); const moved = plain(f, 'Moved', { priority: 80, category: 'docs' }, 'lead'); f.s.run('UPDATE tasks SET created_at=? WHERE id=?', new Date(Date.now() - 9 * HOUR).toISOString(), Number(moved.slice(1)));
+  change(f, moved, { category: 'scripts' }, 'lead'); levels(null); look(0.8 * HOUR); assert.ok(!mail().some((m) => m.body.includes(`${moved} (`))); look(2 * HOUR); assert.ok(mail().some((m) => m.body.includes(`${moved} (`)));
+  // Told, and the record of it archived: not told again.
+  const old = plain(f, 'Told long ago', { priority: 80 }), told = f.s.get("SELECT * FROM events WHERE entity='to-place' LIMIT 1"), columns = Object.keys(told);
+  f.s.run(`INSERT INTO archive_events(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, ...columns.map((key) => key === 'id' ? 900_000_000 : key === 'entity_id' ? old : told[key])); look(4 * HOUR); assert.ok(!mail().some((m) => m.body.includes(`${old} (`)));
   const sent = mail().length, many = Array.from({ length: 21 }, (_, n) => plain(f, `One of many ${n}`, { priority: 60 })); look(5 * HOUR); assert.equal(mail().length, sent + 1); look(6 * HOUR); look(7 * HOUR); assert.equal(mail().length, sent + 2, 'twenty in the first, the last one in the next');
   for (const one of many) assert.equal(mail().filter((m) => m.body.includes(`${one} (`)).length, 1, one);
   const all = mail().length; plain(f, 'And this', { priority: 80 }); requestStop(f.s, ['lead']); look(34 * HOUR); assert.equal(mail().length, all, 'nothing in a STOP');
@@ -192,9 +201,8 @@ test('both off: the fingerprint, the lists, the pick and the wake are those of t
   const f = fixture(t); assistant(f); setWorkspaceSettings(f.s, { orchestrator: 'lead' });
   const id = plain(f, 'Work', { priority: 80 }), print = () => installReplayConfiguration(f.s).configurationFingerprint, all = () => JSON.stringify([print(), pick(f.s, { ...ROOM, slots: 20 }), f.as('opus-1', () => listTasks(f.s, { available: true })), showTask(f.s, id).waits, toPlaceText(f.s, 'lead'), placed(f)]);
   const before = all(); assert.ok(!before.includes('level'), before);
-  // The fingerprint is made of the settings a workspace has: neither is among them, nor is a mark in a task's record.
+  // The fingerprint is made of the settings a workspace has: neither is among them.
   const keys = () => Object.keys(JSON.parse(JSON.stringify(installReplayConfiguration(f.s).config))).filter((key) => /^level/.test(key)); assert.deepEqual(keys(), []);
-  f.as('opus-1', () => askHumanNew(f.s, 'Which one', { question: 'Which of the two?' })); assert.ok(!f.s.get("SELECT detail FROM events WHERE entity='task' AND action='created' ORDER BY id DESC LIMIT 1").detail.includes('carries_question')); f.s.run("UPDATE tasks SET status='dropped' WHERE id=(SELECT max(id) FROM tasks)"); assert.ok(picked(f).includes(id));
   assert.ok(!('level_setters' in workspaceSettings(f.s)) && !('levels_required' in workspaceSettings(f.s)));
   for (const patch of [{ level_setters: ['lead'] }, { levels_required: true }]) assert.throws(() => f.as('lead', () => setWorkspaceSettings(f.s, patch)), /human/i);
   for (const patch of [{ level_setters: ['human'] }, { level_setters: ['lead', 'lead'] }, { level_setters: ['nobody'] }, { levels_required: 'yes' }]) assert.throws(() => setWorkspaceSettings(f.s, patch));

@@ -18,7 +18,7 @@ import { placementCheck, roleClasses, startsAboveTier } from './placement.js';
 import { isModelTier } from './model-needs.js';
 import { mustOf } from './task-levels.js';
 import { withLevel } from './category-levels.js';
-import { withoutWaiting } from './level-gate.js';
+import { levelSql } from './level-gate.js';
 import { coordinators, nudgeChain, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 /** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
@@ -107,7 +107,7 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
     if (full) return { reason: full };
     startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); });
     // Work that came for the role after the last guard goes first: there is no session left to see it.
-    const arrived = withoutWaiting(s, s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?)) AND t.status NOT IN ('done','dropped') AND ${TASK_DUE_SQL} ORDER BY t.priority DESC,t.id`, s.ws, role, role, instantNow()))[0];
+    const arrived = s.get(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?)) AND t.status NOT IN ('done','dropped') AND ${TASK_DUE_SQL} AND ${levelSql(s)} ORDER BY t.priority DESC,t.id LIMIT 1`, s.ws, role, role, instantNow());
     if (arrived) {
       if (!isOwnedUnblockedOpenTask(s, { ...arrived, owner: role }, role)) return { reason: `T${arrived.id} came for the role and cannot be started` };
       row = arrived; picked = false; reason = 'came for the role';

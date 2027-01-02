@@ -7,7 +7,7 @@ import { assignmentEstimate, MACHINE_DEMANDS, MAX_EXPECTED_ACTIVE_MINUTES, recor
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
-import { assertHasLevel, assertSetsLevel, assertStillWaits, carriesMark, levelSql, toPlace, waitsForLevel } from './level-gate.js';
+import { assertHasLevel, assertSetsLevel, assertStillWaits, levelSql, toPlace, waitsForLevel } from './level-gate.js';
 import { builds, closingNote, closingNotes, evidenceOf, handoverOf, missingPaths, requireLines, verifyOf, type ClosingLines } from './verify-line.js';
 import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
@@ -232,8 +232,8 @@ export function kindWork(row: Row): void {
 const withModel = (s: Store, detail: Row): Row => ({ ...detail, actor_model: snapshotOf(s, s.requireActor()) });
 export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; /** T6781: TIER/EFFORT and MODEL[+ADVISOR]/EFFORT */ must?: string; should?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; notBefore?: string; expectedActiveMinutes?: number; expectedMachineDemand?: string; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
-/** `from.unplaced` is for a task sassato makes for its own record, such as a rule proposal's for its proposer: no placement check applies. `from.question` is for one made to carry a question to a human (T7350). */
-export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string; unplaced?: boolean; question?: boolean } = {}): Row {
+/** `from.unplaced` is for a task sassato makes for its own record, such as a rule proposal's for its proposer: no placement check applies. */
+export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string; unplaced?: boolean } = {}): Row {
   return s.tx(() => {
     const actor = s.requireActor(), at = now();
     if ([options.must, options.should, options.needs, options.effort].some((level) => level !== undefined)) assertSetsLevel(s);
@@ -275,7 +275,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (filled) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', filled.category, s.ws, n);
     const row: Row = { ...s.task(`T${n}`), ...filled }, placement = from.unplaced ? {} : kind ? placedKind(s, row, kind, 'route', options.placementReason) : placedTargets(s, row, options.placementReason);
     const named = contextOf(s, row, [row.owner, row.for_role], options.context, 'add');
-    s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...(from.question ? carriesMark(s) : {}), ...placement, ...named, ...assignmentEstimate(undefined, row) }); indexTask(s, row);
+    s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement, ...named, ...assignmentEstimate(undefined, row) }); indexTask(s, row);
     if (!row.owner && target && /^Feedback/i.test(row.title))
       notify(s, [target], `T${n}: ${row.title}`, row, { daily_feedback: true });
     return taskView(row);
@@ -1156,7 +1156,7 @@ export function askHuman(s: Store, task: string, options: AskOptions, askedBy?: 
 export function askHumanNew(s: Store, title: string, options: AskOptions): Row {
   return s.tx(() => {
     const actor = s.requireActor(); text(options.question, 'question');
-    const task = addTask(s, { title, body: options.question, owner: actor, forRole: actor }, { question: true });
+    const task = addTask(s, { title, body: options.question, owner: actor, forRole: actor });
     return { ...askHuman(s, task.id, options), task_title: task.title };
   });
 }
