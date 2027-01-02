@@ -177,6 +177,7 @@ say so too. The level itself wakes the one the task is for.
   assistant or another coordinator, and a task sassato made to carry its owner's question to a human. A human takes any task.
 - **Work that has begun goes on:** a task somebody took and did not release, also when it is handed to another. Released, it
   waits. Assigned by name but never taken, it waits.
+- **Schedules** carry no level, so each task a schedule makes for a worker waits for one. One for the human assistant does not.
 - **Way round.** Who may not give a level does not make a waiting task a review or a feedback note either.
 - **The orchestrator places them.** Its `context --brief` and its wake show `To place: N` and the five of highest priority that
   nothing but the level holds back; `tasks --no-level` lists them all. One of priority 50 or more that has waited an hour, counted
