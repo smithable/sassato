@@ -80,7 +80,7 @@ test('misplaced and unknown options show syntax without echoing values or writin
 test('an unknown option is named only when it is a plain lowercase long one (T4133)', () => {
   const said = (...args) => spawnSync(process.execPath, [resolve('bin/sassato.js'), 'take', 'T1', ...args], { encoding: 'utf8' }).stderr;
   assert.match(said('--task-id=SENTINEL'), /^sassato: Unknown option --task-id\. Usage: sassato take/);
-  for (const odd of ['--Bogus', '--api_key', '--a1b2c3', '--ends-', '-z', '-zSENTINEL', '--räka', "--Bad '--private'", "--private' SENTINEL", "--Bad. '--private'. To specify "]) {
+  for (const odd of ['--Bogus', '--api_key', '--a1b2c3', '--ends-', '-z', '-zSENTINEL', '--räka', "--Bad '--private'", "--private' SENTINEL", "--private'. To specify SENTINEL", "--Bad. '--private'. To specify "]) {
     assert.match(said(odd), /^sassato: Unknown option\. Usage: sassato take/, odd);
     assert.ok(!said(odd).includes(odd), odd);
     assert.doesNotMatch(said(odd), /private|SENTINEL/, odd);

@@ -709,8 +709,11 @@ function readRoleNotesFile(file: string): string {
     return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer.subarray(0,size));
   } finally { closeSync(fd); }
 }
-/** The option a parser error names first, when it is a plain lowercase long one; its value, and anything else typed, is never repeated. */
-const unknownFlag = (message: string): string => { const flag = /^Unknown option '(--[a-z]+(?:-[a-z]+)*)'(?:\. To specify |$)/.exec(message)?.[1]; return flag ? ` ${flag}` : ''; };
+/** The option a parser error names, when it is a plain lowercase long one typed by itself; its value, and anything else typed, is never repeated. */
+const unknownFlag = (message: string, argv: string[]): string => {
+  const flag = /^Unknown option '(--[a-z]+(?:-[a-z]+)*)'/.exec(message)?.[1];
+  return flag && argv.some((word) => word === flag || word.startsWith(`${flag}=`)) ? ` ${flag}` : '';
+};
 /** Only quote published syntax. A parser error can include the entire --name=value token. */
 function optionUsage(command: string): string {
   if (Object.hasOwn(allowed,command)) {
@@ -1461,7 +1464,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     if ((error as NodeJS.ErrnoException)?.code==='ERR_PARSE_ARGS_UNKNOWN_OPTION') {
       const [first,second]=(words[0]==='task'?words.slice(1):words);
       const pair=first+' '+second;
-      message=`Unknown option${unknownFlag(message)}. ${optionUsage(Object.hasOwn(allowed,pair)?pair:first)}\nText that starts with a dash goes last, after --`;
+      message=`Unknown option${unknownFlag(message,argv)}. ${optionUsage(Object.hasOwn(allowed,pair)?pair:first)}\nText that starts with a dash goes last, after --`;
     }
     console.error(wantsJson?JSON.stringify({error:message,code}):`sassato: ${message}`);process.exitCode=code;
   } finally {
