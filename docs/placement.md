@@ -155,6 +155,42 @@ writes nothing and sets no category.
 
 `except` holds role names. When another role takes over as orchestrator, a human changes the list with it.
 
+## Who gives a level, and a task without one
+
+Two settings of a human's (T7350), both off until set:
+
+```
+sassato workspace set --level-setters lead --as HUMAN          # none: whoever may write the task, as before
+sassato workspace set --levels-required on --as HUMAN          # off: a task without a level is given out, as before
+```
+
+**`level_setters`** lists the agent roles that, beside a human, set or change `--must`, `--should`, `--needs` and `--effort`. In
+`add`, `update` and `reassign` everybody else is refused, with "leave it out, the orchestrator sets it". A task is added without
+them, and everything else about it is changed as before.
+
+**`levels_required`** makes a task wait until it has a MUST, or a category whose lowest level gives it one. `--needs` alone is no
+MUST. While it waits, `pick`, an offer, the supervisor's start and `tasks --available` pass over it, it wakes and nudges nobody,
+and a `take` or a `supervise start` is refused with "waits for its level" and the command that ends the wait. `show` and `pick`
+say so too. The level itself wakes the one the task is for.
+
+- **Not asked:** reviews, human-only tasks, tasks for a human, notes titled Feedback without a category, tasks for the human
+  assistant or another coordinator. A human takes any task. The task that carries a question asked with no task, or a rule
+  proposal, is asked as well: a human's `answer --close` closes it, its owner may drop it, and work that follows needs a level.
+- **Work that has begun goes on:** a task somebody took and did not release, also when it is handed to another. Released, it
+  waits. Assigned by name but never taken, it waits. A coordinator's own take does not begin it for the worker it is handed to.
+- **Schedules** carry no level, so each task a schedule makes for a worker waits for one. One for the human assistant does not.
+- **Way round.** Who may not give a level does not make work without one a review or a feedback note either, whoever it is for,
+  and a review or a note somebody has taken is made work only after it is released.
+- **A changed setting wakes nobody.** When `--category-levels` gives a category its level, or `--levels-required off` ends every
+  wait, the supervisor's next round and the next nudge find the tasks. A task that loses its category's level begins to wait then.
+- **The orchestrator places them.** Its `context --brief` and its wake show `To place: N` and the five of highest priority that
+  nothing but the level holds back; `tasks --no-level` lists them all. One of priority 50 or more that has waited an hour, counted
+  from when it was ready, the setting was switched on or something its level is read from last changed, is told to it by mail,
+  once for each task. The waiters' look for what stands still sends
+  that mail, so it needs `nudge_escalate` or `nudge_chain`, and it is not sent in a STOP or in the quiet hours.
+
+When another role takes over as orchestrator, a human changes `level_setters` with it.
+
 ## A category filled in
 
 A human can give each category its words (T6660):

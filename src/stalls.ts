@@ -9,6 +9,7 @@ import { confirmerOf } from './close-confirm.js';
 import { escalateTo, nudgeChain, nudgePace, PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
 import { observeWake } from './supervisor-monitor.js';
 import { inLook, once } from './look.js';
+import { lateToPlace, levelChanged, placeLine } from './level-gate.js';
 
 /**
  * Work that stands still (T1800), told to the nudge's escalation role in one mail. There is no daemon: a waiter
@@ -230,7 +231,7 @@ export function becameReady(s: Store, id: string): number {
           json_extract(detail,'$.before.spare') IS NOT json_extract(detail,'$.after.spare') OR
           json_extract(detail,'$.before.not_before') IS NOT json_extract(detail,'$.after.not_before') ELSE 0 END)))`,
     s.ws, task, s.ws, task, s.ws, task, s.ws, task, s.ws, id)!.at;
-  return Date.parse(String(at));
+  return Math.max(Date.parse(String(at)), levelChanged(s, id));
 }
 
 const untold = (s: Store, now: number, stalls: Stall[]): Stall[] => stalls.filter((stall) =>
@@ -365,7 +366,7 @@ export function tellStalls(s: Store, now: number): "busy" | void {
   if (claim === true) {
     tellFrozen(s, now);
     const groups = new Map<string, Stall[]>();
-    let own = false;
+    let own = tellToPlace(s, now);
     for (const stall of untold(s, now, s.snapshot(() => findStalls(s, now, settings)) ?? [])) {
       const to = escalateTo(settings, subjectOf(stall));
       if (to === actor) own = true;
@@ -393,6 +394,25 @@ export function tellStalls(s: Store, now: number): "busy" | void {
   forwardUnacked(s, now, actor);
   // Another waiter holds this mark and has not finished (its stalls may all be its own, which it passes on): look again soon, inside the mark.
   if (claim === "busy") return "busy";
+}
+
+/**
+ * T7350: the orchestrator hears once, in one ordinary mail, of the tasks of priority 50 or more that have waited an hour for a
+ * level. True when this waiter is the orchestrator's own: another waiter's look then tells it. Nothing in a STOP.
+ */
+function tellToPlace(s: Store, now: number): boolean {
+  const late = () => lateToPlace(s, now, (id) => becameReady(s, id)), to = workspaceSettings(s).orchestrator, actor = s.requireActor();
+  if (!to || !s.snapshot(late).length) return false;
+  if (to === actor) return true;
+  s.tx(() => {
+    // At most twenty in a mail; the others are told at the next look.
+    const all = late(), rows = all.slice(0, 20);
+    if (!rows.length || s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role IN (?,?) AND cleared_at IS NULL", s.ws, actor, to)) return;
+    const mail = send(s, [to], [`Waiting for a level for more than an hour (${all.length}), so nobody is given them: sassato reassign T1 --must TIER/EFFORT --reason TEXT --expect VERSION`,
+      ...rows.map(placeLine), ...(all.length > rows.length ? [`  and ${all.length - rows.length} more, in the next mail: sassato tasks --no-level`] : []), "This is said once for each."].join("\n"), { watcher: true });
+    for (const row of rows) s.event("to-place", `T${row.id}`, "told", { to, mail: Number(mail.id.slice(1)) });
+  });
+  return false;
 }
 
 /**

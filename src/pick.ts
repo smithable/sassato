@@ -10,6 +10,7 @@ import { classesFor, roleClasses, roleRuns, newWorkerKinds, placementCheck, type
 import { isFableScope, isModelTier, isUiSpecialistWork, MODEL_TIERS } from './model-needs.js';
 import { mustOf } from './task-levels.js';
 import { withLevel } from './category-levels.js';
+import { toPlace, withoutWaiting } from './level-gate.js';
 import { settingRefusal, wouldDecide } from './workers.js';
 import { delayText, type TaskDelay } from './task-readiness.js';
 import { now } from './errors.js';
@@ -29,7 +30,7 @@ export interface PickOptions { slots?: number; load?: number; mem?: number; need
   /** T5100: for a caller that takes the tasks and not their reasons: what the workers setting says of each is not worked out. */ plain?: boolean;
   /** T6615: a line that is not for the caller takes no place, not the one heavy task's either. `holder` is the role it goes to; none for a new worker. */ fits?: (row: Row, holder?: string) => boolean }
 export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number; usage_advice?: PlacementAdvice; recommendation?: Recommendation }
-export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; deferred?: TaskDelay[]; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
+export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; deferred?: TaskDelay[]; /** T7350: the tasks that only a missing level holds back */ waits_for_level?: string[]; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
 const areas = (row: Row) => String(row.area ?? '').split(',').filter(Boolean);
 
@@ -74,7 +75,8 @@ function pickNow(s: Store, options: PickOptions, m: ReturnType<typeof machine>, 
   const fitsClass = (row: Row) => !options.needs || options.needs.includes(row.needs ?? 'opus') || !!mustOf(row) && options.needs.some(n => isModelTier(n) && MODEL_TIERS.indexOf(n) < MODEL_TIERS.indexOf(row.needs));
   const rows = all.filter(fitsClass);
   const delays = deferred.filter(fitsClass).slice(0, 3).map(row => ({ task: `T${row.id}`, not_before: row.not_before }));
-  const resultBase = { ...base, ...(delays.length ? { deferred: delays } : {}) };
+  const unplaced = options.plain ? [] : toPlace(s).map(row => `T${row.id}`);
+  const resultBase = { ...base, ...(delays.length ? { deferred: delays } : {}), ...(unplaced.length ? { waits_for_level: unplaced } : {}) };
   const picked: PickLine[] = [];
   let used = 0, heavyShown = false;
   // T4727: with names under the workers setting, why it starts no worker for a task now.
@@ -167,7 +169,8 @@ export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: bo
     ORDER BY t.priority DESC,t.id`, s.ws, ...barred, ...barred);
   const at = now(), ready: Row[] = [], deferred: Row[] = [];
   for (const row of rows) (row.not_before && row.not_before > at ? deferred : ready).push(withLevel(s, row));
-  return { rows: ready, barred, deferred };
+  // T7350: what waits for its level is given out nowhere, and is the orchestrator's to place.
+  return { rows: withoutWaiting(s, ready), barred, deferred };
 }
 
 function placedFor(s: Store, row: Row, role: string | undefined, starting = false): Finding[] | undefined {
@@ -194,7 +197,8 @@ function renderRecommendation(r?: Recommendation): string {
 }
 
 export function renderPick(r: PickResult): string {
-  const delayed = r.deferred?.length ? `\n${r.deferred.map(delayText).join('\n')}` : '';
+  const waits = r.waits_for_level ?? [], unplaced = waits.length ? `\n${waits.slice(0, 5).join(', ')}${waits.length > 5 ? ` and ${waits.length - 5} more` : ''} ${waits.length > 1 ? 'wait for their' : 'waits for its'} level (sassato tasks --no-level)` : '';
+  const delayed = (r.deferred?.length ? `\n${r.deferred.map(delayText).join('\n')}` : '') + unplaced;
   if (!r.picked.length) return (r.reason ?? 'nothing picked') + delayed;
   return (r.reason ? `${r.reason}\n` : '') + r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.kind ? `new ${p.kind}` : p.to}: ${p.title} (${p.why})${renderRecommendation(p.recommendation)}${p.usage_advice ? `; advisory: ${p.usage_advice.reason}${p.usage_advice.alternate ? ` → ${p.usage_advice.alternate.role} (${p.usage_advice.alternate.model})` : ''}` : ''}${p.open_pulls?.length ? `; ALREADY OPEN: PR ${p.open_pulls.map(pull => `${pull.pull} (${pull.found})`).join(', ')}${more(p.open_pulls_omitted)}` : ''}`).join('\n')
     + delayed + (r.pulls_unchecked?.length ? `\nOpen pull requests not checked in ${r.pulls_unchecked.join(', ')}${more(r.pulls_unchecked_omitted)}` : '');
