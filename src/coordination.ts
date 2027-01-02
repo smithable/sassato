@@ -20,12 +20,13 @@ import { usagePaceContext } from './usage-advisory.js';
 import { isRelay } from './said.js';
 import { feedbackSummary } from './feedback.js';
 import { getCheckpoint } from './checkpoints.js';
-import { aged } from './tasks.js';
+import { aged, human } from './tasks.js';
 import { topicCounts } from './topics.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { delayText, TASK_DUE_SQL } from './task-readiness.js';
 import { normalizeOption, ROLE_OPTION_KEYS, validateRoleOptions, type RoleOptions } from './role-options.js';
 import { closesLine } from './close-confirm.js';
+import { levelSql, toPlaceText } from './level-gate.js';
 import { acknowledgeClaim, claimKindMail, claimsFor, claimsOf, confirmDelivered, kindOf, kindPool, sweepOwn, visibleReceipt } from './kind-mail.js';
 import { isKind, kindValue } from './kinds.js';
 
@@ -485,6 +486,8 @@ export interface ContextData {
   remaining_events?:number;
   standing_notes?: ReturnType<typeof roleNotesPointer>;
   handovers?: string;
+  /** T7350: for the orchestrator, the tasks that wait for a level. */
+  to_place?: string;
 }
 /** A consistent, bounded read snapshot. The cursor stops before omitted fact/answer events; repeat delivery is possible, lost delivery is not. It is never an acknowledgement. */
 export function context(s: Store, options: { since?: number; limit?: number; brief?:boolean; lineLength?:number } = {}): ContextData {
@@ -532,7 +535,7 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     sections.wip = wip ? [{stale:!Number.isFinite(Date.parse(wip.updated_at))||Date.now()-Date.parse(wip.updated_at)>24*60*60_000,updated_at:wip.updated_at,version:wip.version,current:clip(wip.current),next:clip(wip.next),notes:clip(wip.notes)}] : [];
     const checkpoint = getCheckpoint(s,actor);
     if (checkpoint) sections.checkpoint = [{id:checkpoint.id,state:checkpoint.state,stale:checkpoint.state!=='current',saved_at:checkpoint.saved_at,own_changes_since:checkpoint.own_changes_since||null,read:'sassato checkpoint show'}];
-    const openTasks = `SELECT t.id,t.title,t.status,t.owner,t.lease_until,t.priority,t.creator,t.not_before FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?) AND (t.human_only=0 OR ?='human') AND NOT EXISTS(SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open') AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks dep ON dep.workspace_id=d.workspace_id AND dep.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND dep.status!='done')`;
+    const openTasks = `SELECT t.id,t.title,t.status,t.owner,t.lease_until,t.priority,t.creator,t.not_before FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0${human(s) ? '' : ` AND ${levelSql(s)}`} AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?) AND (t.human_only=0 OR ?='human') AND NOT EXISTS(SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open') AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks dep ON dep.workspace_id=d.workspace_id AND dep.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND dep.status!='done')`;
     const openParams = [s.ws,actor,actor,s.role(actor).kind,now()];
     section('available', `${openTasks} AND ${TASK_DUE_SQL} ORDER BY t.priority DESC,t.id`, openParams, taskRow);
     section('deferred', `${openTasks} AND t.not_before>? ORDER BY t.not_before,t.id`, openParams, r => ({ id: `T${r.id}`, not_before: r.not_before }));
@@ -608,6 +611,8 @@ function withUsagePace(s: Store, data: ContextData): void {
 function withCloses(s: Store, data: ContextData): void {
   const line = closesLine(s, data.role);
   if (line) data.closes = line;
+  const place = toPlaceText(s, data.role);
+  if (place) data.to_place = place;
 }
 // Rule text keeps its lines; only control and direction characters go.
 const ruleText = (value: string): string => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,' ');
@@ -629,6 +634,7 @@ export function renderContext(data: ContextData): string {
   if(data.delta)lines.push(`${data.counts.facts_unchanged??0} unchanged facts; sas facts to read them.`);
   else lines.push(`Inbox: ${data.counts.inbox_unread ?? 0} unread, ${data.counts.inbox_read ?? 0} read and pending.`);
   if (data.closes) lines.push(data.closes);
+  if (data.to_place) lines.push(...data.to_place.split('\n'));
   if(data.standing_notes) {
     const {role,version,read}=data.standing_notes;
     lines.push(`Standing notes for ${role} (version ${version}): ${read}`);

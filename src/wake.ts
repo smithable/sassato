@@ -27,6 +27,7 @@ import { workspaceSettings } from './workspace-settings.js';
 import { askChecks, type Ask } from './checks.js';
 import { ownBuild } from './urgent-confirm.js';
 import { closesLine } from './close-confirm.js';
+import { toPlaceText } from './level-gate.js';
 import { verifiedLine } from './signed-writes.js';
 
 export const WAKE_TEXT_LIMIT = 1500;
@@ -403,7 +404,7 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   const asks=askLines(s,actor);
   // T3200: a confirmer's wake names the closes that wait for it in one line, never an entry per task; a wake with
   // nothing else new carries it too, since a waiting close may be all there is.
-  const closes = closesLine(s, actor);
+  const closes = [closesLine(s, actor), toPlaceText(s, actor)].filter(Boolean).join('\n');
   if (quiet && !asks.length) {
     if (closes) lines.push(closes);
     lines.push(`Nothing new for ${actor} · cursor ${result.cursor} · re-arm: ${rearm([])}`);

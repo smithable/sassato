@@ -7,6 +7,7 @@ import { assignmentEstimate, MACHINE_DEMANDS, MAX_EXPECTED_ACTIVE_MINUTES, recor
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
+import { assertHasLevel, assertSetsLevel, assertStillWaits, levelSql, toPlace, waitsForLevel } from './level-gate.js';
 import { closingNote, closingNotes, evidenceOf, HANDOVER_CATEGORIES, handoverOf, missingPaths, requireLines, verifyOf, type ClosingLines } from './verify-line.js';
 import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
@@ -235,6 +236,7 @@ export interface AddTaskOptions { title: string; body?: string; owner?: string; 
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string; unplaced?: boolean } = {}): Row {
   return s.tx(() => {
     const actor = s.requireActor(), at = now();
+    if ([options.must, options.should, options.needs, options.effort].some((level) => level !== undefined)) assertSetsLevel(s);
     text(options.title, 'title', 500); safe(options.body ?? '');
     if (options.body !== undefined) check(typeof options.body === 'string' && options.body.length <= 100_000 && !options.body.includes('\0'), 'Body must be at most 100000 characters without NUL');
     if (options.owner) s.workRole(options.owner);
@@ -280,7 +282,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
   });
 }
 // spare: true lists only spare tasks, false only the others; unset lists both (T1102).
-export interface ListTaskOptions { status?: string; owner?: string; forRole?: string; available?: boolean; limit?: number; after?: string; spare?: boolean; kind?: string; area?: string; type?: string; uncategorised?: boolean; johanFeedback?: boolean }
+export interface ListTaskOptions { status?: string; owner?: string; forRole?: string; available?: boolean; limit?: number; after?: string; spare?: boolean; kind?: string; area?: string; type?: string; uncategorised?: boolean; johanFeedback?: boolean; /** T7350: only those that nothing but a missing level holds back */ noLevel?: boolean }
 function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number, at = now(), future = false): Row[] {
   const clauses = ['t.workspace_id=?'], params: Param[] = [s.ws];
   if (options.status && options.status !== 'all') {
@@ -297,6 +299,7 @@ function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number, at =
   if (options.area !== undefined) { const words = areaValue(options.area).split(',').filter(Boolean); clauses.push(`(${words.map(() => 't.area LIKE ?').join(' OR ')})`); params.push(...words.map(w => `%,${w},%`)); }
   if (options.type !== undefined) { clauses.push('t.work_type=?'); params.push(typeValue(options.type)); }
   if (options.uncategorised) { check(!options.area && !options.type, '--uncategorised lists tasks with no area and no type; it takes neither --area nor --type', 2); clauses.push("t.area='' AND t.work_type IS NULL"); }
+  if (options.noLevel) clauses.push(`t.id IN (${toPlace(s).map((row) => Number(row.id)).join(',') || 'NULL'})`);
   // Topics are listed only when asked for (T1419); available work is never a topic.
   const kind = options.available ? 'work' : options.kind ?? 'work'; check(['work', 'topic', 'all'].includes(kind), 'Kind must be work, topic or all');
   if (kind !== 'all') { clauses.push('t.kind=?'); params.push(kind); }
@@ -307,7 +310,7 @@ function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number, at =
     // T4155: work for a kind is listed for a slot that could take it now; take checks again.
     if (!human(s)) { const kinds = [...new Set((s.all("SELECT DISTINCT for_kind k FROM tasks WHERE workspace_id=? AND for_kind IS NOT NULL AND owner IS NULL AND status='open'", s.ws)).map(r => String(r.k)))], ids = kinds.length ? s.all(`SELECT id FROM tasks WHERE workspace_id=? AND owner IS NULL AND status='open' AND for_kind IN (${kinds.map(() => '?').join(',')})`, s.ws, ...kinds).filter(r => !kindRefusal(s, s.task(`T${r.id}`), actor)).map(r => Number(r.id)) : [];
       clauses.push(`(t.for_kind IS NULL OR t.owner IS NOT NULL OR t.id IN (${ids.map(() => '?').join(',') || 'NULL'}))`); params.push(...ids); }
-    if (!human(s)) clauses.push('t.human_only=0');
+    if (!human(s)) clauses.push('t.human_only=0', levelSql(s));
     clauses.push('t.spare=0');
     clauses.push("NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')", "NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')");
   }
@@ -341,7 +344,7 @@ export function showTask(s: Store, task: string, options: { historyLimit?: numbe
   return s.snapshot(() => {
     const row = s.task(task), limit = integer(options.historyLimit ?? 100, 'history limit', 1, 1000);
     const history = s.all('SELECT * FROM events_all WHERE workspace_id=? AND entity=? AND entity_id=? AND id<? ORDER BY id DESC LIMIT ?', s.ws, 'task', task, integer(options.beforeEvent ?? Number.MAX_SAFE_INTEGER, 'before event', 1), limit).map(r => ({ ...r, id: `E${r.id}`, detail: JSON.parse(r.detail) }));
-    return { ...taskView(row), ...(isTopic(row) ? {} : { runtime: taskRuntime(s, row) }), ...(pendingReassign(s, row) ? { reassigning: pendingReassign(s, row) } : {}), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
+    return { ...taskView(row), ...(!terminal(row) && waitsForLevel(s, row) ? { waits: 'waits for its level' } : {}), ...(isTopic(row) ? {} : { runtime: taskRuntime(s, row) }), ...(pendingReassign(s, row) ? { reassigning: pendingReassign(s, row) } : {}), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
   });
 }
 const claimPatch = (role: string, hours?: number) => ({
@@ -375,6 +378,7 @@ export function assertTakes(s: Store, row: Row, role: string, hours?: number): {
   }
   if (!row.owner && !row.for_role && !person) { const why = settingRefusal(s, role); check(!why, why ?? '', 4); }
   unblocked(s, row);
+  if (!person) assertHasLevel(s, row);
   return { action: 'claimed', patch: claimPatch(role, hours) };
 }
 /** `effort`: the level the asking session's own command shows it runs at (T6227). */
@@ -581,6 +585,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
     if (options.spare !== undefined && (options.spare ? 1 : 0) !== row.spare) patch.spare = options.spare ? 1 : 0;
     if (options.area !== undefined) patch.area = options.area === null ? '' : areaValue(options.area);
     if (options.type !== undefined) patch.work_type = options.type === null ? null : typeValue(options.type);
+    if (options.needs !== undefined || options.effort !== undefined) assertSetsLevel(s);
     // T6781: marks were set on purpose, with a reason; they change the same way.
     check(human(s) || options.needs === undefined && options.effort === undefined || !taskLevels(row).marked && !row.should_model, `${task} has a MUST or a SHOULD: the orchestrator changes them with a reason (sassato reassign ${task} --must … --should … --reason …)`, 3);
     if (options.needs !== undefined) patch.needs = options.needs === null ? null : needsValue(options.needs);
@@ -602,7 +607,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
     check(Object.keys(patch).length > 0, 'No task changes provided');
     // The check runs when the target or a signal it reads changes, on the values the update leaves.
     const final = { ...row, ...patch }, signals = ['for_role', 'for_kind', 'human_only', 'category', 'work_type', 'needs', 'ui', 'scope', 'critical'].some(k => k in patch);
-    kindWork(final); assertKeepsLevel(s, row, final, s.requireActor());
+    kindWork(final); assertKeepsLevel(s, row, final, s.requireActor()); assertStillWaits(s, row, final);
     const placement = signals || options.placementReason !== undefined ? (final.for_kind && !final.owner ? placedKind(s, final, final.for_kind, 'route', options.placementReason) : placedTargets(s, final, options.placementReason)) : {};
     const named = contextOf(s, final, [isKind(options.forRole) ? null : options.forRole], options.context, 'update');
     return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated', { ...placement, ...named, ...(relayAction === undefined ? {} : { relay_action: relayAction }) });

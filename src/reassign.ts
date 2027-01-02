@@ -14,6 +14,7 @@ import { askerRoles } from './supervisor-policy.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { levelText, MARK_EFFORTS, meets, mustOf, parseMust } from './task-levels.js';
 import { SETTING, withLevel } from './category-levels.js';
+import { assertSetsLevel } from './level-gate.js';
 import { blocking, change, human, kindWork, NOW, notify, nowRule, pendingHandoff, placed, placedKind, priorityValue, taskId, taskView, terminal, workOnly } from './tasks.js';
 import { label, parseModel } from './workers.js';
 import { HUMAN_ASSISTANT, workspaceSettings } from './workspace-settings.js';
@@ -89,6 +90,7 @@ export function reassign(s: Store, task: string, options: ReassignOptions): Row 
     if (role) check(s.workRole(role).kind === 'agent', `${role} is a human; a task for one is handed over (sassato handoff)`, 2);
     if (kind) requireSlots(s, kind);
 
+    if (options.must !== undefined || options.should !== undefined) assertSetsLevel(s);
     const marks = marksPatch(row, options.must, options.should), patch: Row = { ...marks };
     if (options.priority !== undefined) {
       check(waiting, `The priority of ${id} is changed only while it waits and nobody holds it`, 3);

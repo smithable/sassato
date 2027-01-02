@@ -18,6 +18,7 @@ import { SUPERVISED } from './supervisor-kind.js';
 import { isModelTier, isUiSpecialistWork } from './model-needs.js';
 import { familyOf, placementCheck } from './placement.js';
 import { withLevel } from './category-levels.js';
+import { assertHasLevel } from './level-gate.js';
 import { startEffort } from './task-effort.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, type ReadRef } from './supervisor-reads.js';
@@ -133,6 +134,7 @@ export function startable(s: Store, role: string, task: string | undefined, chec
     check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
     if (t.status === 'open' && t.not_before && t.not_before > now()) check(false, delayText({ task, not_before: t.not_before }), 4);
     if (t.status === 'open') check(isOwnedUnblockedOpenTask(s, t, role), 'The open task has an unresolved blocker', 4);
+    if (t.status === 'open') assertHasLevel(s, t);
     if (isModelTier(t.needs) || isUiSpecialistWork(t.ui, t.work_type) || t.scope === 'architecture' || t.scope === 'business' || [s.role(role).model, roleAdvisor(workspaceSettings(s), role)].some(model => familyOf(model) === 'fable')) {
       const refusal = placementCheck(s, { act: 'take', role, task: t, starting: true }).find(f => f.level === 'refuse');
       check(!refusal, `Placement refuses ${role} for ${task}: ${refusal?.text}`, 4);

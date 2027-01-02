@@ -30,7 +30,7 @@ export function validCategoryLevels(s: Store, value: unknown): CategoryLevels | 
 
 const setting = (s: Store): CategoryLevels | undefined => once(s, ['category-levels'], () => workspaceSettings(s).category_levels ?? undefined);
 /** A read of others' work builds nothing, and who may read is not decided here. A feedback note without a category is not work yet. */
-const ruled = (row: Row): boolean => !(!row.category && /^Feedback/i.test(String(row.title))) && !row.human_only && row.kind !== 'topic' && row.work_type !== 'review' && row.category !== 'review' && row.needs !== 'review';
+export const ruled = (row: Row): boolean => !(!row.category && /^Feedback/i.test(String(row.title))) && !row.human_only && row.kind !== 'topic' && row.work_type !== 'review' && row.category !== 'review' && row.needs !== 'review';
 
 /** The lowest level the task's category has, whatever the task itself says. */
 export function categoryLevel(s: Store, row: Row): (Level & { category: string }) | undefined {

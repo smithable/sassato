@@ -8,6 +8,7 @@ import { settingRefusal } from './workers.js';
 import { kindRefusal, slotsOf } from './kinds.js';
 import { takeRefused } from './placement.js';
 import { inLook } from './look.js';
+import { gaveLevel, levelSql } from './level-gate.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
@@ -92,7 +93,7 @@ export function changeMark(s:Store):string {
 }
 export function idleOpenWork(s:Store,actor:string,spare=false):string[] {
   const takesOpen=takesOpenWork(workspaceSettings(s),actor)&&!settingRefusal(s,actor)?1:0;
-  const rows=s.all(`SELECT t.id,t.for_kind,t.owner,t.status FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.spare=?
+  const rows=s.all(`SELECT t.id,t.for_kind,t.owner,t.status FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND ${levelSql(s)} AND t.spare=?
     AND ${TASK_DUE_SQL}
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR ?=1) AND (t.human_only=0 OR ?=1)
@@ -121,7 +122,7 @@ function available(s:Store,actor:string,condition:string,params:Param[],includeD
   // task neither owned nor routed wakes only the roles that take open work (takesOpenWork).
   const held=settingRefusal(s,actor),takesOpen=takesOpenWork(workspaceSettings(s),actor)&&!held?1:0;
   // One look (T6687): what is the same for every one of them, a ready tier-1 task above all (T6615), is read once.
-  return inLook(s,()=>s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
+  return inLook(s,()=>s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND ${levelSql(s)} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
     AND ${TASK_DUE_SQL}
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.human_only=0 OR ?=1) AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR t.for_kind IS NOT NULL OR ?=1)
@@ -260,10 +261,12 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
   } else {
     // Clearing spare makes the task ready work; marking it spare never wakes anyone (T1102).
     const updated=event.action==='updated'&&(['for_role','human_only','not_before'].some(key=>Object.hasOwn(detail.after??{},key)&&detail.before?.[key]!==detail.after[key])||detail.before?.spare===1&&detail.after?.spare===0);
+    // T7350: a level makes a task ready that waited for one.
+    const placed=gaveLevel(s,event.entity_id,event.action,detail);
     const repaired=event.action==='import-repaired'&&(detail.after?.task?.status??detail.after?.status)==='open';
-    if(!updated&&!repaired&&!['created','imported','reopened','released','handed-off','dependency-removed'].includes(event.action))return undefined;
-    if(['created','imported','handed-off','updated'].includes(event.action)) {
-      const assigned=s.get(`SELECT t.id FROM tasks t WHERE ${WAKEABLE_TASK_SQL} AND workspace_id=? AND id=? AND spare=0 AND kind='work' AND status NOT IN ('done','dropped') AND ${TASK_DUE_SQL} AND (owner IS NULL OR owner=?) AND (for_role IS NULL OR for_role=?) AND (owner=? OR for_role=?)`,s.ws,id,now(),actor,actor,actor,actor);
+    if(!updated&&!placed&&!repaired&&!['created','imported','reopened','released','handed-off','dependency-removed'].includes(event.action))return undefined;
+    if(placed||['created','imported','handed-off','updated'].includes(event.action)) {
+      const assigned=s.get(`SELECT t.id FROM tasks t WHERE ${WAKEABLE_TASK_SQL} AND ${levelSql(s)} AND workspace_id=? AND id=? AND spare=0 AND kind='work' AND status NOT IN ('done','dropped') AND ${TASK_DUE_SQL} AND (owner IS NULL OR owner=?) AND (for_role IS NULL OR for_role=?) AND (owner=? OR for_role=?)`,s.ws,id,now(),actor,actor,actor,actor);
       if(assigned)return {...base,reason:'task-assigned',task:event.entity_id,tasks:[event.entity_id]};
     }
     tasks=available(s,actor,'t.id=?',[id],event.action==='dependency-removed');
@@ -606,7 +609,7 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 // Only work the role can do warrants a nudge. An explicit assignment does not
 // need a free worker slot, and unrelated open tasks cannot crowd it out.
 function assignedWork(s: Store, actor: string, limit: number, at = now(), future = false) {
-  return s.all(`SELECT t.id,t.status,t.not_before FROM tasks t WHERE t.workspace_id=? AND t.status IN ('open','doing') AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
+  return s.all(`SELECT t.id,t.status,t.not_before FROM tasks t WHERE t.workspace_id=? AND t.status IN ('open','doing') AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND ${levelSql(s)} AND t.human_only=0
     AND ${future ? 't.not_before>?' : TASK_DUE_SQL}
     AND ((t.status='doing' AND t.owner=?) OR (t.status='open' AND t.spare=0
       AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?))))
@@ -665,7 +668,7 @@ const DEFAULT_IDLE_REASON_MS=60*60_000;
 // changeFor and scoredEntries ask workflow about the same task transitions.
 // Avoid materializing historical notes, renewals and mail addressed to other roles.
 const WORKFLOW_TASK=`(entity='task' AND action IN
-        ('created','imported','updated','reopened','released','handed-off','dependency-removed','completed',
+        ('created','imported','updated','reassigned','reopened','released','handed-off','dependency-removed','completed',
          'dropped','import-repaired','blocked','blocker-resolved','submitted','review-approved','review-rejected'))`;
 function changeFor(s:Store,actor:string,after:number):Row|undefined {
   for(;;) {

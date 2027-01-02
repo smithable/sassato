@@ -25,12 +25,12 @@ export function checkSettings(settings) {
     workspace: text('a name', NAME), configurationFingerprint: text('a fingerprint', /^[0-9a-f]{64}$/), handover_askers: roles,
     policy: fields({ worker_roles: list(role), maximum_workers: number }),
     config: fields({
-      default_human: role, orchestrator: maybe(role), human_relays: maybe(map(role, list(role))), advisor: maybe(map(role, model)), checks: maybe(one(true, false)), handover_lines: maybe(one(true, false)),
+      default_human: role, orchestrator: maybe(role), human_relays: maybe(map(role, list(role))), advisor: maybe(map(role, model)), checks: maybe(one(true, false)), handover_lines: maybe(one(true, false)), levels_required: maybe(one(true, false)),
       category_levels: maybe(fields({ levels: map(text('a category', /^[a-z]{1,16}$/), text('a level', /^tier-[123]\/(?:medium|high|xhigh|max)$/)), except: list(role) })),
       category_signs: maybe(list(fields({ category: text('a category', /^[a-z]{1,16}$/), title: words, text: words }))),
       workers: maybe(list(fields({ model, advisor: maybe(model), number }))),
       ...Object.fromEntries(['open_work_roles', 'named_roles', 'placement_roles', 'placement_start_roles', 'supervised_roles', 'replace_roles', 'actuate_roles', 'real_roles',
-        'finish_roles', 'restart_roles', 'end_silent_roles', 'guard_relays', 'said_relays', 'close_confirmers', 'workers_names'].map((key) => [key, roles])),
+        'finish_roles', 'restart_roles', 'end_silent_roles', 'guard_relays', 'said_relays', 'close_confirmers', 'workers_names', 'level_setters'].map((key) => [key, roles])),
       roles: list(fields({
         name: text('a name', NAME), kind: one('agent', 'human'), provider: maybe(one('claude', 'codex', 'gemini')), model: maybe(model), reasoning_effort: maybe(one('minimal', 'low', 'medium', 'high', 'xhigh', 'max')),
         sandbox_mode: maybe(one('read-only', 'workspace-write', 'danger-full-access')), approval_policy: maybe(one('untrusted', 'on-failure', 'on-request', 'never')),
