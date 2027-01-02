@@ -207,7 +207,7 @@ Tasks:      add TITLE [--body TEXT] [--for ROLE] [--owner ROLE] [--human-only] [
               (spare tasks are listed apart and offered only to an idle role; update T1 --spare|--no-spare)
             show T1 | take T1 [--hours 4] | renew T1 | note T1 TEXT
             update T1 --expect VERSION [--title TEXT] [--body TEXT]
-              (add and update take --johan-feedback, the mark of a person's feedback: it closes with a Verify line; update --no-johan-feedback clears it)
+              (add and update take --johan-feedback, the mark of a person's feedback: it closes with a Verify line; only a human clears it, by update --no-johan-feedback)
               (add and update take --not-before INSTANT; update --not-before none clears it)
               (add and update take --expected-active-minutes N and --expected-machine-demand light|normal|heavy; update accepts none)
               (add and update: --category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design, --size small|medium|large (none clears), --needs tier-1|tier-2|tier-3|sonnet|opus|core|review (unset reads opus), --effort low|medium|high|xhigh|max|none (unset means the model's default), --heavy|--no-heavy)
