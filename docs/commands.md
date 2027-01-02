@@ -461,7 +461,8 @@ imported item without manufacturing a new claim. Human-only restrictions still a
 - An agent's `done` on a task of category `engine`, `studio`, `service`, `scripts` or `sassato` is refused until its closing
   note holds a line `Hand-over: …` with what the next one on the same subject should know, or `Hand-over: none`.
   `done T1 … --handover-note "TEXT"` writes it. Like the Evidence line it is the closer's own, one line of at least ten
-  characters, and the last one counts. A human is never refused, and every other category closes as before.
+  characters, and the last one counts. A human is never refused, and every other category, and a task of type `review`,
+  closes as before. The start text of a worker the supervisor starts on such a task says so; a reader's does not.
 - A worker the supervisor starts on a task, and `context --brief` for the task a role holds, show at most three of these
   lines from tasks closed in the last 60 days, at most 1,200 characters together. A cut one names the command that reads on.
   The nearest relation comes first, and the newest within each:

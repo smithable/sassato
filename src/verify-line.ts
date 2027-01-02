@@ -79,6 +79,10 @@ export function handoverOf(notes: string[]): string | null {
 }
 /** The categories whose work builds something: with the setting handover_lines on, an agent's done on one of them asks for the line. */
 export const HANDOVER_CATEGORIES = ['engine', 'studio', 'service', 'scripts', 'sassato'];
+/** Whether a task builds something, so that its closing note carries a Hand-over line. A review built nothing, whatever its category. */
+export const builds = (row: { category?: unknown; work_type?: unknown }): boolean => HANDOVER_CATEGORIES.includes(String(row.category)) && row.work_type !== 'review';
+/** The rule as a human approved it, for the start text of a worker that builds (T7350). */
+export const HANDOVER_RULE = 'The closing note of a building task carries a line Hand-over: with what the next one on the same subject should know, in five short sentences at most, or Hand-over: none.';
 
 /** What `done` writes in the closing note itself (T3758). Any part may be left out: a line an earlier note holds still counts. */
 export interface ClosingLines { result?: string; evidence?: string; noEvidence?: string; verify?: string; handover?: string }
