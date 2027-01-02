@@ -232,8 +232,8 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
   }
   dropBeat(s, actor);
   const given = Date.now(); showPing(s, result, given);
-  await retryBusy(() => s.tx(() => { s.event('waiter', actor, 'ended', { reason: result.reason, cursor: result.cursor }); deliverPing(s, result, given); }));
-  return formatWake(s,options,since,result,acknowledged,before.version,mergedWork(s,result));
+  await retryBusy(() => s.tx(() => s.event('waiter', actor, 'ended', { reason: result.reason, cursor: result.cursor })));
+  return formatWake(s,options,since,result,acknowledged,before.version,mergedWork(s,result),()=>deliverPing(s,result,given));
 }
 
 /**
@@ -305,7 +305,7 @@ function askLines(s: Store, actor: string): string[] {
 }
 
 function formatWake(s: Store, options: WakeOptions, since: number, result: WaitResult,
-  acknowledged: string[], version?: number, merged?: Map<string, string>): WakeOutcome {
+  acknowledged: string[], version?: number, merged?: Map<string, string>, given?: () => void): WakeOutcome {
   const actor=s.requireActor();
   const stopFlag = options.stopFile ? ` --stop-file ${quote(options.stopFile)}` : '';
   const idleFlag = options.idleMinutes!==undefined && workspaceSettings(s).wake_mode!=='scored' ? ` --idle-minutes ${options.idleMinutes}` : '';
@@ -381,12 +381,13 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   const toAck = [...new Set([...direct, ...entries.filter((e) => /^M\d+$/.test(e.id) && (Boolean(result.scored) || ['urgent', 'reply-needed'].includes(e.kind))).map((e) => e.id), ...left.map((m) => `M${m.id}`)])];
 
   // The cursor is saved by commit(), which the caller runs after the text has been delivered (printed), so a
-  // wake whose output never reached the session saves nothing.
+  // wake whose output never reached the session saves nothing, and has not given it the ping it carries.
   const commit = version===undefined || (result.mode==='scored' && result.reason==='timeout') ? undefined : (): { saved: boolean; line: string } => {
     try {
       const saved=s.tx(()=>{
         if(activeStop(s,[actor],options.stopFile))return false;
         saveNotificationProgress(s,{cursor:result.cursor,expected_version:version,scored:result.scored,idle:result.idle,delivered,claims});
+        given?.();
         return true;
       });
       return saved?{saved,line:`Cursor ${result.cursor} saved.`}:

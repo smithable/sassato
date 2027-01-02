@@ -1143,7 +1143,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
             if(saved&&!saved.saved)process.exitCode=4;
             result={...out.result,saved:saved?.saved??false,acknowledged:out.acknowledged,text:out.text+(saved?'\n'+saved.line:'')};
           }else{
-            console.log(out.text);
+            await new Promise<void>((resolve,reject)=>process.stdout.write(out.text+'\n',error=>error?reject(error):resolve()));
             const saved=out.commit?.();
             if(saved){console.log(saved.line);if(!saved.saved)process.exitCode=4;}
             return;

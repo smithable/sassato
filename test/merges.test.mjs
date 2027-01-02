@@ -27,6 +27,17 @@ function fixture(t) {
 const held = (s, role, title) => { const was = s.actor; s.actor = role; const x = addTask(s, { title }); takeTask(s, x.id); s.actor = was; return x.id; };
 const close = (s, role, id) => { const was = s.actor; s.actor = role; noteTask(s, id, 'Evidence: fixture work done'); doneTask(s, id, { evidence: true }); s.actor = was; };
 
+test('a merge names the effort its holder ran at, not its role\'s standard, and says nothing it does not know (T7083)', t => {
+  const { s } = fixture(t);
+  for (const [number, ran, expected] of [[21, { effort: 'high' }, 'high'], [22, { effort: null }, null], [23, {}, 'medium']]) {
+    const id = held(s, 'a', `Merge ${number}`);
+    s.event('task', id, 'renewed', { actor_model: { model: 'claude-opus-5-5', ...ran } });
+    s.actor = 'human'; noteTask(s, id, 'A later word of somebody else'); s.actor = 'a';
+    const m = recordMerge(s, `#${number}`, { commit: sha(String(number % 10)), tasks: [id], models: ['Claude Opus 5.5'] });
+    assert.deepEqual(m.authors, [{ model: 'claude-opus-5-5', effort: expected, role: 'a' }]);
+  }
+});
+
 test('a merge is kept on its tasks and found from the pull request, its URL, its commit and the task (T3448)', t => {
   const { s } = fixture(t), one = held(s, 'a', 'First'), two = held(s, 'b', 'Second'), version = showTask(s, one).version;
   const m = recordMerge(s, 'app#12', { commit: sha('a'), tasks: [one, two], readers: ['astra', 'lead'], mergedAt: '2026-12-15T06:30:00Z' });
