@@ -262,7 +262,7 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
     // Clearing spare makes the task ready work; marking it spare never wakes anyone (T1102).
     const updated=event.action==='updated'&&(['for_role','human_only','not_before'].some(key=>Object.hasOwn(detail.after??{},key)&&detail.before?.[key]!==detail.after[key])||detail.before?.spare===1&&detail.after?.spare===0);
     // T7350: a level makes a task ready that waited for one.
-    const placed=gaveLevel(s,event.entity_id,event.action,detail);
+    const placed=gaveLevel(s,event.entity_id,event.action,event.created_at,detail);
     const repaired=event.action==='import-repaired'&&(detail.after?.task?.status??detail.after?.status)==='open';
     if(!updated&&!placed&&!repaired&&!['created','imported','reopened','released','handed-off','dependency-removed'].includes(event.action))return undefined;
     if(placed||['created','imported','handed-off','updated'].includes(event.action)) {

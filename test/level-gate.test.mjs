@@ -141,6 +141,14 @@ test('no way round: a question and its own task, a route by way of the assistant
   const note = plain(f, 'Feedback (workflow): a word', { forRole: 'hassist' }); take(f, note, 'hassist'); change(f, note, { category: 'scripts' }, 'hassist'); f.as('hassist', () => handoffTask(f.s, note, 'opus-1', 'Please build it')); assert.throws(() => take(f, note), WAITS);
 });
 
+test('a change of orchestrator: a take is judged by who was the orchestrator then', (t) => {
+  const f = required(fixture(t), { level_setters: ['lead'] }), swap = (orchestrator) => setWorkspaceSettings(f.s, { orchestrator });
+  const by = (role, title) => { const id = plain(f, title, { forRole: role }); take(f, id, role); f.as(role, () => handoffTask(f.s, id, 'opus-1', 'Please go on')); return id; };
+  const before = by('lead', 'Taken and handed on by the orchestrator'); assert.throws(() => take(f, before), WAITS);
+  setWorkspaceSettings(f.s, { levels_required: false }); const begun = by('opus-2', 'Begun by a worker'); setWorkspaceSettings(f.s, { levels_required: true });
+  swap('opus-2'); assert.throws(() => take(f, before), WAITS, 'still not begun'); assert.equal(take(f, begun).owner, 'opus-1', 'begun then, and it goes on');
+});
+
 test('the orchestrator\'s brief and wake show the five of highest priority, and nobody else\'s do', async (t) => {
   const f = required(fixture(t)), ids = [10, 80, 50, 70, 30, 60].map((priority) => plain(f, `Work of priority ${priority}`, { priority })), order = [1, 3, 5, 2, 4].map((n) => ids[n]);
   const blocked = plain(f, 'Waits for another', { priority: 85 }); f.s.run('INSERT INTO dependencies(workspace_id,task_id,depends_on) VALUES(?,?,?)', f.s.ws, Number(blocked.slice(1)), Number(ids[0].slice(1)));
@@ -168,19 +176,26 @@ test('the orchestrator is told once of those of priority 50 or more that have wa
   look(1.1 * HOUR); assert.equal(mail().length, 1); assert.match(mail()[0].body, new RegExp(`^Waiting for a level for more than an hour \\(1\\).*\\n  ${high} \\(version`)); assert.ok(!mail()[0].body.includes(`${low} (`));
   look(3 * HOUR); look(30 * HOUR); assert.equal(mail().length, 1, 'once');
   const more = plain(f, 'Waits as well', { priority: 80 }); look(32 * HOUR); assert.equal(mail().length, 2); assert.ok(mail().some((m) => m.body.includes(`${more} (`) && !m.body.includes(`${high} (`)));
-  // A task whose category loses its lowest level begins to wait then, however old it is.
-  const levels = (value) => setWorkspaceSettings(f.s, { category_levels: value }); levels({ levels: { docs: 'tier-2/medium' }, except: [] });
-  const kept = plain(f, 'Kept by its category', { priority: 80, category: 'docs' }); f.s.run('UPDATE tasks SET created_at=? WHERE id=?', new Date(Date.now() - 9 * HOUR).toISOString(), Number(kept.slice(1)));
-  levels(null); assert.ok(placed(f).includes(kept)); look(0.5 * HOUR); assert.ok(!mail().some((m) => m.body.includes(`${kept} (`))); look(1.5 * HOUR); assert.ok(mail().some((m) => m.body.includes(`${kept} (`)));
-  // Moved from a category with a level to one without, and then that level is taken away: still counted from the last change.
-  levels({ levels: { docs: 'tier-2/medium' }, except: ['lead'] }); const moved = plain(f, 'Moved', { priority: 80, category: 'docs' }, 'lead'); f.s.run('UPDATE tasks SET created_at=? WHERE id=?', new Date(Date.now() - 9 * HOUR).toISOString(), Number(moved.slice(1)));
-  change(f, moved, { category: 'scripts' }, 'lead'); levels(null); look(0.8 * HOUR); assert.ok(!mail().some((m) => m.body.includes(`${moved} (`))); look(2 * HOUR); assert.ok(mail().some((m) => m.body.includes(`${moved} (`)));
   // Told, and the record of it archived: not told again.
   const old = plain(f, 'Told long ago', { priority: 80 }), told = f.s.get("SELECT * FROM events WHERE entity='to-place' LIMIT 1"), columns = Object.keys(told);
   f.s.run(`INSERT INTO archive_events(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, ...columns.map((key) => key === 'id' ? 900_000_000 : key === 'entity_id' ? old : told[key])); look(4 * HOUR); assert.ok(!mail().some((m) => m.body.includes(`${old} (`)));
   const sent = mail().length, many = Array.from({ length: 21 }, (_, n) => plain(f, `One of many ${n}`, { priority: 60 })); look(5 * HOUR); assert.equal(mail().length, sent + 1); look(6 * HOUR); look(7 * HOUR); assert.equal(mail().length, sent + 2, 'twenty in the first, the last one in the next');
   for (const one of many) assert.equal(mail().filter((m) => m.body.includes(`${one} (`)).length, 1, one);
   const all = mail().length; plain(f, 'And this', { priority: 80 }); requestStop(f.s, ['lead']); look(34 * HOUR); assert.equal(mail().length, all, 'nothing in a STOP');
+});
+
+test('the hour starts when a task begins to wait, however old it and the setting are', (t) => {
+  const start = Date.now(); t.mock.timers.enable({ apis: ['Date'], now: start });
+  const f = required(fixture(t), { nudge_escalate: 'hassist' }), levels = (value) => setWorkspaceSettings(f.s, { category_levels: value });
+  const told = (id) => f.s.get("SELECT count(*) n FROM events WHERE entity='to-place' AND entity_id=?", id).n; let hours = 0;
+  const at = (hour) => { t.mock.timers.setTime(start + hour * HOUR); hours = hour; }, look = (after) => { f.as('opus-3', () => tellStalls(f.s, start + (hours + after) * HOUR)); };
+  const begins = (id, what, change) => { change(); assert.ok(placed(f).includes(id), what); look(0.7); assert.equal(told(id), 0, `${what}: not within the hour`); look(1.4); assert.equal(told(id), 1, what); };
+  levels({ levels: { docs: 'tier-2/medium', design: 'tier-2/medium' }, except: ['lead'] });
+  const kept = plain(f, 'Kept by its category', { priority: 80, category: 'docs' }), moved = plain(f, 'Moved', { priority: 80, category: 'design' }), his = plain(f, 'The orchestrator\'s own', { priority: 80, forRole: 'lead' }, 'lead');
+  at(10); look(0); assert.deepEqual(placed(f), []);
+  begins(kept, 'its category loses its level', () => levels({ levels: { design: 'tier-2/medium' }, except: ['lead'] }));
+  at(20); begins(moved, 'moved to a category without one, whose old category then loses its own', () => { change(f, moved, { category: 'scripts' }, 'lead'); levels(null); });
+  at(30); begins(his, 'another takes over as orchestrator', () => setWorkspaceSettings(f.s, { orchestrator: 'opus-2' }));
 });
 
 test('a level wakes the one the task is for, and its time of waiting starts then', async (t) => {
@@ -191,6 +206,9 @@ test('a level wakes the one the task is for, and its time of waiting starts then
   assert.ok(JSON.stringify(got).includes('task-assigned') && JSON.stringify(got).includes(id), JSON.stringify(got));
   const third = since(); give(f, id, { priority: 30 }); assert.equal((await woken(third)).reason, 'timeout', 'another reassignment wakes nobody, as before');
   const fourth = since(); plain(f, 'Made without a level', { forRole: 'opus-1' }); assert.equal((await woken(fourth)).reason, 'timeout', 'one made without a level wakes nobody');
+  // A level the category got after the task was moved there is the setting's, which wakes nobody.
+  const moved = plain(f, 'Moved', { forRole: 'opus-1' }), from = since(); change(f, moved, { category: 'docs' }, 'opus-3'); await new Promise((done) => setTimeout(done, 5)); setWorkspaceSettings(f.s, { category_levels: { levels: { docs: 'tier-2/medium' }, except: [] } });
+  assert.equal((await woken(from)).reason, 'timeout'); setWorkspaceSettings(f.s, { category_levels: null });
   // Both off: the one made wakes as it always did, and a reassignment, a level with it, does not.
   setWorkspaceSettings(f.s, { levels_required: false });
   const fifth = since(), other = plain(f, 'Made with the setting off', { forRole: 'opus-1' }); assert.ok(JSON.stringify(await woken(fifth)).includes(other));

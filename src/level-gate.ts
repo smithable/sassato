@@ -28,10 +28,16 @@ const apart = (s: Store, row: Row): boolean => {
   const who = row.owner ?? row.for_role;
   return !!who && (assistants(s).includes(who) || once(s, ['role', who], () => s.role(who)).kind === 'human');
 };
-/** The tasks a worker or a human has taken that were not released since: they go on, also when they are handed to another. A coordinator's take begins no worker's task. */
-const begun = (s: Store): Set<number> => once(s, ['begun'], () => new Set(s.all(`SELECT t.id,(SELECT e.action FROM events_all e WHERE e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id
-    AND (e.action='released' OR e.action IN ('claimed','gemini-worker-claimed','gemini-review-claimed') AND e.actor NOT IN (SELECT value FROM json_each(?))) ORDER BY e.id DESC LIMIT 1) AS last
-  FROM tasks t WHERE t.workspace_id=? AND t.status NOT IN ('done','dropped') AND t.kind='work' AND t.owner IS NOT NULL`, JSON.stringify(assistants(s)), s.ws).filter((row) => String(row.last).endsWith('claimed')).map((row) => Number(row.id))));
+/** The tasks a worker or a human has taken that were not released since: they go on, also when they are handed to another. A take by who was a coordinator then begins no worker's task, whoever is the orchestrator now. */
+const begun = (s: Store): Set<number> => once(s, ['begun'], () => {
+  const settings = s.all(`SELECT id,json_extract(detail,'$.settings.orchestrator') AS role FROM events_all WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated') ORDER BY id DESC`, s.ws);
+  const coordinator = (e: Row): boolean => coordinators(settings.find((set) => set.id < e.id)?.role).includes(String(e.actor)), taken = new Set<number>();
+  // Each table by its own index, from the few tasks to their events: the view of both may be read whole.
+  const events = ['archive_events', 'events'].flatMap((table) => s.all(`SELECT t.id AS task,e.id,e.action,e.actor FROM tasks t CROSS JOIN ${table} e ON e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id
+    WHERE t.workspace_id=? AND t.status NOT IN ('done','dropped') AND t.kind='work' AND t.owner IS NOT NULL AND e.action IN ('claimed','gemini-worker-claimed','gemini-review-claimed','released')`, s.ws));
+  for (const e of events.sort((a, b) => a.id - b.id)) if (e.action === 'released') taken.delete(Number(e.task)); else if (!coordinator(e)) taken.add(Number(e.task));
+  return taken;
+});
 const held = (s: Store, row: Row): boolean => !!row.owner && (['doing', 'review'].includes(String(row.status)) || begun(s).has(Number(row.id)));
 /** With levels_required: work that is asked for a level and has none, whoever it is for. */
 const unlevelled = (s: Store, row: Row): boolean => !mustOf(row) && ruled(row) && required(s) && !categoryLevel(s, row);
@@ -80,19 +86,22 @@ export const placeLine = (row: Row): string => `  T${row.id} (version ${row.vers
 
 const levelled = (s: Store, row: Row): boolean => !!mustOf(row) || !!categoryLevel(s, row);
 const change = (s: Store, row: Row, { before = {}, after = {} }: Row): number => Number(levelled(s, { ...row, ...after })) - Number(levelled(s, { ...row, ...before }));
-/** With levels_required: whether this event of a task gave it a level, so that it is ready from then on. */
-export const gaveLevel = (s: Store, id: string, action: string, detail: Row): boolean => required(s) && ['updated', 'reassigned'].includes(action) && change(s, s.task(id), detail) > 0;
+/** With levels_required: whether this event of a task, at this time, gave it a level, so that it is ready from then on. A level its category was given since came from the setting, which wakes nobody. */
+export const gaveLevel = (s: Store, id: string, action: string, at: string, detail: Row): boolean => required(s) && ['updated', 'reassigned'].includes(action) && change(s, s.task(id), detail) > 0
+  && (!!mustOf({ ...s.task(id), ...detail.after }) || floorsChanged(s) <= Date.parse(at));
 /** What a task's level is read from. */
 const LEVEL_KEYS = ['needs', 'must_effort', 'category', 'work_type', 'title', 'human_only'];
-/** With levels_required: when something the task's level is read from last changed, in the task or in the levels of the categories; 0 when nothing did. So a wait is never counted from too early. */
+/** With levels_required: when something the task's level is read from last changed, in the task, in the levels of the categories or in who the orchestrator is; 0 when nothing did. So a wait is never counted from too early. */
 export function levelChanged(s: Store, id: string): number {
   if (!required(s)) return 0;
   const own = s.get(`SELECT max(created_at) AS at FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('updated','reassigned')
     AND (${LEVEL_KEYS.map((key) => `instr(detail,'"${key}"')`).join(' OR ')})`, s.ws, id)?.at;
-  return Math.max(Date.parse(String(own ?? 0)) || 0, mustOf(s.task(id)) ? 0 : floorsChanged(s));
+  return Math.max(Date.parse(String(own ?? 0)) || 0, mustOf(s.task(id)) ? 0 : Math.max(floorsChanged(s), changed(s, 'orchestrator')));
 }
-const floorsChanged = (s: Store): number => once(s, ['category-levels-changed'], () => Date.parse(String(s.get(`SELECT max(created_at) AS at FROM events_all WHERE workspace_id=? AND entity='workspace'
-  AND action='settings-updated' AND json_extract(detail,'$.before.category_levels') IS NOT json_extract(detail,'$.settings.category_levels')`, s.ws)?.at ?? 0)) || 0);
+/** When a human last changed this setting. */
+const changed = (s: Store, key: 'category_levels' | 'orchestrator'): number => once(s, ['setting-changed', key], () => Date.parse(String(s.get(`SELECT max(created_at) AS at FROM events_all WHERE workspace_id=? AND entity='workspace'
+  AND action='settings-updated' AND json_extract(detail,'$.before.${key}') IS NOT json_extract(detail,'$.settings.${key}')`, s.ws)?.at ?? 0)) || 0);
+const floorsChanged = (s: Store): number => changed(s, 'category_levels');
 
 /** When levels_required was last switched on. */
 const switchedOn = (s: Store): number => Date.parse(String(s.get(`SELECT max(created_at) at FROM events_all WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'
