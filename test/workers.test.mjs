@@ -28,7 +28,7 @@ import { assertRunsOn, noPlace, openStart, placesTaken, requestStart } from '../
 import { startAll } from '../dist/supervisor-startall.js';
 import { startNext } from '../dist/supervisor-next.js';
 import { startOutcome, successorRound } from '../dist/supervisor-successor.js';
-import { idleBlocker, idleRequest } from '../dist/supervisor-idle.js';
+import { idleBlocker, idleRequest, tellKept } from '../dist/supervisor-idle.js';
 import { assertBySetting, freeName, waitsForRoom, workersRound } from '../dist/supervisor-workers.js';
 import { assertFinishStart, reportLong, returnPicked } from '../dist/supervisor-next.js';
 import { nextSettings, storeNext } from '../dist/role-next.js';
@@ -426,6 +426,40 @@ test('the log says why a name under the setting is kept, once for each time the 
   f.round(io); f.round(io); assert.deepEqual(kept(), [`opus-1 holds ${id} (open)`], 'once, and not for a name outside the setting');
   set(f, id, { status: 'doing' }); f.round(io); f.round(io); assert.deepEqual(kept(), [`opus-1 holds ${id} (doing)`]);
   set(f, id, { status: 'done' }); f.round(io); assert.deepEqual(kept(), [], 'nothing keeps it');
+});
+
+test('a worker that only its mail keeps is named in the report with the reason, and told once what to acknowledge (T4844)', (t) => {
+  const f = moved(t, `${NEW}=3`, ['opus-1', 'opus-2']), later = Date.now() + 11 * 60_000;
+  const tell = (at = later) => f.as('lead', () => tellKept(f.s, at)).map((x) => `${x.role} ${x.mail}`), kept = () => workersReport(f.s).kept;
+  f.done('opus-1', 'docs'); f.live('opus-1', { model: NEW }); f.live('opus-3', { model: NEW });
+  const held = f.task('Work', { owner: 'opus-2' }); f.live('opus-2', { model: NEW });
+  const old = ['opus-1', 'opus-2', 'opus-3'].map((role) => f.as('human', () => send(f.s, [role], 'For your information', {})).id);
+  f.s.run("UPDATE receipts SET state='read'");
+  assert.deepEqual(kept(), [{ role: 'opus-1', reason: `has mail not done: ${old[0]}` }, { role: 'opus-3', reason: `has mail not done: ${old[2]}` }], 'opus-2 has work');
+  assert.match(f.run(['workers']).stdout, new RegExp(`With no task, and kept:\n  opus-1 has mail not done: ${old[0]}\n`));
+  assert.deepEqual(tell(Date.now() + 9 * 60_000), [], 'the mail is not ten minutes old');
+  f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,'opus-1','gate','[]','running',1,1,1,?,?)", f.s.ws, process.pid, new Date().toISOString());
+  assert.deepEqual(tell(), [], 'its job still runs');
+  f.s.run('DELETE FROM jobs');
+  assert.deepEqual(tell(), [`opus-1 ${old[0]}`], 'not opus-2, which has work, nor opus-3, which nobody lets finish');
+  const said = f.s.get('SELECT * FROM messages ORDER BY id DESC LIMIT 1');
+  assert.equal(said.urgent, 1); assert.match(said.body, new RegExp(`keeps you from ending and your place from other work: ${old[0]}\\. .*sassato ack M1 M2`));
+  assert.deepEqual(tell(later + HOURS), [], 'once for the generation');
+  f.s.run("UPDATE receipts SET state='done' WHERE recipient='opus-1'");
+  assert.equal(finish(f, 'opus-1'), 'retire', 'acknowledged, it ends'); assert.equal(f.s.task(held).status, 'open');
+});
+
+test('a task for a kind that does no such work says so when it is written, and is written all the same (T4783)', (t) => {
+  const f = moved(t, `${NEW}=1,${PAIR}=2`, ['opus-1', 'sonnet-opus-1']);
+  const add = (...more) => f.run(['add', 'For a kind', '--json', ...more]), said = /is for 'sonnet-opus-\*', and no worker of that kind does it: it asks for (.+?)\. It waits/;
+  const unset = add('--for', 'sonnet-opus-*');
+  assert.equal(unset.status, 0, unset.stderr);
+  assert.equal(said.exec(unset.stdout + unset.stderr)?.[1], 'opus, as --needs is not set');
+  const id = JSON.parse(unset.stdout).id;
+  assert.equal(f.s.task(id).for_kind, 'sonnet-opus-*');
+  for (const fits of [['--for', 'sonnet-opus-*', '--needs', 'sonnet'], ['--for', 'opus-*']]) { const r = add(...fits); assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stdout + r.stderr, /no worker of that kind/, fits.join(' ')); }
+  const changed = f.run(['update', id, '--expect', String(f.s.task(id).version), '--needs', 'sonnet', '--json']);
+  assert.equal(changed.status, 0, changed.stderr); assert.doesNotMatch(changed.stdout + changed.stderr, /no worker of that kind/);
 });
 
 test('a name under the setting is in none of the lists it replaces, and a name that is not keeps them (T4727)', async (t) => {

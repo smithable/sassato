@@ -94,10 +94,12 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
   // Whether an issue may have been made or labelled with no answer, by this export or by the one it repeats: then a failure keeps the claim.
   let asked = false;
   const { mine, hold } = s.tx(() => {
-    const before = last('remote-export');
-    check(!before, `${id} is already exported (${before ? String(before.detail).slice(0, 120) : ''})`, 4);
+    const before = last('remote-export'), sent = before && JSON.parse(String(before.detail)) as { issue: number; repo: string; hold?: string };
+    // T5106: an export whose hold has ended is over, and the task may go out again; while it holds, a PC may be at work on it.
+    check(!sent || !holdOpen(s, sent.hold), `${id} is already exported (issue ${sent?.issue} of ${sent?.repo}, held by ${sent?.hold}). Once its report is read or its issue is closed, sassato remote import ends that, and it can be exported again`, 4);
+    check(!sent || sent.repo === repo, `${id} was exported to ${sent?.repo} before: export it there again with --repo ${sent?.repo}`, 4);
     const claim = last('remote-export-start', 'remote-export-stopped');
-    if (claim?.action === 'remote-export-start') {
+    if (claim?.action === 'remote-export-start' && !(Number(claim.id) < Number(before?.id))) {
       check(clock - Date.parse(String(claim.created_at)) >= EXPORT_MS, `${id} is being exported by another command; if that one was cut off, try again in ten minutes`, 4);
       // The one cut off may have made or labelled its issue, or still do so: only the same place finds it, and only the same queue gives it no second label.
       const earlier = JSON.parse(String(claim.detail)) as { repo: string; queue: string; hold?: string };
@@ -128,7 +130,7 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
     return gh(args, input);
   };
   try {
-    const sent = publish(watched, repo, queue, id, row);
+    const sent = publish(watched, repo, queue, id, row, exportedAs(s, id, repo));
     s.tx(() => {
       stillMine();
       nameHold(s, hold, `a PC's report in issue ${sent.issue} of ${repo}`);
@@ -145,12 +147,19 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
   }
 }
 
-/** The task's issue in the queue: one that is there already (an earlier export was cut off, or somebody made it), or a new one. */
-function publish(gh: Gh, repo: string, queue: Queue, id: string, row: Row): { issue: number; found?: true } {
+/** The issues of the task's exports to this repository, but for the export that `hold` belongs to. */
+const exportedAs = (s: Store, task: string, repo: string, hold?: string): Set<number> => new Set(s.all("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-export'", s.ws, task)
+  .map(e => JSON.parse(String(e.detail)) as Row).filter(d => d.repo === repo && !(hold && d.hold === hold)).map(d => Number(d.issue)));
+
+/** The task's issue in the queue: one that is there already (an earlier export was cut off, or somebody made it), or a new one.
+ * `earlier`: the issues of its exports that are over. Closed ones are left alone, and an open one is settled first (T5106). */
+function publish(gh: Gh, repo: string, queue: Queue, id: string, row: Row, earlier: Set<number>): { issue: number; found?: true } {
   ensureLabels(gh, repo, queue);
   const all = JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', String(LOOKUP), '--json', 'number,title,state,labels'])) as Issue[];
   check(all.length < LOOKUP, `${repo} has ${LOOKUP} issues or more, so an earlier one for ${id} may be missed; nothing is sent`, 4);
-  const found = all.filter(i => i.title.startsWith(`${id} `));
+  const found = all.filter(i => i.title.startsWith(`${id} `) && !(earlier.has(i.number) && i.state === 'CLOSED'));
+  const left = found.find(i => earlier.has(i.number));
+  check(!left, `${id} has issue ${left?.number} from an earlier export, and it is still open: close it, then export again`, 4);
   const open = found.filter(i => i.state !== 'CLOSED');
   // Two open for one task is work given out twice (a request that went out late), and taking one would hide the other.
   check(open.length < 2, `${id} has ${open.length} open issues (${open.map(i => i.number).join(', ')}): close all but one, then export again`, 4);
@@ -195,8 +204,10 @@ function liftHolds(s: Store, gh: Gh, repo: string, clock: number): string[] {
   for (const { id, task, action, created_at, hold, issue } of held.values()) {
     // An export still under way, or cut off less than ten minutes ago, is left alone.
     if (action === 'remote-export-start' && clock - Date.parse(String(created_at)) < EXPORT_MS) continue;
-    const found = all.filter(i => i.number === issue || i.title.startsWith(`${task} `));
     const atWork = (i: Issue): boolean => i.state !== 'CLOSED' && queueNames.some(q => ['ready', 'taken', 'reported'].some(l => i.labels?.some(have => have.name === `${q}-${l}`)));
+    // T5106: an issue of an earlier export says nothing of this one, its report read long ago included, unless it is at work again.
+    const earlier = exportedAs(s, String(task), repo, hold);
+    const found = all.filter(i => (i.number === issue || i.title.startsWith(`${task} `)) && (!earlier.has(i.number) || atWork(i)));
     if (!found.length || found.some(atWork)) continue;
     const read = s.all("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-import'", s.ws, String(task))
       .map(e => JSON.parse(String(e.detail)) as Row).find(d => ofRepo(d) && found.some(i => i.number === d.issue));

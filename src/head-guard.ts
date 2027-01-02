@@ -25,6 +25,17 @@ export function headClaims(text: string, repositories: Record<string, string>): 
   return claims.slice(0, MAX_LINES);
 }
 
+// Right after its pull request, with no more than these words between: app#7 at HASH, app#7 (head HASH).
+const BESIDE = /((?:https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/|[\w./-]+#)\d{1,7})[\s(:,]*(?:(?:at|is|fix|head|sha|commit)[\s:]+){0,3}$/i;
+/** The pull requests that the text writes a commit right beside, each with that commit. */
+function beside(text: string, repositories: Record<string, string>): { pull: PullRef; hash: string }[] {
+  return text.split('\n').flatMap(line => [...line.matchAll(HASH)].flatMap(m => {
+    const named = BESIDE.exec(line.slice(0, m.index))?.[1], pull = named && readReferences(named, repositories).refs[0];
+    return pull ? [{ pull, hash: m[0].toLowerCase() }] : [];
+  }));
+}
+const sameCommit = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
+
 function githubHead(pull: PullRef): { state: string; head: string } | undefined {
   const run = spawnSync('gh', ['pr', 'view', String(pull.number), '-R', pull.repo, '--json', 'state,headRefOid'],
     { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', shell: false, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GH_PROMPT_DISABLED: '1' } });
@@ -39,12 +50,21 @@ function githubHead(pull: PullRef): { state: string; head: string } | undefined 
 export function guardWrongHead(text: string, repositories: Record<string, string>, seen: { head?: boolean }): void {
   if (seen.head) return;
   const heads = new Map<string, ReturnType<typeof githubHead>>();
-  const lines: string[] = [];
-  for (const { pull, hashes } of headClaims(text, repositories)) {
+  const headOf = (pull: PullRef) => {
     if (!heads.has(pullName(pull))) heads.set(pullName(pull), githubHead(pull));
-    const gh = heads.get(pullName(pull));
+    return heads.get(pullName(pull));
+  };
+  const lines: string[] = [], pairs = beside(text, repositories);
+  // T4835: a mail on two pull requests names the commit of the first on the line of the second. It is the first's, and no
+  // claim on the second, only when all of this holds: the mail writes it right beside the first and nowhere beside the
+  // second, the two are of different repositories (so it is no old head of the second), and GitHub says it is the first's head.
+  const anothers = (pull: PullRef, hash: string): boolean => !pairs.some(p => pullName(p.pull) === pullName(pull) && sameCommit(p.hash, hash))
+    && pairs.some(p => p.pull.repo.toLowerCase() !== pull.repo.toLowerCase() && sameCommit(p.hash, hash) && !!headOf(p.pull)?.head.startsWith(hash));
+  for (const { pull, hashes } of headClaims(text, repositories)) {
+    const gh = headOf(pull);
     if (!gh || gh.state !== 'OPEN' || hashes.some(h => gh.head.startsWith(h))) continue;
-    lines.push(`${pullName(pull)}: the mail names ${hashes.join(', ')}, GitHub's head is ${gh.head.slice(0, 12)}`);
+    const wrong = hashes.filter(h => !anothers(pull, h));
+    if (wrong.length) lines.push(`${pullName(pull)}: the mail names ${wrong.join(', ')}, GitHub's head is ${gh.head.slice(0, 12)}`);
   }
   if (!lines.length) return;
   check(false, `Not sent: the commit this names as a head is not the pull request's head.\n  ${lines.join('\n  ')}\nIf it is right, repeat it with --seen-head`, 4);

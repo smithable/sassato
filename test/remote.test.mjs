@@ -348,6 +348,35 @@ test('a closed issue of the task is refused, and exported once it is open again'
   assert.equal(remoteExport(fable, task.id, {}).found, true);
 });
 
+test('a task that came back from a PC can go out again as a new issue, and the old one says nothing of it (T5106)', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable'), nowMs = Date.now();
+  const task = addTask(fable, {}), first = remoteExport(fable, task.id, {});
+  const issues = change => { const st = state(); change(st.issues); writeFileSync(file, JSON.stringify(st)); };
+  assert.throws(() => remoteExport(fable, task.id, {}), new RegExp(`already exported \\(issue 1 of .*held by ${first.hold}\\)\\. Once its report is read or its issue is closed`));
+  // Its report is read, and the issue left open: it is closed first.
+  issues(list => Object.assign(list[0], { labels: ['pc-reported'], comments: [{ url: 'u1', body: 'Blocked: no key here.' }] }));
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+  assert.throws(() => remoteExport(fable, task.id, {}), /has issue 1 from an earlier export, and it is still open: close it/);
+  assert.equal(human.task(task.id).status, 'open', 'a refusal holds nothing');
+  issues(list => { list[0].state = 'CLOSED'; });
+  assert.throws(() => remoteExport(fable, task.id, { repo: 'other/place' }), /was exported to smithable\/smithable-private before/);
+  // Cut off as the new issue is made, then repeated: the one that was made is found, and the closed one is not taken for it.
+  const lost = (args, input) => { const out = gh(args, input); if (args[0] === 'issue' && args[1] === 'create') throw new Error('no answer in time'); return out; };
+  assert.throws(() => remoteExport(fable, task.id, { gh: lost, nowMs }), /no answer in time/);
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: nowMs + 60_000 }), /being exported by another command/);
+  const again = remoteExport(fable, task.id, { nowMs: nowMs + 10 * 60_000 });
+  assert.deepEqual([again.issue, again.found, state().issues.length], [2, true, 2]);
+  assert.notEqual(again.hold, first.hold);
+  // The first issue's report was read long ago and it is closed: neither lifts the new hold, its own issue does.
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  assert.equal(human.task(task.id).status, 'blocked');
+  issues(list => { list[0].state = 'OPEN'; list[0].labels = ['pc-taken']; list[1].state = 'CLOSED'; });
+  assert.deepEqual(remoteImport(fable, {}).released, [], 'the old issue is at work again');
+  issues(list => { list[0].state = 'CLOSED'; });
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+  assert.equal(remoteExport(fable, task.id, {}).issue, 3);
+});
+
 test('an issue already in the other queue is not recorded as sent to this one', t_ => {
   const { as, state, file } = setup(t_), fable = as('fable');
   const task = addTask(fable, {}), st = state();
