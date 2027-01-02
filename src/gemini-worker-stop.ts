@@ -1,6 +1,6 @@
 import type { ExecFileException } from 'node:child_process';
 
-/** How a worker's CLI ended, in our own words alone: its output can hold the assignment, file text or credentials. */
+/** How a worker's CLI ended, as its task's history keeps it: in our own words alone, for its output can hold the assignment or file text. */
 export interface GeminiWorkerStop { exit: number | null; signal: string | null; reason: string; relay: boolean; ms: number }
 
 const unknown = 'no known reason';
@@ -9,7 +9,7 @@ const exits: ReadonlyMap<number, string> = new Map([
   [41, 'sign-in refused'], [42, 'input refused'], [44, 'sandbox failed'], [52, 'settings refused'], [53, 'turn limit reached'],
   [54, 'a tool failed'], [55, 'folder not trusted'], [130, 'cancelled'], [199, 'asked to be started again'],
 ]);
-/** What an exit without a meaning is known by. The first that matches counts, and only its words leave the launcher. */
+/** What an exit without a meaning is known by. The first that matches counts, and only its words are kept. */
 const signs: readonly (readonly [RegExp, string])[] = [
   [/^unshare: /m, 'the sandbox could not be made'],
   [/Gemini worker inference was refused or unavailable/, 'the model channel refused or failed'],
@@ -29,9 +29,4 @@ export function geminiWorkerStop(error: ExecFileException | null, output: string
     : typeof code === 'string' ? 'it could not be started'
     : error?.killed ? 'stopped by the launcher' : unknown;
   return { exit, signal: error?.signal ?? null, reason, relay, ms };
-}
-
-export function geminiWorkerStopText({ exit, signal, reason, relay, ms }: GeminiWorkerStop): string {
-  return `${exit === null ? signal ?? 'no exit code' : `exit ${exit}`} after ${(ms / 1000).toFixed(1)} s, ${reason}; ` +
-    `the relay ${relay ? 'was' : 'was never'} authenticated`;
 }

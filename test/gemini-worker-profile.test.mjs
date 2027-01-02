@@ -28,10 +28,11 @@ import { createGeminiWorkerVertexAuthorization } from '../dist/gemini-worker-ver
 import { stageGeminiWorkerRuntime } from '../dist/gemini-worker-runtime.js';
 import { preflightGeminiWorker, rehearseGeminiWorkerCompletion } from '../dist/gemini-worker-preflight.js';
 import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completion.js';
-import { acquireLaunchLock } from '../dist/launch.js';
+import { launchLockPath } from '../dist/launch-admission.js';
+import { acquireLaunchLock, unlockLaunch } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { openReads } from '../dist/supervisor-reads.js';
-import { addTask, blockTask, claimGeminiWorker, noteTask, submitTask, updateTask } from '../dist/tasks.js';
+import { addTask, blockTask, claimGeminiWorker, noteTask, releaseTask, renewTask, submitTask, updateTask } from '../dist/tasks.js';
 import { issueStandingGrant, previewStandingGrant, reconcileStandingUse, renderStandingGrants, revokeStandingGrant, showStandingGrant } from '../dist/standing-grants.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 
@@ -906,30 +907,32 @@ console.log(JSON.stringify({ session_id: 'fixture', response: ${JSON.stringify(J
 `;
 }
 
-function syntheticVertex(f, worker) {
+/** `filesFirst`: the worker's part runs before the model is asked, as the CLI does it. */
+function syntheticVertex(f, worker, { signIn = 200, model = 200, filesFirst = false } = {}) {
   const vertex = vertexCredentialFixture(f.dir);
   const preload = join(f.dir, 'launcher-transport.mjs');
   const event = { candidates: [{ content: { role: 'model', parts: [{ text: 'synthetic inference' }] } }] };
   writeFileSync(preload, `
 globalThis.fetch = async (target, init) => {
   if (init.method !== 'POST' || init.redirect !== 'error') throw new Error('Unexpected fixture request options');
-  if (target.href === 'https://oauth2.googleapis.com/token') return Response.json(${JSON.stringify(refreshedFixture)});
+  if (target.href === 'https://oauth2.googleapis.com/token') return Response.json(${JSON.stringify(refreshedFixture)}, { status: ${signIn} });
   if (target.href === ${JSON.stringify('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' + vertex.serviceAccount + ':generateAccessToken')} &&
       init.headers.authorization === ${JSON.stringify('Bearer ' + userAccessToken)}) return Response.json(${JSON.stringify(issuedFixture())});
   if (target.href === ${JSON.stringify('https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'))} &&
       init.headers.authorization === ${JSON.stringify('Bearer ' + vertexAccessToken)}) {
     return new Response(${JSON.stringify('data: ' + JSON.stringify(event) + '\n\n')}, {
-      headers: { 'content-type': 'text/event-stream' },
+      status: ${model}, headers: { 'content-type': 'text/event-stream' },
     });
   }
   throw new Error('Unexpected fixture target');
 };
 `);
-  const script = `
+  const inference = `
 const response = await fetch('https://gemini-worker.invalid/v1beta1/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse',
   { method: 'POST', body: ${JSON.stringify(inferenceBody)} });
 if (!(await response.text()).includes('synthetic inference')) process.exit(1);
-` + worker;
+`;
+  const script = filesFirst ? worker + inference : inference + worker;
   return { vertex, preload, script };
 }
 
@@ -1002,9 +1005,9 @@ for (const [purpose, verdict, review, invalid] of [
   });
 }
 
-function openLaunch(f, forRole, worker, first, changes = {}) {
+function openLaunch(f, forRole, worker, first, upstream, changes = {}) {
   const { id: task, version: taskVersion } = addTask(f.s, { title: 'Synthetic open build', forRole });
-  const { vertex, preload, script } = syntheticVertex(f, worker);
+  const { vertex, preload, script } = syntheticVertex(f, worker, upstream);
   const profile = { claimOpen: true, taskVersion, runtimeMode: 'plain', vertex, assignment: assignmentFixture(f.dir),
     toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) }, expiresAt: Date.now() + 60_000, ...changes };
   const events = action => f.s.all('SELECT actor,detail FROM events WHERE action=? ORDER BY id', action)
@@ -1047,7 +1050,7 @@ for (const forRole of ['gemini-worker', undefined]) {
     const { task, taskVersion, profile, events, start } = openLaunch(f, forRole, 'process.exit(1);');
     const output = start();
     assert.equal(output.status, 4, output.stderr);
-    assert.match(output.stderr, /did not complete with a verified relay/);
+    assert.match(output.stderr, /CLI exited with code 1 and its file relay never signed in/);
     const returned = f.s.task(task);
     assert.equal(returned.status, 'open');
     assert.equal(returned.owner, null);
@@ -1066,6 +1069,65 @@ for (const forRole of ['gemini-worker', undefined]) {
   });
 }
 
+const relayMissing = /file relay never signed in to the launcher\.\n(?:It ended before[^\n]*\n)?Nobody signs that relay in by hand[^\n]*operator who prepared the profile can mend it/;
+const vertexRefused = /sign-in to Vertex was refused or out of reach\. The human whose Google sign-in[^\n]*can mend it/;
+/** A made-up key, put together here so that no scanner takes the file for a leak. */
+const madeUpKey = ['AI', 'za', 'Sy0'.repeat(12)].join('');
+/** The refusal's text as an operator reads it. */
+const said = ({ status, stderr }) => { assert.equal(status, 4, stderr); return `${JSON.parse(stderr).error}\n`; };
+/** Written before the exit, whatever the pipe does. */
+const failing = (words, code) => `import { writeSync } from 'node:fs'; writeSync(2, ${JSON.stringify(words)}); process.exit(${code});`;
+
+for (const [what, worker, expected, absent = []] of [
+  ['its exit code and last words', failing('Starting\n\u001b[31mError: settings.json is not valid\u001b[0m\n', 7),
+    [/CLI exited with code 7 /, relayMissing, /\nThe last lines the CLI wrote on stderr:\n  \| Starting\n  \| Error: settings\.json is not valid\n/], [vertexRefused, /\[31m/, /wrote nothing/]],
+  ['that it wrote nothing', failing('', 9), [/CLI exited with code 9 /, relayMissing, /\nThe CLI wrote nothing on stderr\.\n/], [/last lines/]],
+  ['the end of a very long text', failing(Array.from({ length: 80 }, (_, n) => `line ${n} ${'word '.repeat(200)}`).join('\n'), 5),
+    [/CLI exited with code 5 /, /  \| line 72 word/, /  \| line 79 word[^\n]*…\n/], [/line 71 /]],
+  ['no key, token or address to sign in at', failing(`key ${madeUpKey} refused\nplain words\nrefresh_token: tulip\nlast words\n`
+    + 'Open https://accounts.example.com/o/oauth2/auth?code=tulip or accounts.example.com/device as someone@example.com\n', 6),
+    [/CLI exited with code 6 /, /\[a line left out: it may hold a key or a password\]/, /  \| Open \[address\] or \[address\] as \[address\]\n/],
+    [new RegExp(madeUpKey.slice(0, 12)), /tulip/, /example\.com/]],
+  ['a relay that never signed in, by itself', 'process.exit(0);', [/CLI exited with code 0 and /, relayMissing], [vertexRefused]],
+  ['a signal', "process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000);", [/CLI was ended by SIGTERM /, relayMissing]],
+]) {
+  test(`a failed operator launch says ${what} (T7161)`, linux, t => {
+    const f = fixture(t), { task, events, start } = openLaunch(f, undefined, worker), text = said(start());
+    for (const words of expected) assert.match(text, words);
+    for (const words of absent) assert.doesNotMatch(text, words);
+    assert.ok(text.length < 3500, `${text.length} characters`);
+    assert.equal(f.s.task(task).status, 'open'); assert.equal(events('gemini-worker-claim-released').length, 1);
+  });
+}
+
+for (const [what, upstream, expected, absent] of [
+  ['the refused sign-in to Vertex', { signIn: 400 }, vertexRefused, /with status/],
+  ['the status Vertex answered with', { model: 404 }, /Vertex answered the last request to the model with status 404\./, vertexRefused],
+]) {
+  test(`a failed operator launch names ${what} beside a relay that had signed in (T7161)`, linux, t => {
+    const f = fixture(t), text = said(openLaunch(f, undefined, completingWorker('builder'), undefined, { ...upstream, filesFirst: true }).start());
+    assert.match(text, /CLI exited with code 1 after its file relay had signed in\./);
+    assert.match(text, expected); assert.doesNotMatch(text, absent); assert.doesNotMatch(text, relayMissing);
+    assert.match(text, /\n  \| .*inference was refused or unavailable/);
+  });
+}
+
+test('a CLI that dies with the relay open is named, not the connection it broke (T7161)', linux, t => {
+  // An answer nobody read is left in the socket, so its end is a reset for the launcher.
+  const dying = `
+import { readFileSync, writeSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import { join } from 'node:path';
+const settings = JSON.parse(readFileSync(join(process.env.HOME, '.gemini', 'settings.json')));
+const [address, ticket] = settings.mcpServers['sassato-worker-files'].args.slice(-2);
+const socket = createConnection(address).pause();
+socket.write(readFileSync(ticket)); socket.write(${JSON.stringify(JSON.stringify(initialize) + '\n')});
+setTimeout(() => { writeSync(2, 'Bad settings\\n'); process.exit(7); }, 500);
+`;
+  const text = said(openLaunch(fixture(t), undefined, dying).start());
+  assert.match(text, /CLI exited with code 7 after its file relay had signed in\.\n/); assert.match(text, /  \| Bad settings\n/);
+});
+
 /** T7055: the relay starts building jobs on a standing grant made from the first job's profile. */
 function standingBuild(t, worker = completingWorker('builder'), grantChanges = {}) {
   const f = fixture(t), role = 'gemini-worker';
@@ -1075,9 +1137,11 @@ function standingBuild(t, worker = completingWorker('builder'), grantChanges = {
   git('remote', 'add', 'origin', 'https://github.com/example/fixture.git');
   const ordinary = { category: 'engine', must: 'tier-3/medium' };
   const job = (options = {}) => addTask(f.s, { title: 'Synthetic ordinary build', forRole: role, ...ordinary, ...options }).id;
-  const { vertex, preload, script } = syntheticVertex(f, worker);
+  // A crash fixture must survive the relay's death even in the middle of registration.
+  const { vertex, preload, script } = syntheticVertex(f, worker ?? '');
+  const source = worker === null ? 'setInterval(() => {}, 1000);' : script;
   const base = { claimOpen: true, runtimeMode: 'plain', vertex, assignment: assignmentFixture(f.dir),
-    toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) } };
+    toolPolicy: { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, source)) } };
   const write = (task, changes = {}) => f.write(task, { ...base, taskVersion: f.s.task(task).version, expiresAt: Date.now() + 60_000, ...changes });
   const spec = (changes = {}, inProfile = {}) => {
     const path = join(f.dir, 'grant.json');
@@ -1125,18 +1189,18 @@ for (const [name, runtimeMode, worker, exit, signal, reason, relay] of [
   ['the CLI ended well and never used the relay', 'plain', '', 0, null, 'it ended as if all went well', false],
   ['the CLI was killed', 'plain', "process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000);", null, 'SIGTERM', 'no known reason', false],
 ]) {
-  test(`a failed launch says why in words of its own: ${name} (T7114)`, { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces) }, t => {
+  test(`a failed launch is kept in the task's history in words of our own: ${name} (T7114)`, { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces) }, t => {
     const f = fixture(t);
-    const { task, events, start } = openLaunch(f, 'gemini-worker', `console.error(${JSON.stringify(privateWords)});\n${worker}`, [], { runtimeMode });
+    const { task, events, start } = openLaunch(f, 'gemini-worker', `console.error(${JSON.stringify(privateWords)});\n${worker}`, [], undefined, { runtimeMode });
     const output = start();
     assert.equal(output.status, 4, output.stderr);
-    assert.match(output.stderr, new RegExp(`: ${exit === null ? signal : `exit ${exit}`} after \\d+\\.\\d s, ${reason}; the relay ${relay ? 'was' : 'was never'} authenticated`));
-    assert.ok(!(output.stderr + output.stdout).includes(privateWords));
+    assert.match(JSON.parse(output.stderr).error, new RegExp(`\\nThe CLI ran for \\d+\\.\\d s: ${reason}\\.\\n`));
     const [{ actor, role, profile_digest: digest, ms, ...record }, ...more] = events('gemini-worker-stopped');
     assert.deepEqual([actor, role, more.length], ['human', 'gemini-worker', 0]);
     assert.match(digest, /^[a-f0-9]{64}$/);
     assert.ok(Number.isInteger(ms) && ms >= 0);
     assert.deepEqual(record, { exit, signal, reason, relay });
+    assert.equal(f.s.get('SELECT count(*) AS n FROM events WHERE detail LIKE ?', `%${privateWords}%`).n, 0);
     assert.equal(f.s.task(task).status, 'open');
   });
 }
@@ -1144,22 +1208,86 @@ for (const [name, runtimeMode, worker, exit, signal, reason, relay] of [
 test('a failed building job gives its task back and the next try needs no new word (T7055)', linux, t => {
   const f = standingBuild(t, 'process.exit(1);'), task = f.job();
   for (const n of [1, 2]) {
-    assert.match(f.start(task).stderr, /did not complete with a verified relay/);
+    assert.match(f.start(task).stderr, /CLI exited with code 1 and its file relay never signed in/);
     assert.equal(f.s.task(task).status, 'open'); assert.deepEqual(f.uses(), Array(n).fill('failed'));
   }
   assert.deepEqual(f.onTask(task).map(use => use.outcome), ['started', 'failed', 'started', 'failed']);
 });
 
-test('what a killed launcher left holds the grant until the human settles it (T7055)', linux, async t => {
-  const f = standingBuild(t, 'setInterval(() => {}, 1000);'), task = f.job(), child = f.start(task, {}, { run: spawn }), closed = once(child, 'close');
+async function waitGone(pid) {
+  for (let n = 0; processIdentity(pid); n++) {
+    assert.ok(n < 200, 'fixture process did not stop');
+    await delay(50);
+  }
+}
+
+async function interruptBuild(t) {
+  const f = standingBuild(t, null), task = f.job();
+  const child = f.start(task, {}, { run: spawn }), closed = once(child, 'close');
+  let pid, start;
+  t.after(() => {
+    child.kill('SIGKILL');
+    if (pid && processIdentity(pid) === start) process.kill(pid, 'SIGKILL');
+  });
   await f.started(task);
-  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/, 'one job at a time');
-  const { pid } = f.s.get('SELECT pid FROM sessions WHERE role=?', f.role);
-  child.kill('SIGKILL'); process.kill(pid, 'SIGKILL'); await closed;
-  for (let n = 0; processIdentity(pid) || processIdentity(child.pid); n++) { assert.ok(n < 100); await delay(50); }
+  ({ pid, process_start: start } = f.s.get('SELECT * FROM sessions WHERE role=?', f.role));
   assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
-  assert.deepEqual(f.uses(), ['unknown']); assert.equal(f.s.task(task).status, 'doing');
-  reconcileStandingUse(f.s, f.grant, 'GU1', 'failed'); assert.deepEqual(f.uses(), ['failed']);
+  child.kill('SIGKILL');
+  await closed;
+  await waitGone(child.pid);
+  assert.equal(processIdentity(pid), start);
+  const kill = async () => { process.kill(pid, 'SIGKILL'); await waitGone(pid); };
+  return { f, task, kill };
+}
+
+test('a live worker holds the use, then a replacement grant recovers the renewed claim and original binding (T7067)', linux, async t => {
+  const { f, task, kill } = await interruptBuild(t);
+  revokeStandingGrant(f.s, f.grant);
+  const by = previewStandingGrant(f.s, f.spec()).grant;
+  issueStandingGrant(f.s, by);
+  const next = f.job();
+  assert.match(f.start(next, {}, { by }).stderr, /in-flight or unreconciled use/);
+  assert.throws(() => unlockLaunch(f.s, [f.role]), /still running/);
+  assert.deepEqual(f.uses(), ['unknown']);
+  await kill();
+  renewTask(f.s, task); renewTask(f.s, task);
+  assert.match(f.start(next).stderr, /not active/);
+  assert.deepEqual(f.uses(), ['unknown']);
+  assert.match(f.start(next, {}, { by }).stderr, /a human clears it with launch-unlock/);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.deepEqual(f.onTask(task).map(use => [use.outcome, use.interrupted]), [['started', undefined], ['failed', true]]);
+  assert.equal(f.s.task(task).status, 'open');
+  assert.equal(f.s.task(task).owner, null);
+  assert.equal(f.s.task(task).lease_until, null);
+  assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions WHERE ended_at IS NULL').n, 0);
+  assert.deepEqual(unlockLaunch(f.s, [f.role]).unlocked, [f.role]);
+});
+
+test('a task edited during its interrupted job keeps its lease (T7067)', linux, async t => {
+  const { f, task, kill } = await interruptBuild(t);
+  updateTask(f.s, task, { version: f.s.task(task).version, body: 'More work' });
+  const edited = renewTask(f.s, task);
+  await kill();
+  assert.match(f.start(f.job()).stderr, /launch-unlock/);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.equal(f.s.task(task).version, edited.version);
+  assert.equal(f.s.task(task).lease_until, edited.lease_until);
+});
+
+test('a later job of the same role and task keeps its own claim and binding (T7067)', linux, async t => {
+  const { f, task, kill } = await interruptBuild(t);
+  await kill();
+  const first = f.s.get('SELECT * FROM checkout_bindings WHERE released_at IS NULL');
+  f.s.run('UPDATE checkout_bindings SET released_at=? WHERE id=?', new Date().toISOString(), first.id);
+  releaseTask(f.s, task, 'Returned by hand');
+  const later = claimGeminiWorker(f.s, task, f.role, f.s.task(task).version);
+  f.s.run('INSERT INTO checkout_bindings SELECT ?,workspace_id,task_id,role,checkout_id,working_dir,cwd_device,cwd_inode,session_row_id,provider,provider_session_id,mode,created_at,NULL FROM checkout_bindings WHERE id=?', 'later', first.id);
+  assert.notEqual(f.start(f.job()).status, 0);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.equal(f.s.task(task).version, later.version);
+  assert.equal(f.s.task(task).status, 'doing');
+  assert.equal(f.s.get("SELECT released_at FROM checkout_bindings WHERE id='later'").released_at, null);
 });
 
 /** A launcher that meets `act` in the place of the worker's start: every other program it runs, it runs. */
@@ -1178,8 +1306,73 @@ test('a launcher killed just before the worker starts has written the use, the p
   assert.equal(output.signal, 'SIGKILL', output.stderr);
   assert.deepEqual(f.uses(), ['unknown']); assert.equal(consumed(f), 1);
   assert.deepEqual([f.s.task(task).status, f.s.task(task).owner], ['doing', f.role]);
-  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/, 'nothing starts until the human has looked');
-  reconcileStandingUse(f.s, f.grant, 'GU1', 'failed'); assert.deepEqual(f.uses(), ['failed']);
+  // The machine restarted. The lock is from another boot and one new launch both settles and runs.
+  const path = launchLockPath(f.s, f.role), lock = JSON.parse(readFileSync(path));
+  writeFileSync(path, JSON.stringify({ ...lock, identity: '00000000-0000-0000-0000-000000000000:12' }));
+  const again = f.start(f.job());
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(f.uses(), ['failed', 'succeeded']);
+  assert.equal(f.s.task(task).status, 'open');
+});
+
+test('SIGKILL after spawning but before recording the pid never starts the provider (T7067)', linux, async t => {
+  const f = standingBuild(t, null), task = f.job(), path = join(f.dir, 'pid');
+  const first = atStart(f, `
+    const reader = real(program, args, ...rest);
+    process.getBuiltinModule('fs').writeFileSync(${JSON.stringify(path)}, String(reader.pid));
+    process.kill(process.pid, 'SIGKILL');`);
+  const result = f.start(task, {}, { first });
+  assert.equal(result.signal, 'SIGKILL', result.stderr);
+  const pid = Number(readFileSync(path));
+  assert.ok(pid > 0);
+  const start = processIdentity(pid);
+  t.after(() => { if (start && processIdentity(pid) === start) process.kill(pid, 'SIGKILL'); });
+  await waitGone(pid);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE action='spawned'").n, 0);
+  assert.match(f.start(f.job()).stderr, /launch-unlock/);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.equal(f.s.task(task).status, 'open');
+});
+
+test('a real worker survives a launcher killed during registration and holds the use without a session (T7067)', linux, async t => {
+  const f = standingBuild(t, null), task = f.job(), path = join(f.dir, 'kill.mjs');
+  writeFileSync(path, `import { Store } from '${new URL('../dist/storage.js', import.meta.url).href}';
+const event = Store.prototype.event;
+Store.prototype.event = function (...args) {
+  const result = event.apply(this, args);
+  if (args[0] === 'gemini-worker' && args[2] === 'bound') process.kill(process.pid, 'SIGKILL');
+  return result;
+};`);
+  const result = f.start(task, {}, { first: ['--import', path] });
+  assert.equal(result.signal, 'SIGKILL', result.stderr);
+  const { pid, start } = JSON.parse(f.s.get("SELECT detail FROM events WHERE entity='gemini-launch' AND action='spawned'").detail);
+  t.after(() => { if (processIdentity(pid) === start) process.kill(pid, 'SIGKILL'); });
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+  assert.equal(processIdentity(pid), start);
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
+  assert.throws(() => unlockLaunch(f.s, [f.role]), /still running/);
+  assert.deepEqual(f.uses(), ['unknown']);
+  process.kill(pid, 'SIGKILL');
+  await waitGone(pid);
+  assert.match(f.start(f.job()).stderr, /launch-unlock/);
+  assert.deepEqual(f.uses(), ['failed']);
+  assert.equal(f.s.task(task).status, 'open');
+});
+
+test('legacy uses without a start barrier still need manual reconciliation (T7067)', linux, t => {
+  const f = standingBuild(t), task = f.job(), path = join(f.dir, 'legacy.mjs');
+  // Write the old shape at consumption time. History is append-only.
+  writeFileSync(path, `import { Store } from '${new URL('../dist/storage.js', import.meta.url).href}';
+const event = Store.prototype.event;
+Store.prototype.event = function (...args) {
+  if (args[0] === 'gemini-worker' && args[2] === 'consumed') delete args[3].gated;
+  return event.apply(this, args);
+};`);
+  const first = ['--import', path, ...atStart(f, "process.kill(process.pid, 'SIGKILL');")];
+  assert.equal(f.start(task, {}, { first }).signal, 'SIGKILL');
+  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
+  reconcileStandingUse(f.s, f.grant, 'GU1', 'failed');
+  assert.deepEqual(f.uses(), ['failed']);
 });
 
 test('a launch approved by itself has its profile and claim written before its worker starts, too (T7082)', linux, t => {
@@ -1256,7 +1449,12 @@ test('a use stays open when its claim cannot be given back (T7055)', linux, t =>
   f.s.run("CREATE TRIGGER keep_claim BEFORE UPDATE OF status ON tasks WHEN OLD.status='doing' AND NEW.status='open' BEGIN SELECT RAISE(ABORT,'fixture'); END");
   assert.match(f.start(task).stderr, /its claim could not be released/);
   assert.deepEqual(f.uses(), ['unknown']); assert.equal(f.s.task(task).status, 'doing');
-  assert.match(f.start(f.job()).stderr, /in-flight or unreconciled use/);
+  assert.notEqual(f.start(f.job()).status, 0);
+  assert.deepEqual(f.uses(), ['unknown']);
+  f.s.run('DROP TRIGGER keep_claim');
+  assert.match(f.start(f.job()).stderr, /CLI exited with code 1 and its file relay never signed in/);
+  assert.deepEqual(f.uses(), ['failed', 'failed']);
+  assert.equal(f.s.task(task).status, 'open');
 });
 
 test('a standing grant covers no other setup, guard, lifetime or caller (T7055)', linux, async t => {
@@ -1326,6 +1524,7 @@ test('a standing grant covers only a task somebody has made ordinary (T7055)', l
     ['tier-2 whose category changed after the word', () => { const task = f.job({ must: 'tier-2/medium' }); as('lead', () => noteTask(f.s, task, 'Gemini may build this')); update(task, { category: 'studio' }); return task; }, /has not noted .* as it stands/],
     ['tier-2 whose category asks for another level since the word', () => { const task = f.job({ must: 'tier-2/medium', category: 'scripts' }); as('lead', () => noteTask(f.s, task, 'Gemini may build this')); setWorkspaceSettings(f.s, { category_levels: { levels: { scripts: 'tier-2/high' } } }); return task; }, /has not noted .* as it stands/],
     ['a category filled in from its words', () => { setWorkspaceSettings(f.s, { category_signs: [{ category: 'docs', title: ['handbook'] }] }); return f.job({ category: undefined, title: 'Mend the handbook' }); }, /filled in from its words/],
+    ['tier-2 with a word its writer gave before it was the orchestrator', () => { const task = f.job({ must: 'tier-2/medium' }); as('author', () => noteTask(f.s, task, 'Gemini may build this')); setWorkspaceSettings(f.s, { orchestrator: 'author' }); return task; }, /tier-2 and the orchestrator has not noted/],
     ['a category whose level is higher', () => { setWorkspaceSettings(f.s, { category_levels: { levels: { studio: 'tier-1/high' } } }); return f.job({ category: 'studio' }); }, /asks for tier-1/],
   ]) await t.test(label, () => {
     const task = make(), output = f.start(task);
@@ -1609,6 +1808,40 @@ test('a checkout reservation failure rolls back builder session registration', {
   assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings').n, 0);
   assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', role + '.lock')), false);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+for (const runtimeMode of ['sandbox', 'plain']) {
+  test(`offline worker preflight says the CLI's exit code and last words (${runtimeMode}, T7161)`,
+    { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces) }, async t => {
+      const f = fixture(t);
+      const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, failing('Bad settings\n', 7))) };
+      const reference = f.write(f.leased('gemini-worker'), { runtimeMode, toolPolicy });
+      const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+      await assert.rejects(preflightGeminiWorker(f.s, profile, python), error => error.code === 4 &&
+        /CLI exited with code 7 /.test(error.message) && /  \| Bad settings$/.test(error.message));
+    });
+}
+
+test('a CLI that dies while it is being registered is told by how it ended (T7161)', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker())) };
+  const reference = f.write(f.leased('gemini-worker'), { runtimeMode: 'plain', toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const event = f.s.event;
+  f.s.event = function (entity, ...rest) {
+    const written = event.call(this, entity, ...rest);
+    if (entity === 'session') {
+      const { pid, process_start: start } = this.get('SELECT pid,process_start FROM sessions');
+      process.kill(pid, 'SIGKILL');
+      while (processIdentity(pid) === start);
+    }
+    return written;
+  };
+  // The launcher's own look or the relay's first request registers it, whichever comes first: the relay may have signed in by then.
+  await assert.rejects(preflightGeminiWorker(f.s, profile, python),
+    /^AppError: Gemini worker CLI was ended by SIGKILL (after its file relay had signed in|and its file relay never signed in)/);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+  assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings').n, 0);
 });
 
 const installedRuntime = process.env.SASSATO_TEST_GEMINI_RUNTIME;

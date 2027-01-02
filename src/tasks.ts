@@ -456,6 +456,27 @@ export function checkGeminiWorkerClaim(s: Store, row: Row, role: string, version
     return { act, role, findings };
   });
 }
+// A renewal changes the version but keeps the original claim. Require an unbroken
+// sequence of renewals. An edit, a missing version or a later take leaves it alone.
+export function releaseInterruptedClaim(s: Store, task: string, role: string, version: number): void {
+  s.requireHuman();
+  const current = s.task(task);
+  if (current.status !== 'doing' || current.owner !== role) return;
+  const claim = s.get(`SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
+    AND action='gemini-worker-claimed' AND json_extract(detail,'$.after.version')=?`, s.ws, task, version);
+  check(claim, 'Missing Gemini worker claim record', 4);
+  const { before, after } = JSON.parse(claim.detail);
+  check(after.owner === role && after.status === 'doing' && before.status === 'open', 'Gemini worker claim changed', 4);
+  const changes = s.all(`SELECT action,json_extract(detail,'$.after.version') AS version FROM events_all
+    WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>? AND json_type(detail,'$.after.version') IS NOT NULL ORDER BY id`,
+    s.ws, task, claim.id);
+  if (version + changes.length !== current.version ||
+    changes.some((row, i) => row.action !== 'renewed' || row.version !== version + i + 1)) return;
+  const { owner, reviewed_by, review_note, for_role } = before;
+  change(s, current, { owner, status: 'open', lease_until: null, reviewed_by, review_note, ...(for_role === undefined ? {} : { for_role }) },
+    'gemini-worker-claim-released', { role, claimed_version: version, interrupted: true });
+}
+
 export function claimGeminiWorker(s: Store, task: string, role: string, version: number) {
   return s.tx(() => {
     const row = s.task(task);

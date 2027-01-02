@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { geminiWorkerStop, geminiWorkerStopText } from '../dist/gemini-worker-stop.js';
+import { geminiWorkerStop } from '../dist/gemini-worker-stop.js';
 
 const failed = fields => Object.assign(new Error('Command failed: private words'), { code: 1, killed: false, signal: null, ...fields });
 
-test('an exit without a meaning is known by a sign in the output, and only our words leave (T7114)', () => {
+test('an exit without a meaning is known by a sign in the output, and only our words are kept (T7114)', () => {
   for (const [output, reason] of [
     ['unshare: unshare failed: Operation not permitted', 'the sandbox could not be made'],
     ['{"error":"Gemini worker inference was refused or unavailable"}', 'the model channel refused or failed'],
@@ -15,9 +15,7 @@ test('an exit without a meaning is known by a sign in the output, and only our w
     ['connect ECONNREFUSED 127.0.0.1:1', 'no connection'],
     ['private words of no known kind', 'no known reason'],
   ]) {
-    const stop = geminiWorkerStop(failed({}), output, false, 740);
-    assert.deepEqual(stop, { exit: 1, signal: null, reason, relay: false, ms: 740 });
-    assert.equal(geminiWorkerStopText(stop), `exit 1 after 0.7 s, ${reason}; the relay was never authenticated`);
+    assert.deepEqual(geminiWorkerStop(failed({}), output, false, 740), { exit: 1, signal: null, reason, relay: false, ms: 740 });
   }
 });
 

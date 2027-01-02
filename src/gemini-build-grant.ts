@@ -77,9 +77,13 @@ function filledIn(s: Store, key: string): boolean {
     AND (action='created' OR json_type(detail,'$.after.category') IS NOT NULL) ORDER BY id DESC LIMIT 1`, s.ws, key);
   return !last || last.filled !== null;
 }
+/** Who was the orchestrator when an event was written. */
+const orchestratorAt = (s: Store, event: number): unknown => s.get(`SELECT json_extract(detail,'$.settings.orchestrator') AS role FROM events_all
+  WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated') AND id<? ORDER BY id DESC LIMIT 1`, s.ws, event)?.role;
 /**
  * The last note of the orchestrator or a human that speaks of Gemini has the word as a line of its own: a later one without it takes
- * it back. It holds for the task as it stood: another title, body, level or category, or other levels for categories, undo it.
+ * it back. An agent speaks as the orchestrator only in what it wrote as one. The word holds for the task as it stood: another
+ * title, body, level or category, or other levels for categories, undo it.
  */
 function tierTwoAllowed(s: Store, key: string): boolean {
   const orchestrator = workspaceSettings(s).orchestrator;
@@ -88,8 +92,8 @@ function tierTwoAllowed(s: Store, key: string): boolean {
   s.ws, key)?.id ?? 0;
   const levels = s.get(`SELECT max(id) AS id FROM events_all WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'
     AND json_extract(detail,'$.before.category_levels') IS NOT json_extract(detail,'$.settings.category_levels')`, s.ws)?.id ?? 0;
-  const last = s.all(`SELECT actor,json_extract(detail,'$.note') AS note ${taskEvents} AND action='note' AND id>? ORDER BY id DESC`, s.ws, key, Math.max(since, levels))
-    .find(row => (row.actor === orchestrator || s.role(row.actor).kind === 'human') && /gemini/i.test(String(row.note)));
+  const last = s.all(`SELECT id,actor,json_extract(detail,'$.note') AS note ${taskEvents} AND action='note' AND id>? ORDER BY id DESC`, s.ws, key, Math.max(since, levels))
+    .find(row => (row.actor === orchestrator && orchestratorAt(s, row.id) === row.actor || s.role(row.actor).kind === 'human') && /gemini/i.test(String(row.note)));
   return !!last && String(last.note).split('\n').some(line => line.trim().replace(/\.$/, '').toLowerCase() === TIER_TWO_WORD.toLowerCase());
 }
 

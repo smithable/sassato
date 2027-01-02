@@ -4,20 +4,22 @@ import { readFileSync, statSync } from 'node:fs';
 import { withLevel } from './category-levels.js';
 import { bindCheckout, bindGeminiReviewerCheckout, currentBinding, releaseCheckout } from './checkouts.js';
 import { endSession, processIdentity, registerSession } from './coordination.js';
-import { AppError, check } from './errors.js';
+import { AppError, check, fail } from './errors.js';
 import type { GeminiWorkerCompletion } from './gemini-worker-completion.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority, checkGeminiWorkerCheckout,
   claimGeminiWorkerTask, geminiWorkerClaim, keepGeminiWorkerClaim, parseGeminiWorkerProfile, readGeminiWorkerAssignment, readGeminiWorkerProfile,
   requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
 import { admitBuild, recordStandingRefusal, type BuildUse } from './standing-grants.js';
 import { readGeminiFile } from './gemini-review-runtime.js';
+import { gatedCommand, recordSpawn } from './gemini-spawn.js';
 import { stageGeminiWorkerRuntime } from './gemini-worker-runtime.js';
-import { geminiWorkerStop, geminiWorkerStopText } from './gemini-worker-stop.js';
+import { geminiWorkerStop, type GeminiWorkerStop } from './gemini-worker-stop.js';
 import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
 import { acquireLaunchLock } from './launch.js';
 import type { Store } from './storage.js';
 import { effortRank } from './task-levels.js';
-import { REVIEW_SEVERITIES, reviewTask } from './tasks.js';
+import { releaseInterruptedClaim, REVIEW_SEVERITIES, reviewTask } from './tasks.js';
+import { lastWords } from './withhold.js';
 
 interface WorkerProcess {
   pid: number;
@@ -29,7 +31,7 @@ type WorkerTransport = Pick<VertexLauncherTransport, 'canRun' | 'send'>;
 /** `still`: asked in the transaction that records the launch, for what the command was made from. */
 interface WorkerCommand { args: readonly string[]; input?: Buffer; maxBuffer?: number; still?: () => void }
 interface WorkerOutput { stdout: string; stderr: string }
-interface WorkerResult extends WorkerOutput { error: ExecFileException | null; ms: number }
+interface WorkerEnd extends WorkerOutput { error: ExecFileException | null; ms: number }
 
 const effortGuidance: ReadonlyMap<string, string> = new Map([
   ['low', 'Focus on the specific change and its direct checks.'],
@@ -59,6 +61,31 @@ function providerChild(launcher: WorkerProcess, command: Buffer, executable: Wor
     if (readFileSync(children, 'utf8').trim() === String(pid) &&
       processIdentity(pid) === start && processIdentity(launcher.pid) === launcher.start) return provider;
   } catch { /* Missing process evidence never authorizes tools. */ }
+}
+
+function howEnded(error: ExecFileException | null): string {
+  if (!error) return 'exited with code 0';
+  if (typeof error.code === 'number') return `exited with code ${error.code}`;
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'was ended for writing more than the launcher reads';
+  if (error.killed) return "was ended at the launcher's time limit";
+  return error.signal ? `was ended by ${error.signal}` : 'could not be run';
+}
+
+/** Why a run that is not accepted stopped, for the operator. The CLI's own words come last, and only as `lastWords` lets them. */
+function failedRun({ error, stderr }: WorkerEnd, { reason, relay, ms }: GeminiWorkerStop,
+  seen: { provider: boolean; signInFailed: boolean; refusedStatus?: number }): string {
+  const words = lastWords(stderr);
+  return [
+    `Gemini worker CLI ${howEnded(error)} ${relay ? 'after its file relay had signed in' : 'and its file relay never signed in to the launcher'}.`,
+    ...(seen.provider ? [] : ['It ended before the launcher could verify its process.']),
+    ...(relay ? [] : ['Nobody signs that relay in by hand: the CLI starts it with a one-use ticket. The operator who prepared the profile can '
+      + 'mend it there (the pinned CLI, the runtime mode); if the profile is right, it is a fault in Sassato.']),
+    `The CLI ran for ${(ms / 1000).toFixed(1)} s: ${reason}.`,
+    ...(seen.signInFailed ? ["The launcher's own sign-in to Vertex was refused or out of reach. The human whose Google sign-in is in the profile's ADC "
+      + "file can mend it by signing in again; the operator then prepares a profile with the new file's digest."] : []),
+    ...(seen.refusedStatus === undefined ? [] : [`Vertex answered the last request to the model with status ${seen.refusedStatus}.`]),
+    ...(words.length ? ['The last lines the CLI wrote on stderr:', ...words.map(line => `  | ${line}`)] : ['The CLI wrote nothing on stderr.']),
+  ].join('\n');
 }
 
 /** Exercise launcher admission and relay discovery without starting a model session. */
@@ -106,7 +133,11 @@ export async function launchGeminiWorker(store: Store, role: string, file: strin
     }, digest, standing);
   } catch (error) {
     // The worker has ended and its checkout is released, so only the launch can still give its own claim back.
-    try { geminiWorkerClaim(profile)?.release(); }
+    try {
+      const claim = geminiWorkerClaim(profile);
+      if (standing && claim) store.tx(() => releaseInterruptedClaim(store, profile.task, role, claim.version));
+      else claim?.release();
+    }
     // A use on a standing grant stays open then, so that nothing starts on it before somebody has looked.
     catch { check(false, 'Gemini worker failed and its claim could not be released; inspect the task before retrying', 4); }
     if (standing?.begun()) standing.end('failed');
@@ -204,6 +235,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
   let observeProvider: (() => WorkerProcess | undefined) | undefined;
   let reservation: { binding: string; session: string } | undefined;
   let registrationFailure: unknown;
+  let failed = false;
 
   function workerTransaction<T>(run: () => T): T {
     store.actor = profile.role;
@@ -223,7 +255,9 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       const binding = profile.purpose === 'reviewer'
         ? bindGeminiReviewerCheckout(store, input, profile.taskVersion)
         : bindCheckout(store, { ...input, provider: 'gemini' });
-      return { binding: String(binding.id), session };
+      const reserved = { binding: String(binding.id), session };
+      if (standing && launchDigest) store.event('gemini-worker', launchDigest, 'bound', reserved);
+      return reserved;
     });
   }
 
@@ -235,6 +269,8 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
     if (!reservation) {
       try { reservation = reserveWorker(provider); }
       catch (error) {
+        // A CLI that died while it was being registered is told by how it ended, and may run no tool.
+        if (processIdentity(observed.pid) !== observed.start) return false;
         registrationFailure = error;
         interrupt();
         return false;
@@ -263,7 +299,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       '/usr/bin/unshare', '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child=SIGKILL',
       '--', ...argv,
     ] : argv;
-    const result = await new Promise<WorkerResult>(resolve => {
+    const result = await new Promise<WorkerEnd>(resolve => {
       const claim = store.tx(() => {
         checkGeminiWorkerAssignment(store, profile.role, profile, vertex, standing !== undefined);
         check(!abort.signal.aborted, 'Gemini worker preflight was interrupted before launch', 4);
@@ -275,6 +311,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
           claim = claimGeminiWorkerTask(store, profile);
           store.event('gemini-worker', launchDigest, 'consumed', {
             role: profile.role, task: profile.task, task_version: profile.taskVersion, checkout: profile.checkout,
+            gated: true, model: profile.model,
             ...(claim ? { claim_version: claim.version } : {}),
           });
         }
@@ -284,7 +321,7 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       // The use, the profile and the claim are on record before anything runs: a launcher killed from here on leaves them open.
       authority();
       const began = performance.now();
-      const child = execFile(program, args, {
+      const child = execFile('/usr/bin/python3', gatedCommand(0, [program, ...args]), {
         cwd: staged.cwd, env: staged.env, ...(launchDigest === undefined ? { timeout: 20_000 } : {}),
         maxBuffer: invocation.maxBuffer ?? 64 * 1024, killSignal: 'SIGKILL',
       }, (error, stdout, stderr) => resolve({ error, stdout, stderr, ms: Math.round(performance.now() - began) }));
@@ -300,11 +337,12 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
         child.kill('SIGKILL');
       }, { once: true });
       child.stdin?.on('error', interrupt);
-      child.stdin?.end(invocation.input);
-      const pid = child.pid;
-      const start = pid === undefined ? null : processIdentity(pid);
-      check(pid && start, 'Gemini worker preflight could not verify its launch process', 4);
-      const launched = { pid, start };
+      const launched = store.tx(() => {
+        authority();
+        return recordSpawn(store, profile.role, launchDigest ?? randomUUID(), child.pid);
+      });
+      child.stdin!.write('1');
+      child.stdin!.end(invocation.input);
       observeProvider = sandbox
         ? () => providerChild(launched, command, executable)
         : () => verifyProvider(launched, command, executable);
@@ -323,14 +361,16 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       if (launchDigest !== undefined) try {
         store.tx(() => store.event('task', profile.task, 'gemini-worker-stopped', { role: profile.role, profile_digest: launchDigest, ...stop }));
       } catch { /* The message below still says why. */ }
-      const what = provider ? 'Gemini worker CLI did not complete with a verified relay' : 'Gemini worker preflight could not verify the provider process';
-      check(false, `${what}: ${geminiWorkerStopText(stop)}`, 4);
+      fail(failedRun(result, stop, { provider: provider !== undefined, ...staged.inferenceFault() }), 4);
     }
     authority();
     const completed = await finish(staged, result, provider);
     check(!abort.signal.aborted, 'Gemini worker preflight stopped before completion was accepted', 4);
     authority();
     return completed;
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     clearInterval(timer);
     interrupt();
@@ -339,6 +379,8 @@ async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>
       process.off('SIGINT', interrupt);
       process.off('SIGTERM', interrupt);
       try { await runtime?.close(); }
+      // A worker that died breaks its relay's connection: why it died is what is said, and the staging is gone either way.
+      catch (error) { if (!failed) throw error; }
       finally {
         try {
           if (reservation) {

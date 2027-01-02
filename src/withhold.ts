@@ -1,5 +1,6 @@
 // What is not kept or shown because it may hold a secret (T3649). Wider than errors.ts `safe`, which refuses a command:
 // here a wrong hit only hides a text, so doubt hides. A pattern misses some: 'said remove' is for those.
+import { stripVTControlCharacters } from 'node:util';
 import { AppError, safe } from './errors.js';
 
 const SHAPES = [
@@ -36,4 +37,24 @@ function judged(value: string): boolean {
   for (const [run] of value.matchAll(/[A-Za-z0-9]{32,}/g)) if (mixed(run)) return true;
   for (const [run] of value.matchAll(/(?<![A-Za-z0-9/+_.-])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+_.-])/g)) if (mixed(run)) return true;
   return false;
+}
+
+const TAIL_LINES = 8, LINE_LENGTH = 240;
+/** An address with a scheme (a file's own is left: a stack trace names it), one that begins with a host, or a mail address. */
+const ADDRESS = /\b(?!file:)[a-z][a-z0-9+.-]{1,20}:\/\/\S+|(?<![\w./@-])(?:[\w-]{1,63}\.){1,8}[a-z]{2,24}\/\S*|[\w.+-]{1,64}@(?:[\w-]{1,63}\.){1,8}[a-z]{2,24}\b/gi;
+
+/** A step of a stack trace: a crash ends with a dozen of them, and what went wrong stands above. */
+const FRAME = /^at .*(?::\d+:\d+\)?|\((?:<anonymous>|native)\))$/;
+
+/** The last lines another program wrote, to be shown when it failed: few, short, and without what may be a key or an address
+ *  to sign in at. Each line is judged whole, before it is cut, and with the line before it: a value may stand below its name. */
+export function lastWords(written: string): string[] {
+  const text = plain(stripVTControlCharacters(written));
+  if (/PRIVATE KEY/.test(text)) return ['[left out: it holds a private key]'];
+  const lines = text.split('\n').map((line) => line.trim()).filter((line) => /[\p{L}\p{N}]/u.test(line) && !FRAME.test(line)).slice(-TAIL_LINES - 1);
+  return lines.map((line, n) => {
+    if (mayHoldSecret(line) || (n > 0 && mayHoldSecret(`${lines[n - 1]}\n${line}`))) return '[a line left out: it may hold a key or a password]';
+    const shown = line.replace(ADDRESS, '[address]').replace(/\b[0-9a-f]{32,}\b/gi, '[long value]');
+    return shown.length > LINE_LENGTH ? `${shown.slice(0, LINE_LENGTH)}…` : shown;
+  }).slice(-TAIL_LINES);
 }

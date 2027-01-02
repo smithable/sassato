@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { DIGEST_SETTLE_SECONDS } from './mail-wait.js';
 import { escalateTo, nudgeChain, workspaceSettings, DEFAULT_URGENT_CONFIRM_SECONDS, DEFAULT_BUSY_CAP_MINUTES } from './workspace-settings.js';
 import { busyOf } from './busy.js';
+import { pendingLauncher } from './control.js';
 
 /** T2582: look for an agent's urgent-mail receipt, then escalate when none comes. */
 const EVERY_MS = 5000;
@@ -69,11 +70,11 @@ export function armedSettle(s: Store, role: string): number | undefined {
   try { const v = JSON.parse(String(last.detail))?.settle; return typeof v === 'number' && v >= 0 ? v : undefined; } catch { return undefined; }
 }
 
-/** T5985: minutes a Codex worker's staged wake has waited for its turn to end, while its launcher still watches; the mail comes with that wake or the next. */
+/** T5985: minutes a Codex worker's staged wake has waited for its turn to end, while its launcher still watches and lives; the mail comes with that wake or the next. */
 function inTurn(s: Store, role: string): number | undefined {
   const last = (entity: string) => s.get('SELECT action,created_at FROM events WHERE workspace_id=? AND entity=? AND entity_id=? ORDER BY id DESC LIMIT 1', s.ws, entity, role);
   const wake = last('wake-delivery');
-  return wake?.action === 'pending' && last('wake-enrollment')?.action === 'opened' ? Math.max(0, Math.floor((Date.now() - Date.parse(wake.created_at)) / 60_000)) : undefined;
+  return wake?.action === 'pending' && last('wake-enrollment')?.action === 'opened' && pendingLauncher(s, role, false) ? Math.max(0, Math.floor((Date.now() - Date.parse(wake.created_at)) / 60_000)) : undefined;
 }
 
 export interface Confirmed { received: boolean; waited: number; waiting: string[]; busy?: { role: string; minutes: number }[]; stale_build?: string[]; issue?: string; escalated_to?: string; escalation?: string; cut?: boolean; }

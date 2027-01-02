@@ -1,3 +1,4 @@
+import { gatedCommand, recordSpawn } from './gemini-spawn.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, mkdtempSync, openSync, rmSync } from 'node:fs';
@@ -179,21 +180,22 @@ type ReviewAbort = keyof typeof reviewAbort;
 interface StandingLaunch { grant: string; use: number; action: EffectiveAction; started: boolean; closed: boolean }
 interface VerifiedAdvisory { advisory: Advisory; admissionStopped: boolean }
 
-async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credential?: ReviewCredential, claimVersion?: number, standing?: StandingLaunch): Promise<VerifiedAdvisory | undefined> {
-  const child = store.tx(() => {
+async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, expected: string, credential?: ReviewCredential, claimVersion?: number, standing?: StandingLaunch): Promise<VerifiedAdvisory | undefined> {
+  store.tx(() => {
     allowed(store, p, p.role, claimVersion);
-    const input = staged.plain && openSync(staged.plain.input, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      if (standing) startStandingUse(store, standing.grant, standing.use, standing.action);
-      requireFreshProfile(p);
-      if (standing) standing.started = true;
-      return spawn(staged.executable, staged.args, {
-        cwd: staged.plain?.cwd ?? staged.directory,
-        env: staged.plain?.env ?? { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
-        detached: true, shell: false, stdio: [input ?? 'ignore', 'pipe', 'pipe', ...(credential ? [credential.fd] : [])],
-      });
-    } finally { if (input !== undefined) closeSync(input); }
+    requireFreshProfile(p);
+    if (standing) startStandingUse(store, standing.grant, standing.use, standing.action);
   });
+  const input = staged.plain && openSync(staged.plain.input, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn('/usr/bin/python3', gatedCommand(4, [staged.executable, ...staged.args]), {
+      cwd: staged.plain?.cwd ?? staged.directory,
+      env: staged.plain?.env ?? { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
+      detached: true, shell: false, stdio: [input ?? 'ignore', 'pipe', 'pipe', credential?.fd ?? 'ignore', 'pipe'],
+    });
+    if (standing) standing.started = true;
+  } finally { if (input !== undefined) closeSync(input); }
   const result = await new Promise<{ code: number | null; aborted?: ReviewAbort; output: string; diagnostics: string }>(resolve => {
     let count = 0, aborted: ReviewAbort | undefined;
     const output: Buffer[] = [], diagnostics: Buffer[] = [];
@@ -215,6 +217,17 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
       if (count > maxOutput) { abort('output'); return; }
       target.push(chunk);
     }
+    const gate = child.stdio[4] as import('node:stream').Writable;
+    gate.on('error', () => abort('spawn'));
+    try {
+      store.tx(() => {
+        allowed(store, p, p.role, claimVersion);
+        if (standing) checkRunningStandingUse(store, standing.grant, standing.use, standing.action);
+        requireFreshProfile(p);
+        recordSpawn(store, p.role, expected, child.pid);
+      });
+      gate.end('1');
+    } catch { abort('admission'); }
     child.stdout!.on('data', (chunk: Buffer) => collect(output, chunk));
     child.stderr!.on('data', (chunk: Buffer) => collect(diagnostics, chunk));
     child.once('error', () => abort('spawn'));
@@ -298,7 +311,7 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
     if (grant && use !== undefined) standing = { grant, use, action, started: false, closed: false };
     let verified: VerifiedAdvisory | undefined;
     try {
-      verified = await run(store, p, staged, credential, claim?.version, standing);
+      verified = await run(store, p, staged, expected, credential, claim?.version, standing);
     } catch (error) {
       if (standing?.started && !standing.closed) throw error;
       try {
