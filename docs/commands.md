@@ -853,7 +853,7 @@ on the task or on a new one owned by and for the relaying role. `--relayed-by` i
 | Command | Behavior |
 | --- | --- |
 | `workspace set --handover-askers ROLE,ROLE\|none --as HUMAN` | Choose the agent senders allowed alongside humans and the controller. Replaces the default first nudge role. Existing launch prompts stay unchanged. |
-| `send ROLE --handover TEXT` | A request to a supervised generation to hand over (T3154): urgent, marked on the mail, with the fixed first line `Hand-over request (sassato send --handover).` Only such a mail is a request, for the generation and for the half-done report ([supervisor.md](supervisor.md)); any other text that starts with that line is refused. A text naming a task's hand-off or holder is refused unless `--seen-session` is given (T3259) |
+| `send ROLE --handover TEXT` | A request to a supervised generation to hand over (T3154), which also ends an idle worker: one with no task left that a human lets finish gets no successor (T5980, [supervisor.md](supervisor.md)). It is urgent, marked on the mail, with the fixed first line `Hand-over request (sassato send --handover).` Only such a mail is a request, for the generation and for the half-done report ([supervisor.md](supervisor.md)); any other text that starts with that line is refused. A text naming a task's hand-off or holder is refused unless `--seen-session` is given (T3259) |
 | `supervise withdraw ROLE --reason TEXT` | Withdraws a request to hand over sent by mistake (T3259): the asker's open requests to the role's current generation (a human's: anyone's) are marked withdrawn and the worker is told in one urgent mail; refused once the generation wrote ready or was replaced ([supervisor.md](supervisor.md)) |
 | `send ROLE[,ROLE]\|all TEXT [--re T1] [--urgent \| --now] [--needs-reply] [--no-confirm] [--ledger-read] [--seen-placement]` | Append message, snapshot recipients, optional task link; `all` is every agent role but the sender (a human role is reached only by name); `--needs-reply` asks each recipient for a reply or review. With `--re`, one line on stderr gives the sender the task's status and the first 200 characters of its last note, so a done or overtaken job shows. An agent's `--urgent`, `--now` or `--needs-reply` mail to another agent that asks for the review of a pull request or a head is not sent while its task is open, doing or blocked (T3803): the verdict would be refused after the read. The task is the one the asking sentence names, else `--re`, else the only one the mail opens with. The refusal names the step (`submit T1 "summary" --reviewer ROLE`, or take it first) and quotes the sentence. Mail without those flags, a verdict, a design read, a list of pull requests and a read before an install pass. `--ledger-read` is for work from outside that no session here submits (another computer, a person's own pull request): the mail ends with how to record that read, and it is refused for a task in review and for one a role here holds, blocked or not |
 | `inbox [--peek] [--state unread\|read\|done] [--limit N]` | Unread first; marks only returned unread messages read unless --peek |
@@ -1172,8 +1172,8 @@ end date:
 - The repository's origin is on GitHub, and the preview names it. Sassato is never built on a standing grant.
 - The task must be made ordinary by somebody, since nobody is asked for each job. It has a category that a person or a session
   set (one filled in from its words does not count; `--category` with the same name sets it), and a MUST of tier-3. Tier-2 needs
-  a note of the workspace's orchestrator or a human with the line "Gemini may build this", newer than the last change of the
-  task's title, body, level or category and of `category_levels`. A later note of theirs that speaks of Gemini without that line
+  a note of a human, or of the workspace's orchestrator written while it was the orchestrator, with the line "Gemini may build
+  this", newer than the last change of the task's title, body, level or category and of `category_levels`. A later note of theirs that speaks of Gemini without that line
   takes it back. A critical or human-only task, work on sassato and a higher level of the category are refused.
 - What a task does not say about its files, sassato does not know. Keeping sensitive paths out is the guards' work, and a check
   of the finished diff before it is pushed.
@@ -1575,6 +1575,16 @@ and private Vertex scope. The launcher consumes the profile once before
 starting the worker, then stops the process when the task or profile loses
 authority. It records the reconciled completion report in task history with
 the profile digest after releasing the session and checkout binding.
+
+A start that fails says how the CLI ended (its exit code, a signal or a limit) and
+the last eight lines it wrote on stderr, without the steps of a stack trace and each
+cut at 240 characters. A line that may
+hold a key, a token or a password is left out, and addresses are taken out. It says
+apart when the CLI's file relay never signed in to the launcher (the operator mends
+the profile), when the launcher's own sign-in to Vertex was refused or out of reach
+(the human whose sign-in the ADC file holds signs in again) and which status Vertex
+refused the last request with. The message goes to the caller only: Sassato does not
+record it.
 
 Set `claimOpen` to `true` in a builder's profile when nobody holds its task yet,
 and `taskVersion` to the version of the open task. The task must be free to take
@@ -2565,7 +2575,8 @@ task may have several merges. PULL is `owner/repo#12`, a `pull_repositories` nam
 - `merge record PULL --commit SHA [--task T1,T2] [--model MODEL,MODEL] [--effort LEVEL] [--reader NAME,NAME] [--merged-at TIME]`
   is the one command a merge script calls after a merge. SHA is the whole merge commit; the time is now unless given. Run again
   with the same, it changes nothing; tasks and readers given later are added. Without `--model`, the holder of each task named
-  for the first time wrote it, with the model and effort its role record names then. `--model` states the authors instead and
+  for the first time wrote it, with its role's model and the effort its session ran at when it last wrote on the task (T7083): left out
+  when a supervised session's was not recorded, and the task's or the role's own for a session the supervisor did not start. `--model` states the authors instead and
   replaces what was there, in a record's spelling (`claude-opus-5-5`) or a commit trailer's (`"Claude Opus 5.5"`); `Claude` alone
   names no model and is refused. Another commit for a recorded pull request is refused. It wakes nobody and changes no task's version.
 - `merge show PULL|COMMIT` (read-only; seven characters of the commit or more) prints the tasks, the authors, the readers and the

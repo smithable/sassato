@@ -2,9 +2,12 @@
 // given and let pass count as silence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { initWorkspace } from '../dist/admin.js';
 import { Store } from '../dist/storage.js';
 import { deliverPing, showPing } from '../dist/supervisor-notices.js';
@@ -12,7 +15,7 @@ import { acknowledgeSupervisorPing, requestSupervisorPing, supervisorStatus } fr
 import { decide, lookAt, runRound } from '../dist/supervisor-service.js';
 import { endedIn } from '../dist/supervisor-silence.js';
 import { wake } from '../dist/wake.js';
-import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 
 const MIN = 60_000;
@@ -47,10 +50,25 @@ test('wake itself records the delivery and shows the deadline that holds', async
   const f = fixture(t), since = f.s.get('SELECT max(id) n FROM events').n;
   saveNotificationProgress(f.w, { cursor: since, expected_version: 0 });
   const ping = requestSupervisorPing(f.s, 'builder', Date.now() - 3 * MIN), before = Date.now();
-  const { text } = await wake(f.w, { since, idleMinutes: 1 });
+  const { text, commit } = await wake(f.w, { since, idleMinutes: 1 });
+  const given = () => f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-ping' AND entity_id=? AND action='delivered'", ping.id).n;
+  assert.equal(given(), 0, 'not before its text is out'); assert.equal(commit().saved, true);
   const row = f.s.get('SELECT deadline FROM supervisor_pings WHERE id=?', ping.id);
   assert.ok(text.includes(`deadline ${row.deadline}`), text); assert.ok(Date.parse(row.deadline) >= before + 2 * MIN);
-  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-ping' AND entity_id=? AND action='delivered'", ping.id).n, 1);
+  assert.equal(given(), 1);
+});
+
+test('a wake whose reader is gone has given no ping and saves no cursor (T7083)', async (t) => {
+  const f = fixture(t), since = f.s.get('SELECT max(id) n FROM events').n;
+  saveNotificationProgress(f.w, { cursor: since, expected_version: 0 });
+  const ping = requestSupervisorPing(f.s, 'builder', Date.now()), cli = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
+  const child = spawn(process.execPath, [cli, 'wake', '--since', String(since), '--settle', '0', '--as', 'builder', '--workspace', 'demo', '--db', f.s.path],
+    { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, SASSATO_ROLE: '' } });
+  child.stdout.destroy();
+  const [code] = await once(child, 'close');
+  assert.notEqual(code, 0); assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='waiter' AND action='ended'").n, 1, 'it did wake');
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-ping' AND entity_id=? AND action='delivered'", ping.id).n, 0);
+  assert.equal(getNotificationProgress(f.w).cursor, since);
 });
 
 test('one that was let pass is asked again, a third is not; one that was never given is no miss', (t) => {

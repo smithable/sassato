@@ -875,14 +875,16 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   if(wall<due)return {next:Math.min(Math.max(due,wall+1000),later)};
   if(!count && !waitedEnough(s,actor,work,wall-first))return {next:later};
   const tasks=work.tasks.slice(0,1),minutes=Math.round((wall-free)/60_000);
+  // T5980: in hand is what the role owns; another task is only the first of what it could take.
+  const own=s.task(tasks[0]).owner===actor;
   if(count>=2) {
     const to=escalateTo(settings,actor);
-    const mail=to?send(s,[to],`${actor} has been free for ${minutes} minutes with ${tasks[0]} in hand and answered neither of two nudges (an idle reason or a take). No more nudges until it goes busy.`):undefined;
+    const mail=to?send(s,[to],`${actor} has been free for ${minutes} minutes with ${tasks[0]} ${own?'in hand':'ready for it'} and answered neither of two nudges (an idle reason or a take). No more nudges until it goes busy.`):undefined;
     s.event('nudge',actor,'free-escalated',{minutes,tasks,to,...(mail?{mail:Number(mail.id.slice(1))}:{})});
     return {next:later};
   }
   s.event('nudge',actor,'free',{minutes,count:count+1,tasks});
-  const text=`You have been marked free for ${minutes} minutes, with ${tasks[0]} in hand (nudge ${count+1} of 2, then ${escalateTo(settings,actor)??'the escalation role'} is told). Answer with sassato idle-reason "why" --as ${actor} --workspace ${s.workspace}, or take a task.`;
+  const text=`You have been marked free for ${minutes} minutes, ${own?`with ${tasks[0]} in hand`:`and ${tasks[0]} is ready for you`} (nudge ${count+1} of 2, then ${escalateTo(settings,actor)??'the escalation role'} is told). Answer with sassato idle-reason "why" --as ${actor} --workspace ${s.workspace}, or take a task.`;
   return {next:wall+again,nudge:{minutes,count:count+1,tasks,text}};
 }
 function reasonUntil(detail:string):number|undefined {

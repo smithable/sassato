@@ -36,7 +36,7 @@ export function showPing(s: Store, result: PingWake, clock: number): void {
   if (result.nonce === ping.nonce) result.ping_deadline = deadline;
   for (const entry of result.digest?.entries ?? []) if (entry.kind === 'supervisor-ping') entry.summary = entry.summary.replace(/deadline \S+/, `deadline ${deadline}`);
 }
-/** Records that the session has been given its ping, and starts its two minutes. In the write that ends the wake. */
+/** Records that the session has been given its ping, and starts its two minutes. In the write that saves the wake's cursor, after its text is out. */
 export function deliverPing(s: Store, result: PingWake, clock: number): void {
   const ping = carried(s, result);
   if (!ping || pingDelivered(s, ping)) return;

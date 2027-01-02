@@ -488,6 +488,12 @@ or whose kind is asked for a read of its own already, keeps its review for a sta
 A verified idle exit is
 recorded as a retirement and releases the role without starting a successor.
 
+**To end an idle worker by hand** (T5980), send it the request to hand over: `sassato send ROLE --handover "You hold
+nothing. Write your brief and end"`, from a human or an agent in `--handover-askers`. A worker with a task in progress is
+replaced. One in `finish_roles` or under the workers setting that has no task or read left ends when it declares ready, as
+above: no successor starts on its finished task, and its place is free. Parked tasks are read as for the supervisor's own
+request. A name on neither list is replaced as before, since only a human lets a worker finish.
+
 ### Provider updates during supervised handover (T3932)
 
 When Claude or Codex reports a different numeric version, a supervised worker can finish
