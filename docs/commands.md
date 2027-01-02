@@ -1576,15 +1576,18 @@ starting the worker, then stops the process when the task or profile loses
 authority. It records the reconciled completion report in task history with
 the profile digest after releasing the session and checkout binding.
 
-A start that fails says how the CLI ended (its exit code, a signal or a limit) and
-the last eight lines it wrote on stderr, without the steps of a stack trace and each
-cut at 240 characters. A line that may
-hold a key, a token or a password is left out, and addresses are taken out. It says
-apart when the CLI's file relay never signed in to the launcher (the operator mends
-the profile), when the launcher's own sign-in to Vertex was refused or out of reach
-(the human whose sign-in the ADC file holds signs in again) and which status Vertex
-refused the last request with. The message goes to the caller only: Sassato does not
-record it.
+A start that fails says how the CLI ended (its exit code, a signal or a limit),
+how long it ran, a reason from a fixed list (as in `sign-in refused`) and the
+last eight lines it wrote on stderr, without the steps of a stack trace and each
+cut at 240 characters. A line that may hold a key, a token or a password is left
+out, and addresses are taken out. It says apart when the CLI's file relay never
+signed in to the launcher (the operator mends the profile), when the launcher's
+own sign-in to Vertex was refused or out of reach (the human whose sign-in the
+ADC file holds signs in again) and which status Vertex refused the last request
+with. The message goes to the caller only. The task's history
+(`gemini-worker-stopped`) keeps the exit code or signal, the time, the reason
+and whether the relay had signed in, and none of the CLI's own words, since they
+can hold the assignment or file text.
 
 Set `claimOpen` to `true` in a builder's profile when nobody holds its task yet,
 and `taskVersion` to the version of the open task. The task must be free to take

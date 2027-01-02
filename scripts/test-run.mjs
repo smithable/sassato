@@ -62,7 +62,8 @@ async function runSuite(command, env, separateAncestry, bin) {
 
   // On Linux the CLI also reads roles from process ancestry. The user manager starts a clean tree.
   // Carry only the test run's settings into the service, even if the manager has its own environment.
-  const names = ['PATH', 'HOME', 'TERM', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'CI', 'SASSATO_DB', 'SASSATO_TEST_CONCURRENCY'];
+  const names = ['PATH', 'HOME', 'TERM', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'CI', 'SASSATO_DB', 'SASSATO_TEST_CONCURRENCY',
+    'SASSATO_TEST_GEMINI_RUNTIME'];
   const settings = Object.entries(env).filter(([name]) => names.includes(name));
   // The installer's env -i drops the runtime directory used to find the Linux user manager.
   const launcherEnv = { ...env, XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}` };
